@@ -1,0 +1,120 @@
+"""应用配置与机器相关路径（可在 ~/.config/swsstudio/config.json 覆盖）。"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+
+APP_NAME = "SWS Studio"
+APP_VERSION = "0.1.0"
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
+                                         os.path.expanduser("~/.config/swsstudio")))
+DEFAULT_CACHE_DIR = Path(os.environ.get("SWSSTUDIO_CACHE_DIR",
+                                        os.path.expanduser("~/.cache/swsstudio")))
+DEMO_DATA_DIR = PROJECT_ROOT / "demo_data"
+
+# ---- 机器相关默认值（本机 ljl-pc；换机器请改 config.json） ----
+MFAST_BIN = "/home/ljl/mfast/mfast2.2/mfast/bin"
+SPLIT_BIN = "/home/ljl/mfast/mfast2.2/split_mfm/bin"
+TAUP_BIN = "/home/ljl/src/TauP-2.6.1/bin"
+SAC_BIN = "/usr/local/sac/bin"
+SACHOME = "/usr/local/sac"
+SACAUX = "/usr/local/sac/aux"
+GMT_BIN = "/home/ljl/miniforge3/envs/gmt/bin"
+
+DEFAULT_DATA_ROOTS = [
+    "/mnt/wdblue3t/cut_m95",
+    "/mnt/wdblue3t/mfast_in",
+]
+
+BAND_PRESETS = [
+    ("1–8 Hz（MFAST 生产带）", (1.0, 8.0)),
+    ("1–5 Hz", (1.0, 5.0)),
+    ("2–10 Hz", (2.0, 10.0)),
+    ("0.5–2 Hz", (0.5, 2.0)),
+    ("1–20 Hz", (1.0, 20.0)),
+]
+
+
+@dataclass
+class EngineConfig:
+    mfast_enabled: bool = True
+    mfast_variant: str = "gradepick_fb"
+    mfast_timeout_s: float = 900.0
+    ev_phi_step: float = 1.0
+
+
+@dataclass
+class AppConfig:
+    data_roots: list[str] = field(default_factory=lambda: list(DEFAULT_DATA_ROOTS))
+    mfast_root: str = "/mnt/wdblue3t/mfast_in"
+    demo_workspace: str = str(DEMO_DATA_DIR)
+    db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
+    cache_dir: str = str(DEFAULT_CACHE_DIR)
+    reviewer: str = "ljl"
+    default_band: tuple[float, float] = (1.0, 8.0)
+    default_window_pre: float = 0.5
+    default_window_post: float = 2.0
+    tlag_max: float = 0.5
+    theme: str = "dark"
+    engine: EngineConfig = field(default_factory=EngineConfig)
+    mfast_bin: str = MFAST_BIN
+    split_bin: str = SPLIT_BIN
+    taup_bin: str = TAUP_BIN
+    sac_bin: str = SAC_BIN
+    sachome: str = SACHOME
+    sacaux: str = SACAUX
+    gmt_bin: str = GMT_BIN
+    max_cache_artifacts: int = 12
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def load(cls, path: Path | None = None) -> "AppConfig":
+        path = Path(path or (DEFAULT_CONFIG_DIR / "config.json"))
+        cfg = cls()
+        if path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if "engine" in raw and isinstance(raw["engine"], dict):
+                    raw["engine"] = EngineConfig(**raw["engine"])
+                for key, val in raw.items():
+                    if hasattr(cfg, key):
+                        setattr(cfg, key, val)
+            except Exception:                    # noqa: BLE001  配置坏了不阻塞启动
+                pass
+        return cfg
+
+    def save(self, path: Path | None = None) -> Path:
+        path = Path(path or (DEFAULT_CONFIG_DIR / "config.json"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = asdict(self)
+        data["engine"] = asdict(self.engine)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+    # ------------------------------------------------------------------
+    def ensure_dirs(self) -> None:
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(self.cache_dir).mkdir(parents=True, exist_ok=True)
+
+    def mfast_env(self, workdir: Path | None = None) -> dict:
+        env = dict(os.environ)
+        parts = [self.mfast_bin, self.split_bin, self.taup_bin, self.sac_bin,
+                 self.gmt_bin, "/home/ljl/src/PROGRAMS.330/bin", "/home/ljl/bin",
+                 "/home/ljl/.local/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        env["PATH"] = ":".join([p for p in parts if p] + [env.get("PATH", "")])
+        env.pop("GMT6HOME", None)
+        env["SACHOME"] = self.sachome
+        env["SACAUX"] = self.sacaux
+        env["SAC_USE_DATABASE"] = "0"
+        env.setdefault("MPLCONFIGDIR", "/tmp/mplconfig_swsstudio")
+        if workdir is not None:
+            for key, sub in (("GMT_SESSIONDIR", ".gmt/sessions"),
+                             ("GMT_WORKDIR", ".gmt/work")):
+                p = Path(workdir) / sub
+                p.mkdir(parents=True, exist_ok=True)
+                env[key] = str(p)
+        return env

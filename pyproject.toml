@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swsstudio"
+version = "0.1.0"
+description = "SWS Studio — 剪切波分裂人眼筛查工作台（近源 S，MFAST 生产链 + 快速 EV）"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "ljl" }]
+license = { text = "Proprietary (internal use)" }
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "obspy>=1.4",
+    # 6.12.0 在 Python 3.10 下 QTableWidget 大量 item 时解释器退出崩溃（none_dealloc），
+    # 详见 README「已知限制」；升级前先跑 scripts/selfcheck.py 与 pytest。
+    "PySide6==6.9.2",
+    "pyqtgraph>=0.13,<0.15",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-qt>=4.4",
+]
+
+[project.scripts]
+swsstudio = "swsstudio.app:main"
+
+[tool.setuptools.packages.find]
+include = ["swsstudio*"]
+
+[tool.setuptools.package-data]
+swsstudio = ["resources/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "slow: 需要真实数据或 MFAST 子进程的慢测试（pytest -m 'not slow' 跳过）",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+exclude = [".venv", "demo_data"]

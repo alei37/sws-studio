@@ -1,0 +1,861 @@
+"""主窗口：记录浏览 + 波形/质点运动 + 测量 + 人工判定。
+
+界面结构
+--------
+┌──────────────────────────────────────────────────────────────────┐
+│ 工具栏：数据集 │ 内核 │ 频带 │ tlag │ 窗(起/止) │ 测量 │ 判定/备注 │
+├──────────────┬───────────────────────────────────────────────────┤
+│ 记录表        │ 三分量波形（联动、可拖窗）                          │
+│ 过滤 + 统计   ├───────────────────────────────────────────────────┤
+│              │ 结果页签：质点运动 / 快慢波 / λ² 面 / 测量列表         │
+└──────────────┴───────────────────────────────────────────────────┘
+
+所有"慢动作"（扫描、测量）都在后台线程；UI 线程只做显示。
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import (
+    APP_NAME,
+    APP_VERSION,
+    BAND_PRESETS,
+    DEMO_DATA_DIR,
+    AppConfig,
+)
+from ..core.catalog import scan_workspace
+from ..core.engines import all_engines, discover_external, get_engine
+from ..core.engines.base import MeasureRequest
+from ..core.models import (
+    DECISION_FAIL, DECISION_FLAG, DECISION_LABELS, DECISION_PASS, DECISION_PENDING,
+    Record, Waveform,
+)
+from ..core.preprocess import preprocess_components
+from ..core.review_store import ReviewStore
+from ..core.sacio import load_record
+from . import theme as T
+from .widgets.result_panel import ResultPanel
+from .widgets.waveform_panel import WaveformPanel
+from .workers import MeasureThread, ScanThread
+
+LOG = logging.getLogger(__name__)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, config: AppConfig | None = None, parent=None):
+        super().__init__(parent)
+        self.cfg = config or AppConfig.load()
+        self.cfg.ensure_dirs()
+        discover_external()
+        self.store = ReviewStore(self.cfg.db_path)
+        self.records: list[Record] = []
+        self.rec_by_id: dict[str, Record] = {}
+        self.reviews = self.store.get_reviews()
+        self.demo_truth: dict[str, dict] = self._load_demo_truth()
+        self.current: Record | None = None
+        self.current_wf = None
+        self._measure_thread: MeasureThread | None = None
+        self._scan_thread: ScanThread | None = None
+        self._pending_scan: tuple[list[str], str | None, str] | None = None
+        self._latest_by_record: dict[str, list] = {}
+
+        self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
+        self.resize(1500, 940)
+        self._build_ui()
+        self._build_menus()
+        self._install_shortcuts()
+        self._refresh_engines()
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.timeout.connect(self._auto_measure)
+        self.load_dataset("demo")
+        self._refresh_stats()
+
+    # ==================================================================
+    # 构建界面
+    # ==================================================================
+    def _build_ui(self) -> None:
+        central = QWidget()
+        root = QVBoxLayout(central)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(6)
+
+        # ---------------- 工具栏（第一行：数据与内核）
+        bar1 = QHBoxLayout()
+        bar1.setSpacing(6)
+        self.dataset_combo = QComboBox()
+        self.dataset_combo.setMinimumWidth(220)
+        self.dataset_combo.addItem("demo 合成数据（带真值）", "demo")
+        self.dataset_combo.addItem("真实数据目录（config）", "config")
+        self.dataset_combo.addItem("选择目录…", "browse")
+        self.dataset_combo.currentIndexChanged.connect(self._on_dataset_changed)
+        bar1.addWidget(QLabel("数据"))
+        bar1.addWidget(self.dataset_combo)
+
+        self.reload_btn = QPushButton("重新扫描")
+        self.reload_btn.clicked.connect(self.reload_dataset)
+        bar1.addWidget(self.reload_btn)
+
+        bar1.addSpacing(10)
+        bar1.addWidget(QLabel("内核"))
+        self.engine_combo = QComboBox()
+        self.engine_combo.setMinimumWidth(250)
+        bar1.addWidget(self.engine_combo)
+
+        bar1.addWidget(QLabel("频带"))
+        self.band_combo = QComboBox()
+        for label, band in BAND_PRESETS:
+            self.band_combo.addItem(label, band)
+        idx = next((i for i, (_, band) in enumerate(BAND_PRESETS)
+                    if tuple(band) == tuple(self.cfg.default_band)), 0)
+        self.band_combo.setCurrentIndex(idx)
+        self.band_combo.currentIndexChanged.connect(self._on_band_changed)
+        bar1.addWidget(self.band_combo)
+
+        bar1.addWidget(QLabel("tlag max"))
+        self.tlag_spin = QDoubleSpinBox()
+        self.tlag_spin.setRange(0.02, 1.0)
+        self.tlag_spin.setSingleStep(0.05)
+        self.tlag_spin.setValue(self.cfg.tlag_max)
+        self.tlag_spin.setSuffix(" s")
+        bar1.addWidget(self.tlag_spin)
+
+        bar1.addStretch(1)
+        self.auto_ev_check = QCheckBox("选中即自动 EV（快内核）")
+        self.auto_ev_check.setChecked(True)
+        self.auto_ev_check.toggled.connect(self.toggle_auto_preview)
+        bar1.addWidget(self.auto_ev_check)
+        root.addLayout(bar1)
+
+        # ---------------- 工具栏（第二行：窗与操作）
+        bar2 = QHBoxLayout()
+        bar2.setSpacing(6)
+        bar2.addWidget(QLabel("窗"))
+        self.win_start = QDoubleSpinBox()
+        self.win_start.setRange(0, 9999)
+        self.win_start.setDecimals(2)
+        self.win_start.setSingleStep(0.1)
+        self.win_start.setSuffix(" s")
+        self.win_end = QDoubleSpinBox()
+        self.win_end.setRange(0, 9999)
+        self.win_end.setDecimals(2)
+        self.win_end.setSingleStep(0.1)
+        self.win_end.setSuffix(" s")
+        bar2.addWidget(self.win_start)
+        bar2.addWidget(QLabel("→"))
+        bar2.addWidget(self.win_end)
+        self.win_start.editingFinished.connect(self._on_spin_window)
+        self.win_end.editingFinished.connect(self._on_spin_window)
+
+        self.filtered_check = QCheckBox("显示滤波后")
+        self.filtered_check.setChecked(True)
+        self.filtered_check.setToolTip("波形显示用当前频带滤波后的数据（测量始终使用滤波后数据）")
+        self.filtered_check.toggled.connect(lambda _: self._redraw_waveforms())
+        bar2.addWidget(self.filtered_check)
+
+        self.measure_btn = QPushButton("测量（Space）")
+        self.measure_btn.setObjectName("primary")
+        self.measure_btn.clicked.connect(lambda: self.run_measure())
+        bar2.addWidget(self.measure_btn)
+
+        bar2.addSpacing(8)
+        self.pass_btn = QPushButton("合格 (1)")
+        self.pass_btn.setObjectName("ok")
+        self.pass_btn.clicked.connect(lambda: self.set_decision(DECISION_PASS))
+        self.fail_btn = QPushButton("不合格 (2)")
+        self.fail_btn.setObjectName("bad")
+        self.fail_btn.clicked.connect(lambda: self.set_decision(DECISION_FAIL))
+        self.flag_btn = QPushButton("待复核 (3)")
+        self.flag_btn.setObjectName("warn")
+        self.flag_btn.clicked.connect(lambda: self.set_decision(DECISION_FLAG))
+        for b in (self.pass_btn, self.fail_btn, self.flag_btn):
+            bar2.addWidget(b)
+
+        bar2.addWidget(QLabel("备注"))
+        self.comment_edit = QLineEdit()
+        self.comment_edit.setPlaceholderText("判定备注（随判定保存）")
+        self.comment_edit.setMinimumWidth(220)
+        bar2.addWidget(self.comment_edit, 1)
+
+        self.auto_next_check = QCheckBox("判定后跳到下一条待判")
+        self.auto_next_check.setChecked(True)
+        bar2.addWidget(self.auto_next_check)
+        root.addLayout(bar2)
+
+        # ---------------- 主体：左表 + 右图
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self._build_left_panel())
+        splitter.addWidget(self._build_right_panel())
+        splitter.setSizes([560, 980])
+        root.addWidget(splitter, 1)
+        self.setCentralWidget(central)
+
+        self.status_left = QLabel("就绪")
+        self.statusBar().addWidget(self.status_left, 1)
+        self.status_right = QLabel("")
+        self.statusBar().addPermanentWidget(self.status_right)
+
+    def _build_left_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("panel")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        top = QHBoxLayout()
+        title = QLabel("记录")
+        title.setObjectName("title")
+        top.addWidget(title)
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("过滤：台站 / 事件 / 期 / 判定")
+        self.filter_edit.textChanged.connect(self._apply_filter)
+        top.addWidget(self.filter_edit, 1)
+        lay.addLayout(top)
+
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(
+            ["台站", "事件", "期", "血缘", "S(s)", "MFAST", "φ(°)", "δt(ms)", "判定"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hdr.setStretchLastSection(True)
+        self.table.itemSelectionChanged.connect(self._on_selection)
+        lay.addWidget(self.table, 1)
+
+        self.stats_label = QLabel("")
+        self.stats_label.setObjectName("dim")
+        lay.addWidget(self.stats_label)
+        return panel
+
+    def _build_right_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("panel")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        header = QHBoxLayout()
+        self.header_label = QLabel("未选择记录")
+        self.header_label.setObjectName("title")
+        header.addWidget(self.header_label)
+        header.addStretch(1)
+        self.truth_label = QLabel("")
+        self.truth_label.setObjectName("dim")
+        header.addWidget(self.truth_label)
+        lay.addLayout(header)
+
+        v_split = QSplitter(Qt.Vertical)
+        v_split.setChildrenCollapsible(False)
+        self.wave_panel = WaveformPanel()
+        self.wave_panel.windowChanged.connect(self._on_window_dragged)
+        v_split.addWidget(self.wave_panel)
+        self.result_panel = ResultPanel()
+        v_split.addWidget(self.result_panel)
+        v_split.setSizes([430, 430])
+        lay.addWidget(v_split, 1)
+
+        self.measure_hint = QLabel("提示：拖动波形上的半透明窗口选择测量窗；Space 测量；1/2/3 判定。")
+        self.measure_hint.setObjectName("dim")
+        lay.addWidget(self.measure_hint)
+        return panel
+
+    def _build_menus(self) -> None:
+        menubar = self.menuBar()
+        m_file = menubar.addMenu("文件")
+        act_scan = QAction("扫描目录…", self)
+        act_scan.triggered.connect(self.browse_dataset)
+        m_file.addAction(act_scan)
+        act_export = QAction("导出审查 CSV…", self)
+        act_export.triggered.connect(self.export_csv)
+        m_file.addAction(act_export)
+        m_file.addSeparator()
+        act_quit = QAction("退出", self)
+        act_quit.triggered.connect(self.close)
+        m_file.addAction(act_quit)
+
+        m_view = menubar.addMenu("视图")
+        act_reset = QAction("重置波形缩放", self)
+        act_reset.triggered.connect(lambda: self.wave_panel.reset_zoom())
+        m_view.addAction(act_reset)
+        act_focus = QAction("聚焦测量窗", self)
+        act_focus.triggered.connect(lambda: self.wave_panel.focus_window())
+        m_view.addAction(act_focus)
+
+        m_help = menubar.addMenu("帮助")
+        act_about = QAction("关于 / 快捷键", self)
+        act_about.triggered.connect(self.show_about)
+        m_help.addAction(act_about)
+
+    def _install_shortcuts(self) -> None:
+        for keys, slot in (
+            (("Space",), lambda: self.run_measure()),
+            (("1", "P"), lambda: self.set_decision(DECISION_PASS)),
+            (("2", "F"), lambda: self.set_decision(DECISION_FAIL)),
+            (("3", "U"), lambda: self.set_decision(DECISION_FLAG)),
+            (("Left",), lambda: self.move_record(-1)),
+            (("Right",), lambda: self.move_record(1)),
+            (("W",), lambda: self.wave_panel.focus_window()),
+            (("R",), lambda: self.wave_panel.reset_zoom()),
+        ):
+            for key in keys:
+                sc = QShortcut(QKeySequence(key), self)
+                sc.activated.connect(slot)
+
+    # ==================================================================
+    # 数据加载
+    # ==================================================================
+    def _load_demo_truth(self) -> dict[str, dict]:
+        path = Path(DEMO_DATA_DIR) / "manifest.json"
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text())
+        except Exception:  # noqa: BLE001
+            return {}
+        return {r["basename"]: r for r in data.get("records", [])}
+
+    def current_dataset_spec(self) -> tuple[list[str], str | None, str]:
+        kind = self.dataset_combo.currentData()
+        if kind == "demo":
+            return [str(DEMO_DATA_DIR)], None, "demo"
+        roots = [str(Path(p).expanduser()) for p in self.cfg.data_roots]
+        return roots, str(self.cfg.mfast_root), "real"
+
+    def _on_dataset_changed(self) -> None:
+        if self.dataset_combo.currentData() == "browse":
+            self.browse_dataset()
+            return
+        self.load_dataset(self.dataset_combo.currentData())
+
+    def browse_dataset(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "选择数据目录（含三分量 SAC）", str(Path.home()))
+        if not path:
+            self.dataset_combo.blockSignals(True)
+            self.dataset_combo.setCurrentIndex(0)
+            self.dataset_combo.blockSignals(False)
+            return
+        self._scan_roots([path], None, "目录: " + Path(path).name)
+
+    def reload_dataset(self) -> None:
+        self.load_dataset(self.dataset_combo.currentData())
+
+    def load_dataset(self, kind: str) -> None:
+        roots, mfast_root, label = self.current_dataset_spec()
+        self._scan_roots(roots, mfast_root, label)
+
+    def _scan_roots(self, roots: list[str], mfast_root: str | None, label: str) -> None:
+        if self._scan_thread is not None and self._scan_thread.isRunning():
+            # 首次启动的 demo 扫描可能还没结束；此时切数据源不能静默丢弃请求，
+            # 记下来等当前扫描结束再跑（否则用户看到的还是旧记录，且没有任何提示）。
+            self._pending_scan = (roots, mfast_root, label)
+            self.status_left.setText(f"已排队扫描：{label}（等待当前扫描结束）")
+            return
+        self.status_left.setText(f"扫描中：{label} …")
+        self.reload_btn.setEnabled(False)
+        th = ScanThread(roots, mfast_root, self)
+        th.progress.connect(lambda n, total: self.status_left.setText(
+            f"扫描中：{label} … 已收录 {n} 条 / 文件名 {total}"))
+        th.ok.connect(lambda recs, stats: self._on_scanned(recs, stats, label))
+        th.failed.connect(lambda msg: (
+            self.status_left.setText(f"扫描失败：{msg}"),
+            self.reload_btn.setEnabled(True),
+            self._run_pending_scan()))
+        th.finished.connect(th.deleteLater)
+        self._scan_thread = th
+        th.start()
+
+    def _run_pending_scan(self) -> None:
+        pend = self._pending_scan
+        self._pending_scan = None
+        if pend is not None:
+            QTimer.singleShot(0, lambda: self._scan_roots(*pend))
+
+    def _on_scanned(self, records: list[Record], stats: dict, label: str) -> None:
+        self._scan_thread = None
+        self.reload_btn.setEnabled(True)
+        self.records = sorted(records, key=lambda r: (r.station, r.event, r.period or ""))
+        self.rec_by_id = {r.id: r for r in self.records}
+        try:
+            self.store.upsert_records(self.records)
+        except Exception:  # noqa: BLE001
+            LOG.exception("写入 records 表失败")
+        self.reviews = self.store.get_reviews()
+        self._populate_table()
+        self._run_pending_scan()
+        # 自动选中第一条，界面一打开就有波形/预览（测量在后台跑）
+        if self.table.rowCount() > 0 and self.current is None:
+            self.table.selectRow(0)
+        self.status_left.setText(
+            f"{label}：{stats.get('n_records', len(records))} 条记录 / "
+            f"{stats.get('n_stations', 0)} 台 / 历史 MFAST 关联 {stats.get('n_with_mfast', 0)} 条")
+        self._refresh_stats()
+
+    @staticmethod
+    def _event_label(rec) -> str:
+        """事件列的显示名：去掉尾部的站码（存储/关联用完整 basename）。"""
+        suffix = f".{rec.station}"
+        if rec.event and rec.event.endswith(suffix):
+            return rec.event[: -len(suffix)]
+        return rec.event
+
+    def _populate_table(self) -> None:
+        self.table.blockSignals(True)
+        self.table.setRowCount(0)
+        self._row_ids: list[str] = []
+        for rec in self.records:
+            self._append_row(rec)
+        self.table.blockSignals(False)
+        self._apply_filter()
+
+    def _append_row(self, rec: Record) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        best = self.best_mfast(rec)
+        review = self.reviews.get(rec.id)
+        decision = review.decision if review else DECISION_PENDING
+        vals = [
+            rec.station, self._event_label(rec), rec.period or "—", rec.lineage or "—",
+            "" if rec.s_pick is None else f"{rec.s_pick:.2f}",
+            (best.get("grade") or "—") if best else "—",
+            "" if not best else f"{float(best.get('phi_deg', 0)):.1f}",
+            "" if not best else f"{float(best.get('dt_s', 0)) * 1000:.0f}",
+            DECISION_LABELS.get(decision, decision),
+        ]
+        for col, v in enumerate(vals):
+            item = QTableWidgetItem(str(v))
+            if col == 8:
+                item.setForeground(QColor(self._decision_color(decision)))
+                item.setTextAlignment(Qt.AlignCenter)
+            self.table.setItem(row, col, item)
+        self._row_ids.append(rec.id)
+
+    @staticmethod
+    def best_mfast(rec: Record) -> dict | None:
+        rows = rec.mfast or []
+        if not rows:
+            return None
+        order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
+        return sorted(rows, key=lambda r: order.get(str(r.get("grade", "Z"))[0].upper(), 5))[0]
+
+    @staticmethod
+    def _decision_color(decision: str) -> str:
+        return {DECISION_PASS: T.OK, DECISION_FAIL: T.BAD,
+                DECISION_FLAG: T.WARN}.get(decision, T.FG_DIM)
+
+    def _apply_filter(self) -> None:
+        text = self.filter_edit.text().strip().lower()
+        for row, rid in enumerate(self._row_ids):
+            if not text:
+                self.table.setRowHidden(row, False)
+                continue
+            rec = self.rec_by_id.get(rid)
+            if rec is None:
+                continue
+            review = self.reviews.get(rid)
+            hay = " ".join([rec.station, self._event_label(rec), rec.period or "", rec.lineage or "",
+                            DECISION_LABELS.get(review.decision if review else DECISION_PENDING, "")]).lower()
+            self.table.setRowHidden(row, text not in hay)
+
+    # ==================================================================
+    # 选择 / 波形 / 窗
+    # ==================================================================
+    def _selected_record(self) -> Record | None:
+        rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        if not rows:
+            return None
+        rid = self._row_ids[rows[0].row()] if rows[0].row() < len(self._row_ids) else None
+        return self.rec_by_id.get(rid) if rid else None
+
+    def _on_selection(self) -> None:
+        rec = self._selected_record()
+        if rec is None or rec is self.current:
+            return
+        self.select_record(rec)
+
+    def _redraw_waveforms(self, wf=None, s_pick=None, win=None) -> None:
+        """按「显示滤波后」复选框决定显示原始还是当前频带滤波后的波形。
+
+        测量始终用滤波后数据（引擎内部处理）；这里只改*显示*，不改变测量输入。
+        """
+        wf = wf if wf is not None else self.current_wf
+        if wf is None:
+            return
+        s_pick = s_pick if s_pick is not None else getattr(self, "current_s_pick", None)
+        if win is None:
+            try:
+                win = self.wave_panel.get_window()
+            except Exception:  # noqa: BLE001
+                win = getattr(self, "_current_win", None)
+        if win is None:
+            dur = float(wf.t[-1])
+            win = (max(0.0, (s_pick or 0.0) - self.cfg.default_window_pre),
+                   min(dur, (s_pick or 0.0) + self.cfg.default_window_post))
+        display = wf
+        if self.filtered_check.isChecked():
+            try:
+                e, n, z = preprocess_components(wf.e, wf.n, wf.z, wf.fs, self._current_band())
+                display = Waveform(fs=wf.fs, e=e, n=n, z=z, t0=wf.t0, sac_meta=wf.sac_meta)
+            except Exception:  # noqa: BLE001
+                LOG.exception("显示滤波失败，退回原始波形")
+                display = wf
+        self.wave_panel.set_waveform(display, s_pick, win)
+        self._sync_window_spins(win)
+
+    def select_record(self, rec: Record) -> None:
+        self.current = rec
+        try:
+            wf = load_record(rec)
+        except Exception as exc:  # noqa: BLE001
+            self.current_wf = None
+            self.wave_panel.clear()
+            self.result_panel.clear()
+            self.header_label.setText(f"{rec.station} {rec.event} — 读取失败")
+            self.measure_hint.setText(f"读取波形失败：{exc}")
+            return
+        self.current_wf = wf
+        s_pick = rec.s_pick if rec.s_pick is not None else self._fallback_s_pick(wf)
+        self.current_s_pick = s_pick
+        dur = float(wf.t[-1])
+        if s_pick is not None:
+            default_win = (max(0.0, s_pick - self.cfg.default_window_pre),
+                           min(dur, s_pick + self.cfg.default_window_post))
+        else:
+            default_win = (max(0.0, dur * 0.2), min(dur, dur * 0.2 + 2.5))
+        self._current_win = default_win
+        self._redraw_waveforms(wf, s_pick, default_win)
+        self.measure_hint.setText(
+            "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
+
+        meta = rec.meta or {}
+        ms = f"{rec.station}  {self._event_label(rec)}"
+        if rec.period:
+            ms += f"  [{rec.period}]"
+        self.header_label.setText(ms)
+        info = [f"fs {wf.fs:g} Hz", f"时长 {dur:.1f} s"]
+        if meta.get("dist"):
+            info.append(f"dist {float(meta['dist']):.1f} km")
+        if meta.get("baz"):
+            info.append(f"baz {float(meta['baz']):.1f}°")
+        self.header_label.setToolTip(" · ".join(info))
+
+        truth = self.demo_truth.get(rec.basename)
+        if truth:
+            snr = truth.get("snr")
+            snr_txt = "∞" if snr is None else f"{snr:g}"
+            self.truth_label.setText(
+                f"真值 φ={truth['phi_true']:.1f}°  δt={truth['dt_true'] * 1000:.0f} ms  SNR={snr_txt}")
+        else:
+            best = self.best_mfast(rec)
+            if best:
+                phi = float(best.get("phi_deg") or 0)
+                dt = float(best.get("dt_s") or 0) * 1000
+                self.truth_label.setText(
+                    f"历史 MFAST: {best.get('grade', '')} φ={phi:.1f}° δt={dt:.0f} ms "
+                    f"(n={len(rec.mfast or [])})")
+            else:
+                self.truth_label.setText("历史 MFAST: 无")
+
+        # 备注回填
+        review = self.reviews.get(rec.id)
+        self.comment_edit.setText(review.comment if review else "")
+        # 已有测量优先显示
+        saved = self._latest_by_record.get(rec.id)
+        if saved:
+            self._show_measurements(saved)
+        else:
+            self.result_panel.clear()
+            self._auto_measure()
+
+    def _fallback_s_pick(self, wf) -> float | None:
+        meta = wf.sac_meta or {}
+        for key in ("t5", "t0", "t6"):
+            v = meta.get(key)
+            if v is not None and 0.02 < float(v) < float(wf.t[-1]):
+                return float(v)
+        return None
+
+    def _sync_window_spins(self, win: tuple[float, float]) -> None:
+        for spin, val in ((self.win_start, win[0]), (self.win_end, win[1])):
+            spin.blockSignals(True)
+            spin.setValue(float(val))
+            spin.blockSignals(False)
+
+    def _on_window_dragged(self, start: float, end: float) -> None:
+        self._sync_window_spins((start, end))
+        self._schedule_auto_measure()
+
+    def _on_spin_window(self) -> None:
+        start, end = self.win_start.value(), self.win_end.value()
+        self._schedule_auto_measure()
+        if end <= start:
+            end = start + 0.1
+        self.wave_panel.set_window(start, end)
+
+    # ==================================================================
+    # 频带 / 内核
+    # ==================================================================
+    def _current_band(self) -> tuple[float, float]:
+        data = self.band_combo.currentData()
+        return tuple(data) if data else (1.0, 8.0)
+
+    def _on_band_changed(self) -> None:
+        if self.current is not None:
+            self._redraw_waveforms()
+            self._schedule_auto_measure()
+
+    def _refresh_engines(self) -> None:
+        self.engine_combo.clear()
+        infos = all_engines()
+        for info in infos:
+            label = f"{info['name']}"
+            if not info["available"]:
+                label += "（不可用）"
+            self.engine_combo.addItem(label, info["id"])
+            if not info["available"]:
+                idx = self.engine_combo.count() - 1
+                self.engine_combo.model().item(idx).setEnabled(False)
+        # 默认：MFAST 可用则 MFAST，否则 EV
+        default = "mfast" if any(i["id"] == "mfast" and i["available"] for i in infos) else "ev_fast"
+        idx = self.engine_combo.findData(default)
+        if idx >= 0:
+            self.engine_combo.setCurrentIndex(idx)
+        self._update_engine_status()
+
+    def _current_engine_id(self) -> str:
+        return self.engine_combo.currentData() or "ev_fast"
+
+    def _update_engine_status(self) -> None:
+        parts = []
+        for info in all_engines():
+            mark = "✓" if info["available"] else "✗"
+            parts.append(f"{mark} {info['id']}")
+        self.status_right.setText("内核: " + "  ".join(parts))
+
+    # ==================================================================
+    # 测量
+    # ==================================================================
+    def _schedule_auto_measure(self, delay_ms: int = 350) -> None:
+        """窗/频带变化后去抖触发自动 EV 预览；测量进行中则不排队。"""
+        if not self.auto_ev_check.isChecked() or self.current is None:
+            return
+        if self._measure_thread is not None and self._measure_thread.isRunning():
+            return
+        if getattr(self, "_auto_timer", None) is not None:
+            self._auto_timer.start(max(0, int(delay_ms)))
+
+    def toggle_auto_preview(self) -> None:
+        if not self.auto_ev_check.isChecked() and getattr(self, "_auto_timer", None):
+            self._auto_timer.stop()
+
+    def _auto_measure(self, force: bool = False) -> None:
+        """选中记录/换频带后自动跑一次**快速 EV**，让用户立刻看到波形与质点运动。
+
+        注意：这里与工具栏选中的内核无关——MFAST 可能几秒/条，不适合每次选中都跑；
+        MFAST 只在用户按「测量」时执行。
+        """
+        if self.current is None or self.current_wf is None:
+            return
+        if not self.auto_ev_check.isChecked():
+            return
+        self.run_measure(engine_id="ev_fast")
+
+    def run_measure(self, engine_id: str | None = None) -> None:
+        if self._measure_thread is not None and self._measure_thread.isRunning():
+            self.status_left.setText("上一次测量还在运行…")
+            return
+        rec = self.current
+        wf = self.current_wf
+        if rec is None or wf is None:
+            self.status_left.setText("先选择一条记录")
+            return
+        engine_id = engine_id or self._current_engine_id()
+        try:
+            engine = get_engine(engine_id, config=self.cfg)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "内核不可用", f"{engine_id}: {exc}")
+            return
+        if engine is None:
+            QMessageBox.warning(self, "内核不可用", f"未知内核: {engine_id}")
+            return
+        ok, why = engine.available()
+        if not ok:
+            QMessageBox.warning(self, "内核不可用", f"{engine.name}: {why}")
+            return
+        start, end = self.wave_panel.get_window()
+        req = MeasureRequest(
+            waveform=wf, window=(start, end), band=self._current_band(),
+            tlag_max=float(self.tlag_spin.value()),
+            options={"s_pick": getattr(self, "current_s_pick", None),
+                     "station": rec.station, "event": rec.event},
+        )
+        self.measure_btn.setEnabled(False)
+        self.measure_btn.setText("测量中…")
+        self.status_left.setText(f"{engine.name} 测量中（窗 {start:.2f}–{end:.2f} s）…")
+        th = MeasureThread(engine, req, rec.id, self)
+        th.progress.connect(lambda msg, frac: self.status_left.setText(
+            f"{engine.name}: {msg} ({frac * 100:.0f}%)"))
+        th.ok.connect(self._on_measure_ok)
+        th.failed.connect(self._on_measure_failed)
+        th.finished.connect(self._on_measure_finished)
+        th.finished.connect(th.deleteLater)
+        self._measure_thread = th
+        th.start()
+
+    def _on_measure_finished(self) -> None:
+        self._measure_thread = None
+        self.measure_btn.setEnabled(True)
+        self.measure_btn.setText("测量（Space）")
+
+    def _on_measure_failed(self, record_id: str, msg: str) -> None:
+        self.status_left.setText(f"测量失败：{msg.splitlines()[0]}")
+        self.measure_hint.setText(f"测量失败：{msg.splitlines()[0]}")
+
+    def _on_measure_ok(self, record_id: str, rows: list) -> None:
+        rec = self.rec_by_id.get(record_id)
+        try:
+            self.store.add_measurements(record_id, rows)
+        except Exception:  # noqa: BLE001
+            LOG.exception("测量入库失败")
+        self._latest_by_record[record_id] = rows
+        if rec is None or self.current is None or rec.id != self.current.id:
+            return
+        self._show_measurements(rows)
+        ok_rows = [m for m in rows if m.is_ok and m.phi_deg is not None]
+        if ok_rows:
+            m = ok_rows[0]
+            self.status_left.setText(
+                f"完成：{m.engine} {m.variant or m.mode}  φ={m.phi_deg:.1f}°  "
+                f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
+        else:
+            self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
+
+    def _show_measurements(self, rows: list) -> None:
+        self.result_panel.set_measurements(rows)
+        active = next((m for m in rows if m.is_ok and m.artifacts), rows[0] if rows else None)
+        self.result_panel.set_active(active)
+
+    # ==================================================================
+    # 判定
+    # ==================================================================
+    def set_decision(self, decision: str) -> None:
+        rec = self.current
+        if rec is None:
+            self.status_left.setText("先选择一条记录")
+            return
+        try:
+            review = self.store.set_review(rec.id, decision,
+                                           comment=self.comment_edit.text().strip(),
+                                           reviewer=self.cfg.reviewer)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        self.reviews[rec.id] = review
+        self._update_row_decision(rec.id)
+        self._refresh_stats()
+        self.status_left.setText(f"{rec.station} {rec.event} → {DECISION_LABELS.get(decision, decision)}")
+        if self.auto_next_check.isChecked() and decision in (DECISION_PASS, DECISION_FAIL):
+            self.move_record(1, next_pending=True)
+
+    def _update_row_decision(self, record_id: str) -> None:
+        try:
+            row = self._row_ids.index(record_id)
+        except ValueError:
+            return
+        review = self.reviews.get(record_id)
+        decision = review.decision if review else DECISION_PENDING
+        item = self.table.item(row, 8)
+        if item is not None:
+            item.setText(DECISION_LABELS.get(decision, decision))
+            item.setForeground(QColor(self._decision_color(decision)))
+
+    def move_record(self, step: int, next_pending: bool = False) -> None:
+        if not self._row_ids:
+            return
+        row = self.table.currentRow()
+        if row < 0:
+            row = 0
+        for _ in range(len(self._row_ids)):
+            row = (row + step) % len(self._row_ids)
+            if not next_pending:
+                break
+            rec = self.rec_by_id.get(self._row_ids[row])
+            if rec is not None and rec.id not in self.reviews:
+                break
+        self.table.selectRow(row)
+
+    # ==================================================================
+    # 统计 / 导出 / 关闭
+    # ==================================================================
+    def _refresh_stats(self) -> None:
+        total = len(self.records)
+        counts = {d: 0 for d in (DECISION_PASS, DECISION_FAIL, DECISION_FLAG, DECISION_PENDING)}
+        for rec in self.records:
+            review = self.reviews.get(rec.id)
+            counts[review.decision if review else DECISION_PENDING] += 1
+        self.stats_label.setText(
+            f"共 {total} 条 · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
+            f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
+
+    def export_csv(self) -> None:
+        default = str(Path(self.cfg.db_path).with_name("review_export.csv"))
+        path, _ = QFileDialog.getSaveFileName(self, "导出审查 CSV", default, "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            n = self.store.export_csv(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        self.status_left.setText(f"已导出 {n} 条记录 → {path}")
+
+    def show_about(self) -> None:
+        QMessageBox.information(
+            self, "关于 / 快捷键",
+            f"{APP_NAME} {APP_VERSION}\n\n"
+            "快捷键：\n"
+            "  Space   测量\n"
+            "  1 / P   合格\n"
+            "  2 / F   不合格\n"
+            "  3 / U   待复核\n"
+            "  ← →     上一条 / 下一条\n"
+            "  W       聚焦测量窗\n"
+            "  R       重置缩放\n\n"
+            "内核：MFAST 2.2（生产链）+ 快速 EV（Silver & Chan）；"
+            "可通过 ~/.config/swsstudio/engines/ 放置外部内核（ENGINES=[...]）。")
+        QTimer.singleShot(0, lambda: None)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        try:
+            self.store.close()
+        except Exception:  # noqa: BLE001
+            pass
+        super().closeEvent(event)

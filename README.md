@@ -1,0 +1,169 @@
+# SWS Studio — 剪切波分裂人眼筛查工作台
+
+> **把「切好的三分量 SAC → 调窗 → 测分裂 → 人眼判合格」变成一件不再痛苦的事。**
+>
+> 面向近源 S 波分裂（本项目：腾冲火山区，`dist < depth` 剪切波窗）。桌面 GUI（PySide6 + pyqtgraph），
+> 核心测量默认 **MFAST 2.2 生产链**（`gradepick_fb` 多滤波器），另带一个**秒级 EV 快内核**做即时预览。
+> 开放架构：测量内核、数据源、视图都可插拔。
+
+![主界面](docs/screenshots/main.png)
+
+| 质点运动 | 快慢波对齐 | 目标函数 |
+|---|---|---|
+| ![motion](docs/screenshots/tab_motion.png) | ![waves](docs/screenshots/tab_waves.png) | ![surface](docs/screenshots/tab_surface.png) |
+
+真实数据（`real_std_m95`，3218 条记录）里选中一条历史 A 级记录重测，**与历史 tsv 完全一致**
+（φ=19.0°、δt=55 ms、ACl，|Δφ|=0.00°、|Δδt|=0.0 ms）：
+
+![真实数据 MFAST](docs/screenshots/real_mfast.png)
+
+---
+
+## 1. 功能
+
+- **记录浏览**：扫描 cut SAC 目录，三分量齐全才收录；台站/事件/期/血缘/S 拾取/历史 MFAST 结果一屏可见；
+  支持过滤（台站/事件/期/血缘/判定）。
+- **波形交互**：E/N/Z 三行联动缩放与拖拽；S 拾取竖虚线；半透明测量窗可直接拖动边界；
+  「显示滤波后」开关（默认开，与测量频带一致）。
+- **测量内核**：
+  - `MFAST 2.2 生产链`（默认）：`checkspick → mfm -x 9 → mfm -r 每个滤波器 → logfiles`，
+    返回多行 A/B/C 级结果，**在缓存目录做真拷贝，绝不改原始 SAC**；
+  - `快速 EV`（Silver & Chan 1991 最小特征值网格）：0.01–0.5 s/条，选中即自动跑，供即时预览；
+  - 插件：`~/.config/swsstudio/engines/*.py` 或 `$SWSSTUDIO_ENGINES_DIR/*.py` 自动发现（见 `docs/PLUGIN.md`）。
+- **可视化**：原始/校正后质点运动（按时间渐变）、快慢波对齐、EV 的 λ² 目标函数面 + 最佳解十字、测量结果表。
+- **人工判定**：合格 / 不合格 / 待复核 + 备注，写 SQLite（`~/.config/swsstudio/review.sqlite`）；
+  默认「判完自动跳下一条待判」；菜单导出审查 CSV。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI 共 32 项）、真实数据 MFAST 验收脚本。
+
+## 2. 快速开始
+
+### 2.1 环境
+
+- Linux（本机 = ljl-pc，SATA 数据盘 `/mnt/wdblue3t`）
+- Python ≥ 3.10（本机用 3.10.22）
+- 依赖：`numpy / scipy / obspy / PySide6==6.9.2 / pyqtgraph`
+- 可选：MFAST 2.2（`/home/ljl/mfast/mfast2.2/mfast/bin`）——不装也能用 EV 内核与 demo。
+
+> **为什么 PySide6 固定 6.9.2**：6.12.0 在 Python 3.10 下 100 行以上的 QTableWidget 会在解释器退出时
+> `Fatal Python error: none_dealloc` 崩溃（实测 50 行 OK、100 行必崩）。升级前先跑
+> `scripts/selfcheck.py` 与 `pytest` 回归。
+
+### 2.2 安装（本机已就绪，可跳过）
+
+```bash
+cd /home/ljl/wkflow/sws_gui
+# 方式 A：本机（继承 swsbench 的 obspy/numpy/scipy）
+/home/ljl/miniforge3/envs/swsbench/bin/python -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+
+# 方式 B：干净环境
+python3.10 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+### 2.3 运行
+
+```bash
+./run.sh                  # 默认打开 demo（18 条合成记录，带已知真值）
+./run.sh --dataset config # 打开 AppConfig 里的真实数据目录
+```
+
+真实数据默认路径（可在 `~/.config/swsstudio/config.json` 改）：
+
+- 波形：`/mnt/wdblue3t/cut_m95/real_std_m95` 等（3 个血缘 × 5 期）
+- 历史 MFAST：`/mnt/wdblue3t/mfast_in`（读 `mfast_ab_measurements.tsv`，没有时扫 `*.summ`）
+- 首次扫描 3218 条约 10–30 s（SATA 冷盘；并行读头段）
+
+## 3. 交互（实际快捷键）
+
+| 键 | 动作 |
+|---|---|
+| `Space` | 用工具栏选中的内核测量当前窗 |
+| `1` / `P` | 合格 |
+| `2` / `F` | 不合格 |
+| `3` / `U` | 待复核 |
+| `←` / `→` | 上一条 / 下一条 |
+| `W` | 聚焦测量窗（缩放到窗内） |
+| `R` | 重置波形缩放 |
+
+典型流程：选记录（自动 EV 预览）→ 拖窗 → `Space`（MFAST）→ 看三个页签 → `1/2/3` 判定 →
+自动跳下一条。一条 10–30 秒。
+
+## 4. 口径与可信度
+
+- **φ**：快轴方位，自正北顺时针，折到 `[0,180)`（轴向观测量）；跨程序比较需统一约定。
+- **测量状态**：`ok / null / no_measure / error / timeout`；MFAST 的 `N` 开头 grade = `null`。
+- **MFAST grade**：A/B/C/D/N（来自生产链 grader；A>B>C>D，N=null）。
+- **已验证**：
+  - EV 内核在合成数据上 φ 中位误差 1.3°、δt 中位误差 1 ms（`tests/test_engines.py`）；
+  - GUI 内 MFAST 生产链在真实记录上与历史 tsv 逐字段一致（`scripts/realcheck.py`，φ 差 0.00°、δt 差 0 ms）；
+  - demo 记录 EV 恢复 φ=92.5°/δt=350 ms，与真值一致（`scripts/selfcheck.py`）。
+- **历史 MFAST 关联**按 `(lineage, station, event)`——`event` 是完整 basename（如 `2023.334.16.24.BAS`），
+  不是去掉站码的短名。
+
+## 5. 架构与扩展
+
+```
+swsstudio/
+├── config.py            AppConfig：数据根、MFAST/TAUP/SAC 路径、默认窗/频带、主题
+├── app.py / __main__.py 入口（--dataset/--screenshot/--quit-after）
+├── core/                无 Qt 依赖
+│   ├── models.py        Record / Waveform / Measurement / Review，φ 折法与统计
+│   ├── sacio.py         SAC 头段原生读（632 B）+ obspy 主路径 + 写盘
+│   ├── catalog.py       目录扫描（并发读头段）、历史 MFAST 关联
+│   ├── preprocess.py    滤波/窗/SNR/直线度
+│   ├── review_store.py  SQLite：records / measurements / reviews + CSV 导出
+│   └── engines/         base + registry + ev_fast + mfast
+├── ui/                  PySide6 + pyqtgraph
+│   ├── main_window.py   主窗（表格/工具栏/快捷键/线程调度）
+│   ├── workers.py       MeasureThread / ScanThread
+│   ├── theme.py         深色主题
+│   └── widgets/         waveform_panel / result_panel
+└── tools/make_demo.py   合成 demo 数据（已知 φ/δt，含 manifest.json）
+```
+
+- 详细设计：`docs/ARCHITECTURE.md`
+- 交互规范：`docs/UX_SPEC.md`
+- 插件写法：`docs/PLUGIN.md`（最小示例见 `examples/engines/example_engine.py`）
+- 后续规划：`docs/ROADMAP.md`
+
+## 6. 自检与测试
+
+```bash
+.venv/bin/python -m pytest -q                 # 32 passed
+.venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
+.venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
+.venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
+```
+
+实测：全库 8341 条记录约 27 s（冷盘）；历史 MFAST tsv 索引 3638 键 0.05 s；
+MFAST 3–10 s/条；EV 0.01–0.5 s/条。
+
+## 7. 已知限制
+
+- **显示与测量口径**：波形页可切「显示滤波后」；测量始终使用滤波后数据。质点运动按当前测量 φ/δt
+  旋转+时移，**假设单层水平各向异性**——真实多层/倾斜情形下「校正后应为直线」只是近似。
+- **MFAST 慢**：3–10 s/条（含拷贝与 TauP），批量筛查建议先用 EV 预览、只对候选记录跑 MFAST。
+- **表格未虚拟化**：3000+ 行流畅；>1 万行建议换 `QTableView + QAbstractTableModel`（ROADMAP v0.3）。
+- **MFAST 的 grader 退出码**不可靠（「no good filter found」但产物已生成）——引擎以 `*.fb*.e` 产物为准。
+- 数据目录**只读**：程序不会写 `/mnt/wdblue3t`；MFAST 在 `~/.cache/swsstudio/` 做真拷贝。
+- 已在 X11/离屏（offscreen）验证；Wayland 与高 DPI 缩放未系统测试。
+
+## 8. 数据安全
+
+- 原始 SAC：只读打开；所有测量在内存/缓存目录进行；MFAST 输入为真拷贝（`shutil.copy2`）。
+- 评审库：`~/.config/swsstudio/review.sqlite`（可配置）；`docs/` 与 `demo_data/` 进 git，
+  `docs/screenshots/` 为自检产物（可复现，故提交）。
+- 本工具不替代生产管线：**默认 MFAST 口径 = 生产 `gradepick_fb`**，结果仅供人工筛查与复核。
+
+## 9. 引用
+
+- Silver, P.G. & Chan, W.W. (1991). Shear wave splitting and subcontinental mantle deformation. *JGR*.
+- Savage, M.K., Wessel, A., Teanby, N.A. & Hurst, A.W. (2010). Automatic measurement of shear wave
+  splitting and applications to the MFAST software package. *JGR* 115, B12310.
+- 本项目测量口径与背景：`/home/ljl/dsh/dsh_workflow/docs/stage/4_mfast.md`、
+  `docs/stage/azimuth_sws_cross_benchmark.md`（6 程序对比）。
+
+---
+
+**版本**：v0.1（2026-11-11）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）

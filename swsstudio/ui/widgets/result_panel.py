@@ -1,0 +1,219 @@
+"""结果可视化面板：质点运动 / 快慢波对齐 / λ² 目标函数 / 测量列表。"""
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QLabel,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ...core.models import Measurement
+from .. import theme as T
+
+pg.setConfigOptions(antialias=True, background=T.BG2, foreground=T.FG_DIM)
+
+
+def _style(plot: pg.PlotItem, xlabel: str = "", ylabel: str = "") -> None:
+    plot.showGrid(x=True, y=True, alpha=0.1)
+    plot.setMenuEnabled(False)
+    if xlabel:
+        plot.setLabel("bottom", xlabel)
+    if ylabel:
+        plot.setLabel("left", ylabel)
+    plot.getAxis("left").setWidth(40)
+
+
+class MotionPlot(pg.PlotItem):
+    """E–N 质点运动，按时间着色。"""
+
+    def __init__(self):
+        super().__init__()
+        self.showGrid(x=True, y=True, alpha=0.1)
+        self.setMenuEnabled(False)
+        self.setLabel("bottom", "E")
+        self.setLabel("left", "N")
+        self.getAxis("left").setWidth(34)
+        self.getAxis("bottom").setHeight(28)
+        self.setAspectLocked(True)
+        self.scatter = pg.ScatterPlotItem(size=4, pen=None)
+        self.addItem(self.scatter)
+        self.curve = self.plot([], [], pen=pg.mkPen(79, 195, 247, 120, width=1))
+        self.setXRange(-1.1, 1.1)
+        self.setYRange(-1.1, 1.1)
+
+    def set_motion(self, e: np.ndarray, n: np.ndarray) -> None:
+        if e is None or n is None or len(e) == 0:
+            self.scatter.setData([], [])
+            self.curve.setData([], [])
+            return
+        m = max(np.max(np.abs(e)), np.max(np.abs(n)), 1e-12)
+        e = np.asarray(e) / m
+        n = np.asarray(n) / m
+        frac = np.linspace(0.0, 1.0, len(e))
+        colors = [pg.mkColor(int(60 + 180 * f), int(170 - 90 * f), int(240 - 140 * f)) for f in frac]
+        self.scatter.setData(e, n, brushes=colors)
+        self.curve.setData(e, n)
+
+
+class ResultPanel(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+
+        # ---------------- 质点运动
+        page_motion = QWidget()
+        lay = QVBoxLayout(page_motion)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.motion_glw = pg.GraphicsLayoutWidget()
+        self.motion_raw = MotionPlot()
+        self.motion_corr = MotionPlot()
+        self.motion_raw.setLabel("top", "raw E–N")
+        self.motion_corr.setLabel("top", "after correction")
+        self.motion_glw.addItem(self.motion_raw, row=0, col=0)
+        self.motion_glw.addItem(self.motion_corr, row=0, col=1)
+        lay.addWidget(self.motion_glw)
+        self.motion_hint = QLabel("E–N 水平面；颜色由深到亮表示时间先后。校正后应接近线偏振（若单层假设成立）。")
+        self.motion_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
+        self.motion_hint.setWordWrap(True)
+        lay.addWidget(self.motion_hint)
+        self.tabs.addTab(page_motion, "质点运动")
+
+        # ---------------- 快慢波
+        page_fs = QWidget()
+        lay = QVBoxLayout(page_fs)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.fs_glw = pg.GraphicsLayoutWidget()
+        self.p_fs = self.fs_glw.addPlot(row=0, col=0)
+        _style(self.p_fs, "time (s)", "amplitude")
+        self.p_fs.addLegend(offset=(-8, 8))
+        self.fast_curve = self.p_fs.plot([], [], pen=pg.mkPen(T.COLOR_FAST, width=1.4), name="fast")
+        self.slow_curve = self.p_fs.plot([], [], pen=pg.mkPen(T.COLOR_SLOW, width=1.0, style=Qt.DashLine),
+                                         name="slow")
+        self.slow_aligned_curve = self.p_fs.plot([], [], pen=pg.mkPen("#9be7ff", width=1.4),
+                                                 name="slow (dt corrected)")
+        lay.addWidget(self.fs_glw)
+        self.fs_hint = QLabel("对齐后 slow 与 fast 同相 ⇒ 快慢波分离可信；90° 模糊时 φ 相差 90° 而 δt 变号。")
+        self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
+        self.fs_hint.setWordWrap(True)
+        lay.addWidget(self.fs_hint)
+        self.tabs.addTab(page_fs, "快慢波")
+
+        # ---------------- 目标函数
+        page_surf = QWidget()
+        lay = QVBoxLayout(page_surf)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.surf_glw = pg.GraphicsLayoutWidget()
+        self.p_surf = self.surf_glw.addPlot(row=0, col=0)
+        _style(self.p_surf, "delay (s)", "fast direction φ (deg)")
+        self.surf_img = pg.ImageItem()
+        self.p_surf.addItem(self.surf_img)
+        self.surf_marker = pg.ScatterPlotItem(size=12, brush=pg.mkBrush(255, 255, 255), pen=pg.mkPen("#000", width=1))
+        self.p_surf.addItem(self.surf_marker)
+        self.p_surf.invertY(False)
+        lay.addWidget(self.surf_glw)
+        self.surf_hint = QLabel("λ² 归一化面（越暗越接近极小）；白色十字 = 最优解。MFAST 无此输出时显示空。")
+        self.surf_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
+        self.surf_hint.setWordWrap(True)
+        lay.addWidget(self.surf_hint)
+        self.tabs.addTab(page_surf, "目标函数")
+
+        # ---------------- 测量列表
+        page_tab = QWidget()
+        lay = QVBoxLayout(page_tab)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(
+            ["内核", "口径", "状态", "φ (°)", "δt (ms)", "等级", "质量", "耗时(s)", "备注"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        lay.addWidget(self.table)
+        self.tabs.addTab(page_tab, "测量")
+
+    # ------------------------------------------------------------------
+    def clear_plots(self) -> None:
+        """只清空图形（不动测量表）——set_active 使用。"""
+        self.motion_raw.set_motion(None, None)
+        self.motion_corr.set_motion(None, None)
+        for c in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
+            c.setData([], [])
+        self.surf_img.clear()
+        self.surf_marker.setData([], [])
+
+    def clear(self) -> None:
+        self.clear_plots()
+        self.table.setRowCount(0)
+
+    def set_measurements(self, rows: list[Measurement]) -> None:
+        self.table.setRowCount(len(rows))
+        for i, m in enumerate(rows):
+            quality = m.quality or {}
+            qtxt = " ".join(f"{k}={quality[k]:.3g}" for k in ("rel_min", "rect_after", "snr")
+                            if k in quality)
+            if not qtxt and "snr" in quality:
+                qtxt = f"snr={quality['snr']:.3g}"
+            vals = [
+                m.engine, m.variant or m.mode, m.status,
+                "" if m.phi_deg is None else f"{m.phi_deg:.1f}",
+                "" if m.dt_s is None else f"{m.dt_s * 1000:.0f}",
+                m.grade or "",
+                qtxt,
+                "" if m.runtime_s is None else f"{m.runtime_s:.2f}",
+                (m.note or "")[:120],
+            ]
+            for j, v in enumerate(vals):
+                item = QTableWidgetItem(str(v))
+                if j == 2:
+                    item.setForeground(pg.mkColor(T.OK if m.is_ok else T.WARN))
+                self.table.setItem(i, j, item)
+
+    def set_active(self, m: Measurement | None) -> None:
+        self.clear_plots()
+        if m is None:
+            return
+        art = m.artifacts or {}
+        self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
+        self.motion_corr.set_motion(art.get("e_rec"), art.get("n_rec"))
+        t = art.get("t")
+        if t is not None:
+            t = np.asarray(t)
+            if art.get("fast") is not None:
+                self.fast_curve.setData(t, art["fast"])
+            if art.get("slow") is not None:
+                self.slow_curve.setData(t, art["slow"])
+            if art.get("slow_aligned") is not None:
+                self.slow_aligned_curve.setData(t, art["slow_aligned"])
+            if art.get("slow") is not None and len(t) == len(art["slow"]):
+                self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+        surf = art.get("surface")
+        phis = art.get("phis")
+        lag = art.get("lag_s")
+        if surf is not None and phis is not None and lag is not None:
+            surf = np.asarray(surf, dtype=float)
+            vmin = float(np.nanmin(surf)) if surf.size else 0.0
+            vmax = float(np.nanmax(surf)) if surf.size else 1.0
+            if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+                vmin, vmax = 0.0, 1.0
+            surf = np.nan_to_num(surf, nan=vmax)
+            self.surf_img.setOpts(axisOrder="row-major")
+            self.surf_img.setImage(surf, autoLevels=False, levels=(vmin, vmax))
+            self.surf_img.setRect(QRectF(float(lag[0]), float(phis[0]),
+                                         float(lag[-1] - lag[0]), float(phis[-1] - phis[0])))
+            if m.phi_deg is not None and m.dt_s is not None:
+                self.surf_marker.setData([m.dt_s], [m.phi_deg])
+        else:
+            self.surf_img.clear()
+            self.surf_marker.setData([], [])

@@ -1,0 +1,369 @@
+{
+ "n": 18,
+ "seed": 42,
+ "fs": 100.0,
+ "duration": 60.0,
+ "s_pick": 8.0,
+ "records": [
+  {
+   "station": "BAS",
+   "event": "2025.239.00.00",
+   "basename": "2025.239.00.00.BAS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.239.00.00.BAS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.239.00.00.BAS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.239.00.00.BAS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 0.0,
+   "dt_true": 0.05,
+   "snr": 6.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "LUS",
+   "event": "2025.112.01.00",
+   "basename": "2025.112.01.00.LUS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.112.01.00.LUS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.112.01.00.LUS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.112.01.00.LUS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 17.5,
+   "dt_true": 0.1,
+   "snr": 20.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "MAS",
+   "event": "2025.164.02.00",
+   "basename": "2025.164.02.00.MAS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.164.02.00.MAS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.164.02.00.MAS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.164.02.00.MAS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 32.5,
+   "dt_true": 0.15,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "WAD",
+   "event": "2025.160.03.00",
+   "basename": "2025.160.03.00.WAD",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.160.03.00.WAD.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.160.03.00.WAD.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.160.03.00.WAD.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 50.0,
+   "dt_true": 0.2,
+   "snr": 20.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "YOD",
+   "event": "2025.109.04.00",
+   "basename": "2025.109.04.00.YOD",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.109.04.00.YOD.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.109.04.00.YOD.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.109.04.00.YOD.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 65.0,
+   "dt_true": 0.25,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "TNC1",
+   "event": "2025.056.05.00",
+   "basename": "2025.056.05.00.TNC1",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.056.05.00.TNC1.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.056.05.00.TNC1.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.056.05.00.TNC1.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 82.5,
+   "dt_true": 0.3,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "BAS",
+   "event": "2025.200.06.00",
+   "basename": "2025.200.06.00.BAS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.200.06.00.BAS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.200.06.00.BAS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.200.06.00.BAS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 92.5,
+   "dt_true": 0.35,
+   "snr": null,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "LUS",
+   "event": "2025.211.07.00",
+   "basename": "2025.211.07.00.LUS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.211.07.00.LUS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.211.07.00.LUS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.211.07.00.LUS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 110.0,
+   "dt_true": 0.05,
+   "snr": 6.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "MAS",
+   "event": "2025.189.08.00",
+   "basename": "2025.189.08.00.MAS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.189.08.00.MAS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.189.08.00.MAS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.189.08.00.MAS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 125.0,
+   "dt_true": 0.1,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "WAD",
+   "event": "2025.092.09.00",
+   "basename": "2025.092.09.00.WAD",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.092.09.00.WAD.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.092.09.00.WAD.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.092.09.00.WAD.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 137.5,
+   "dt_true": 0.15,
+   "snr": null,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "YOD",
+   "event": "2025.138.10.00",
+   "basename": "2025.138.10.00.YOD",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.138.10.00.YOD.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.138.10.00.YOD.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.138.10.00.YOD.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 152.5,
+   "dt_true": 0.2,
+   "snr": 6.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "TNC1",
+   "event": "2025.347.11.00",
+   "basename": "2025.347.11.00.TNC1",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.347.11.00.TNC1.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.347.11.00.TNC1.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.347.11.00.TNC1.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 170.0,
+   "dt_true": 0.25,
+   "snr": null,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "BAS",
+   "event": "2025.337.12.00",
+   "basename": "2025.337.12.00.BAS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.337.12.00.BAS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.337.12.00.BAS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.337.12.00.BAS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 5.0,
+   "dt_true": 0.3,
+   "snr": 20.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "LUS",
+   "event": "2025.048.13.00",
+   "basename": "2025.048.13.00.LUS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.048.13.00.LUS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.048.13.00.LUS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.048.13.00.LUS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 20.0,
+   "dt_true": 0.35,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "MAS",
+   "event": "2025.209.14.00",
+   "basename": "2025.209.14.00.MAS",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.209.14.00.MAS.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.209.14.00.MAS.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.209.14.00.MAS.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 30.0,
+   "dt_true": 0.05,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "WAD",
+   "event": "2025.154.15.00",
+   "basename": "2025.154.15.00.WAD",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.154.15.00.WAD.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.154.15.00.WAD.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.154.15.00.WAD.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 45.0,
+   "dt_true": 0.1,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "YOD",
+   "event": "2025.114.16.00",
+   "basename": "2025.114.16.00.YOD",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.114.16.00.YOD.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.114.16.00.YOD.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.114.16.00.YOD.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 67.5,
+   "dt_true": 0.15,
+   "snr": 10.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  },
+  {
+   "station": "TNC1",
+   "event": "2025.144.17.00",
+   "basename": "2025.144.17.00.TNC1",
+   "paths": {
+    "e": "/home/ljl/wkflow/sws_gui/demo_data/2025.144.17.00.TNC1.e",
+    "n": "/home/ljl/wkflow/sws_gui/demo_data/2025.144.17.00.TNC1.n",
+    "z": "/home/ljl/wkflow/sws_gui/demo_data/2025.144.17.00.TNC1.z"
+   },
+   "s_pick": 8.0,
+   "phi_true": 82.5,
+   "dt_true": 0.2,
+   "snr": 20.0,
+   "band": [
+    1.0,
+    8.0
+   ],
+   "duration": 60.0,
+   "fs": 100.0
+  }
+ ]
+}

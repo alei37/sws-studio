@@ -1,0 +1,192 @@
+# SWS Studio 架构
+
+> 面向近源 S 波分裂的**人眼筛查工作台**：读 cut 好的三分量 SAC → 人工调窗 → 多内核测量 →
+> 看波形/质点运动/目标函数 → 人工判定合格与否 → 落库、导出。
+>
+> 设计目标：**开放架构**（内核/数据源/视图都可加）、**可复现**（每条测量带窗、频带、内核版本）、
+> **不碰原始数据**（数据目录只读，MFAST 在临时目录做真拷贝）。
+
+---
+
+## 1. 分层
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ UI 层（PySide6 + pyqtgraph）                                      │
+│   main_window.py    主窗：记录表 / 工具栏 / 状态栏 / 快捷键         │
+│   widgets/waveform_panel.py  三分量联动波形 + 拖拽选窗              │
+│   widgets/result_panel.py    质点运动 / 快慢波 / λ² 面 / 测量表      │
+│   workers.py        QThread：测量与扫描（UI 永不阻塞）              │
+│   theme.py          深色主题（QSS + QPalette + 曲线颜色）           │
+├──────────────────────────────────────────────────────────────────┤
+│ 服务层（纯 Python，不依赖 Qt）                                      │
+│   core/engines/*    测量内核 + 插件注册表                          │
+│   core/catalog.py   目录扫描、SAC 头段、历史 MFAST 关联             │
+│   core/review_store.py  SQLite：记录 / 测量 / 人工判定             │
+│   core/preprocess.py  滤波、窗、SNR、直线度                        │
+├──────────────────────────────────────────────────────────────────┤
+│ 数据层                                                             │
+│   core/sacio.py     SAC 原生头段读（632 B）+ obspy 主路径 + 写盘    │
+│   core/models.py    Record / Waveform / Measurement / Review       │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+铁律：**`core/` 不允许 `import PySide6`**。这样内核/扫描/存储可以直接被脚本、测试、
+批处理服务复用（`scripts/`、`tests/` 就是这么做的）。
+
+## 2. 数据流
+
+```
+SAC 目录 ──catalog.scan_workspace()──► list[Record]
+                                         │  (可选) attach_mfast() 关联历史 tsv/summ
+                                         ▼
+                        MainWindow 记录表（筛选/统计）
+                                         │ 选中
+                                         ▼
+                   sacio.load_record() ──► Waveform（三分量 + 几何 + S 拾取）
+                                         │
+             ┌───────────────────────────┼───────────────────────────┐
+             ▼                           ▼                           ▼
+   WaveformPanel（看波形、拖窗）    MeasureRequest(engine, window)   ReviewStore
+             │                           │                           （判定/备注）
+             │   windowChanged           ▼
+             └──────────────────► workers.MeasureThread ──► Engine.measure()
+                                             │
+                                             ▼
+                                    list[Measurement]（含 artifacts）
+                                             │
+                     ┌───────────────────────┼──────────────────────┐
+                     ▼                       ▼                      ▼
+              result_panel 渲染        SQLite measurements      状态栏/表格
+```
+
+## 3. 关键约定
+
+### 3.1 记录身份（Record.id）
+
+```
+<lineage>|<period>|<station>|<basename>
+例：real|p1+2|BAS|2023.334.16.24.BAS
+```
+
+> 与 `docs/` 中 MFAST 结果读取口径一致：同一记录可能有多条历史测量，
+> 按 `(lineage, station, event)` 关联，**不能按文件名前缀模糊匹配**。
+
+### 3.2 测量对象（Measurement）
+
+| 字段 | 含义 |
+|---|---|
+| engine / variant | 内核 id 与具体方法（如 `mfast` + `gradepick_fb`） |
+| status | `ok` / `null` / `no_measure` / `error` / `timeout` |
+| phi_deg / dt_s | 快轴方位（**自正北顺时针，折到 [0,180)**）/ 延迟时间（秒） |
+| window / band | 测量窗（秒，相对 SAC 头段 t=0）与滤波频带 |
+| quality | 自由 dict（snr、λ₂ 比、程序自报误差、MFAST grade 等） |
+| artifacts | 可视化数据（time、e/n、fast/slow、e_rec/n_rec、λ² 面） |
+| runtime_s / created_at | 性能与可复现性 |
+
+约定：
+- **φ 一律 mod 180**（轴向观测量），`phi_folded` 提供 ±90 折法；统计 σ 用
+  「折到 ±90 的残差 SD」，禁止半圆 sin/cos 平均（见 `models.axial_std`）。
+- 失败**不抛异常**：内核返回 `status="error"` 的 Measurement，UI 照常显示。
+- `artifacts` 由内核产出；缺失时 UI 只清空对应视图（不崩溃）。
+
+### 3.3 数据库（`~/.config/swsstudio/review.sqlite`）
+
+```sql
+records(record_id PK, station, event, lineage, period, basename,
+        s_pick, n_mfast, meta_json, source, updated_at)
+measurements(id PK, record_id, engine, variant, mode, status, phi_deg, dt_s,
+             window_start, window_end, band_lo, band_hi, grade, note,
+             runtime_s, quality_json, created_at)
+reviews(record_id PK, decision, comment, reviewer, updated_at)
+```
+
+- `decision ∈ {pending, pass, fail, flag}`，中文显示 待判定/合格/不合格/待复核。
+- `export_csv()` 输出 记录 + 判定 + 最新测量（给组会/论文附录用）。
+
+## 4. 内核插件（Engine API）
+
+```python
+from swsstudio.core.engines.base import Engine, MeasureRequest
+from swsstudio.core.models import Measurement
+
+class MyEngine(Engine):
+    id = "my_engine"          # 全局唯一
+    name = "我的方法"
+    version = "0.1"
+    kind = "测量内核"
+    capabilities = ("manual_window",)
+
+    def measure(self, req: MeasureRequest) -> list[Measurement]:
+        req.report(0.1, "准备")
+        e, n = req.waveform.e, req.waveform.n
+        ...
+        return [Measurement(engine=self.id, variant="v1", mode="window",
+                            status="ok", phi_deg=..., dt_s=...,
+                            window=req.window, band=req.band,
+                            artifacts={...} )]
+```
+
+- 注册：内置内核在 `core/engines/__init__.py` 里 `registry.register(...)`；
+  外部插件通过 `discover_external()` 扫描：
+  1. `$SWSSTUDIO_ENGINES_DIR/*.py`
+  2. `~/.config/swsstudio/engines/*.py`
+  3. 工作区 `engines/*.py`
+  模块内提供 `ENGINES = [MyEngine, ...]` 即可；单插件失败只记日志，不影响启动。
+- `available()` 返回 `(bool, reason)`：子进程内核要自检可执行文件。
+- 取消：UI 侧 `req.cancelled` 回调；内核在耗时前后检查 `req.is_cancelled()`，
+  返回 `base.cancelled_measurement(...)`（status=`no_measure`）。
+
+### 4.1 内置内核
+
+| id | 实现 | 说明 |
+|---|---|---|
+| `mfast` | MFAST 2.2 生产链（`checkspick → mfm -x 9 → mfm -r → logfiles`） | 与生产脚本同口径；`gradepick_fb` 多滤波器，输出多行 + grade。**会真拷贝 SAC 到 cache_dir 再跑**，绝不原地改输入 |
+| `ev_fast` | 纯 numpy Silver & Chan (1991) 最小特征值网格 | φ 1°、δt 到 1 采样；返回 λ² 面供可视化；~0.01 s/条 |
+
+> MFAST 的 grader 判定「no good filter found」时退出码可能非 0（脚本里最后一句
+> `[ -f bestfilt3 ] && mv` 的返回码），但产物其实已经生成 —— 引擎以
+> `glob(base*.fb*.e)` 产物为准，避免把成功误判成失败（详见 `mfast.py` 注释）。
+
+## 5. 线程模型
+
+- 扫描：`ScanThread(roots, mfast_root)` → `catalog.scan_workspace()`；
+- 测量：`MeasureThread(engine, request)` → `engine.measure()`；
+- UI 只做信号槽更新；**禁止在 worker 线程里首次 import scipy/obspy**
+  （PySide6 的 shiboken import hook + importlib 锁会触发 `Fatal Python error: Aborted`；
+  已在 `preprocess.py` / `sacio.py` 顶层预加载解决）。
+- 关闭窗口时 `_stop_threads()`：`requestInterruption` + `wait(5000)`，再关数据库。
+
+## 6. 性能
+
+| 操作 | 实测（本机，SATA 盘） |
+|---|---|
+| 头段扫描（3218 条 / 单血缘） | 5–10 s（16 线程并发读；顺序版 >2 min） |
+| 全库扫描（8341 条 / 3 血缘） | ~27 s（冷盘；热盘更快） |
+| 历史 MFAST tsv 索引（3638 键） | 0.05 s |
+| EV 测量 | 0.01–0.5 s / 条 |
+| MFAST 测量（生产链） | 3–10 s / 条（含拷贝与 TauP） |
+
+> 扫描是 I/O 延迟受限：真实数据每读一个 632 B SAC 头段也要一次寻道。
+> `catalog._scan` 先收集三元组，再用 `ThreadPoolExecutor(16)` 并发读头段。
+
+## 7. 测试
+
+```
+.venv/bin/python -m pytest            # 32 项：core / engines / GUI(offscreen)
+.venv/bin/python scripts/selfcheck.py # 离屏截图 + 自动 EV 冒烟
+.venv/bin/python scripts/realcheck.py # 真实数据 GUI 内 MFAST 与历史 tsv 对比
+```
+
+- GUI 测试用 `pytest-qt` + `QT_QPA_PLATFORM=offscreen`，可在无显示器环境/CI 跑。
+- `tests/test_engines.py` 含真实记录 MFAST 慢测（`-m slow` 可筛）。
+
+## 8. 扩展点
+
+| 想加什么 | 改哪里 |
+|---|---|
+| 新测量方法 | 写一个 `Engine` 子类，放进 `core/engines/` 或外部插件目录 |
+| 新数据源（SEED/其它目录结构） | `catalog.py` 增加 `_iter_triplets` 变体或前置转换 |
+| 新可视化视图 | `result_panel.py` 加页签；数据从 `Measurement.artifacts` 取 |
+| 新判定字段/标签 | `models.Review` + `review_store.py` 迁移 + 表格列 |
+| 批量处理/出报告 | 直接 import `core.*`（无 Qt 依赖），或写 `scripts/` |
