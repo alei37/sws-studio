@@ -119,6 +119,13 @@ _KEY_FILTER_APP = None
 
 
 
+def _compact(combo, chars: int = 10, min_w: int = 100) -> None:
+    """下拉框不再按最长条目撑最小宽度（否则一行控件把窗口最小宽度顶到 1200+ px）。"""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(chars)
+    combo.setMinimumWidth(min_w)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
@@ -185,9 +192,9 @@ class MainWindow(QMainWindow):
 
         # ---------------- 工具栏（第一行：数据与内核）
         bar1 = QHBoxLayout()
-        bar1.setSpacing(6)
+        bar1.setSpacing(4)
         self.dataset_combo = QComboBox()
-        self.dataset_combo.setMinimumWidth(220)
+        _compact(self.dataset_combo, chars=12, min_w=150)
         self.dataset_combo.addItem("demo 合成数据（带真值）", "demo")
         self.dataset_combo.addItem("真实数据目录（config）", "config")
         self.dataset_combo.addItem("选择目录…", "browse")
@@ -202,13 +209,14 @@ class MainWindow(QMainWindow):
         bar1.addSpacing(10)
         bar1.addWidget(QLabel("内核"))
         self.engine_combo = QComboBox()
-        self.engine_combo.setMinimumWidth(250)
+        _compact(self.engine_combo, chars=12, min_w=150)
         bar1.addWidget(self.engine_combo)
 
         bar1.addWidget(QLabel("频带"))
         self.band_combo = QComboBox()
         for label, band in BAND_PRESETS:
             self.band_combo.addItem(label, band)
+        _compact(self.band_combo, chars=10, min_w=120)
         idx = next((i for i, (_, band) in enumerate(BAND_PRESETS)
                     if tuple(band) == tuple(self.cfg.default_band)), 0)
         self.band_combo.setCurrentIndex(idx)
@@ -233,10 +241,12 @@ class MainWindow(QMainWindow):
             "标注：单击设标注点（A/B），Shift=强制 B，Ctrl=强制 A；\n"
             "      ←/→ 微调当前点 ±0.01 s（Shift ±0.1 s），Ctrl+←/→ 切记录，Ctrl+Z 撤销")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        _compact(self.mode_combo, chars=6, min_w=70)
         bar1.addWidget(self.mode_combo)
 
         bar1.addStretch(1)
-        self.auto_ev_check = QCheckBox("选中即自动 EV（快内核）")
+        self.auto_ev_check = QCheckBox("自动 EV 预览")
+        self.auto_ev_check.setToolTip("选中记录后自动用 EV 快内核测量一次（MFAST 仍需按 Space/测量）")
         self.auto_ev_check.setChecked(True)
         self.auto_ev_check.toggled.connect(self.toggle_auto_preview)
         bar1.addWidget(self.auto_ev_check)
@@ -244,18 +254,20 @@ class MainWindow(QMainWindow):
 
         # ---------------- 工具栏（第二行：窗与操作）
         bar2 = QHBoxLayout()
-        bar2.setSpacing(6)
+        bar2.setSpacing(4)
         bar2.addWidget(QLabel("窗"))
         self.win_start = QDoubleSpinBox()
         self.win_start.setRange(0, 9999)
         self.win_start.setDecimals(2)
         self.win_start.setSingleStep(0.1)
         self.win_start.setSuffix(" s")
+        self.win_start.setMinimumWidth(84)
         self.win_end = QDoubleSpinBox()
         self.win_end.setRange(0, 9999)
         self.win_end.setDecimals(2)
         self.win_end.setSingleStep(0.1)
         self.win_end.setSuffix(" s")
+        self.win_end.setMinimumWidth(84)
         bar2.addWidget(self.win_start)
         bar2.addWidget(QLabel("→"))
         bar2.addWidget(self.win_end)
@@ -268,8 +280,9 @@ class MainWindow(QMainWindow):
         self.filtered_check.toggled.connect(lambda _: self._redraw_waveforms())
         bar2.addWidget(self.filtered_check)
 
-        self.measure_btn = QPushButton("测量（Space）")
+        self.measure_btn = QPushButton("测量")
         self.measure_btn.setObjectName("primary")
+        self.measure_btn.setToolTip("Space：用当前窗 + 当前内核测量")
         self.measure_btn.clicked.connect(lambda: self.run_measure())
         bar2.addWidget(self.measure_btn)
 
@@ -292,7 +305,8 @@ class MainWindow(QMainWindow):
         self.comment_edit.setMinimumWidth(220)
         bar2.addWidget(self.comment_edit, 1)
 
-        self.auto_next_check = QCheckBox("判定后跳到下一条待判")
+        self.auto_next_check = QCheckBox("判定后跳下一条")
+        self.auto_next_check.setToolTip("判定（1/2/3）后自动跳到下一条还没判的记录")
         self.auto_next_check.setChecked(True)
         bar2.addWidget(self.auto_next_check)
         root.addLayout(bar2)
@@ -309,9 +323,10 @@ class MainWindow(QMainWindow):
         root.addWidget(splitter, 1)
         self.setCentralWidget(central)
 
-        self.status_left = QLabel("就绪")
+        # 状态栏文字很长（尤其统计条），普通 QLabel 的 minimumSizeHint 会把窗口最小宽度顶死
+        self.status_left = ElideLabel("就绪")
         self.statusBar().addWidget(self.status_left, 1)
-        self.status_right = QLabel("")
+        self.status_right = ElideLabel("")
         self.statusBar().addPermanentWidget(self.status_right)
 
     def _build_left_panel(self) -> QWidget:
@@ -391,7 +406,7 @@ class MainWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(self._on_selection)
         lay.addWidget(self.table, 1)
 
-        self.stats_label = QLabel("")
+        self.stats_label = ElideLabel("")
         self.stats_label.setObjectName("dim")
         lay.addWidget(self.stats_label)
         return panel
@@ -1542,7 +1557,7 @@ class MainWindow(QMainWindow):
     def _on_measure_finished(self) -> None:
         self._measure_thread = None
         self.measure_btn.setEnabled(True)
-        self.measure_btn.setText("测量（Space）")
+        self.measure_btn.setText("测量")
         self._maybe_auto_measure()
 
     def _maybe_auto_measure(self) -> None:
@@ -1694,10 +1709,11 @@ class MainWindow(QMainWindow):
         for rec in self.records:
             review = self.reviews.get(rec.id)
             counts[review.decision if review else DECISION_PENDING] += 1
-        text = f"共 {total} 条 · 显示 {shown} 条"
+        # 紧凑格式（完整版进 tooltip）：这一行原来有 160+ 字符，会把窗口最小宽度顶死
+        text = f"共 {total} · 显示 {shown}"
         if self.dedupe_check.isChecked():
             groups = len({self._group_key(rec) for rec in self.records})
-            text += f"（血缘去重后 {groups} 个事件）"
+            text += f"（去重 {groups} 事件）"
         text += (f" · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
                  f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
         gc: dict[str, int] = {}
@@ -1706,20 +1722,23 @@ class MainWindow(QMainWindow):
             if g:
                 gc[g] = gc.get(g, 0) + 1
         if gc:
-            text += " | 评级 " + " ".join(f"{g}{n}" for g, n in sorted(gc.items()))
+            text += " | " + " ".join(f"{g}{n}" for g, n in sorted(gc.items()))
         if self.queue_items:
             groups = len({it.group_key for it in self.queue_items})
-            text += f" | 队列 {len(self.queue_items)} 条 / {groups} 个事件"
+            text += f" | 队列 {len(self.queue_items)}/{groups}"
         done = counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
-        text += f" · 已判 {done}/{total}"
+        text += f" | 已判 {done}/{total}"
         rc: dict[str, int] = {}
         for rec in self.records:
             r = self._nograde_reason(rec)
             if r:
                 rc[r] = rc.get(r, 0) + 1
         if rc:
-            text += " | 无评级 " + " ".join(f"{k}={v}" for k, v in sorted(rc.items()))
+            _short = {"snr_gate": "SNR", "grader_crash": "崩", "pre_reject": "拒"}
+            text += " | 无评级 " + " ".join(
+                f"{_short.get(k, k)}{v}" for k, v in sorted(rc.items()))
         self.stats_label.setText(text)
+        self.stats_label.setToolTip(text)
 
     # ==================================================================
     # 设置持久化（配置自动保存）

@@ -254,7 +254,7 @@ def test_stats_label_reports_visible_count(win, qtbot):
     win._apply_filter()
     txt = win.stats_label.text()
     assert "显示" in txt
-    assert f"显示 {win.table.rowCount()} 条" in txt
+    assert f"显示 {win.table.rowCount()}" in txt     # 紧凑格式：不再带「条」
     # 取消去重后，可见条数不应变（demo 18 条互不重复），但统计条仍要报可见数
     win.dedupe_check.setChecked(False)
     assert "显示" in win.stats_label.text()
@@ -296,3 +296,20 @@ def test_mfast_self_chosen_window_overlay(win, qtbot):
     # 没有任何测量时清空
     win._show_measurements([])
     assert win.wave_panel._mfast_windows == []
+
+
+def test_control_rows_do_not_force_window_min_width(win):
+    """回归：两行工具栏 + 统计条不能把窗口最小宽度顶到 1200+（用户「拉不动」的根因）。"""
+    win.show()
+    # 统计/状态条不参与最小宽度计算
+    assert win.stats_label.minimumSizeHint().width() == 0
+    assert win.status_left.minimumSizeHint().width() == 0
+    # 两行控件的合计最小宽度要留出可压缩空间
+    qapp = None
+    from PySide6.QtWidgets import QApplication
+    qapp = QApplication.instance()
+    qapp.processEvents()
+    assert win.minimumSizeHint().width() <= 1100, win.minimumSizeHint().width()
+    # 长统计文本进 tooltip（窄了也能看全）
+    win._apply_filter()
+    assert win.stats_label.toolTip() == win.stats_label.text()

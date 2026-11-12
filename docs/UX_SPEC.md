@@ -237,3 +237,11 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
   （每个滤波带一条；顶部提示条「橙色虚线带 = MFAST 自选窗」）。
 - 底部提示条同时显示：「MFAST 自选窗（2–3 Hz）：8.00–9.48 s（φ=19.0° δt=55 ms）；共 1 个滤波带」。
 - 切记录/清空测量时移除；历史 tsv 无窗信息 ⇒ 不显示（提示条回落为默认提示）。
+
+### 2.13 窄窗口下的布局下限（v0.11.2）
+
+- 统计条 / 状态栏都是 `ElideLabel`：**不参与最小宽度计算**，窗口变窄时被裁剪；完整文字在 tooltip。
+- 统计条用紧凑格式：`共 N · 显示 M（去重 K 事件） · 合格 a · 不合格 b · 待复核 c · 未判 d | 评级分布 | 已判 x/N | 无评级 SNR/崩/拒`。
+- 两行工具栏的下拉框用 `AdjustToMinimumContentsLengthWithIcon`（约 10–12 字符）+ 最小宽，
+  **不再按最长条目撑宽**；按钮文案保持短（`测量`，Space 提示在 tooltip）。
+- 结果：窗口最小宽度 ≈ **974 px**（此前 1245 px）；左侧表格仍可横向滚动。
