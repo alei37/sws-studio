@@ -278,4 +278,8 @@ class MyEngine(Engine):
 - **数据流**：波形点击 → 面板点值 → `current_annotation()`（顺带 `fill_window(margin)`）→
   SQLite 追加一行 → 导出器 `store.export_csv` 直接写 20 列表头（一行=一条记录最新标注，
   `cleared` 跳过）。`record_id` 由 `_anno_key` 按 SAC 路径重建，与导出列一致、可与扫描记录 join。
-- **测试**：`tests/test_annotation.py`（19）+ `tests/test_annotate_gui.py`（23）⇒ 全套 98 项。
+- **默认窗口径**：`config.AppConfig.default_window_pre/post = 0.5 / 0.9`（共 1.4 s）。
+  依据 2026-11-12 窗长正交试验：窗长是**主导误差项**（0.5 s vs 1.5 s 的 |Δφ| 中位 44°，噪声地板 20°），
+  最优固定窗 1.25 s；MFAST 自己探索的窗几何是 S−1.1 … S+0.69（中位长 1.64 s）。改这两个值会同时影响
+  测量与标注默认窗，改完请跑 `scripts/realcheck.py`。
+- **测试**：`tests/test_annotation.py`（22）+ `tests/test_annotate_gui.py`（26）⇒ 全套 104 项。

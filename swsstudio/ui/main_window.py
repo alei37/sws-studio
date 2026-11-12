@@ -887,7 +887,12 @@ class MainWindow(QMainWindow):
             default_win = (max(0.0, dur * 0.2), min(dur, dur * 0.2 + 2.5))
         self._current_win = default_win
         self._redraw_waveforms(wf, s_pick, default_win)
-        if not self._annotate_mode():
+        if s_pick is None:
+            # 无 S 拾取：不允许硬凑窗，提示标注「无有效 S（排除）」
+            self.measure_hint.setText(
+                "⚠ 该记录没有 S 拾取（t0/t5/t6 全空）⇒ 标注模式下请选「判定 → 无有效 S（排除）」，"
+                "不要硬凑窗；测量收益不可信。")
+        elif not self._annotate_mode():
             self.measure_hint.setText(
                 "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
         # 标注：切记录时自动载入该记录已有标注

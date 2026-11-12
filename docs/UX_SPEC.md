@@ -214,6 +214,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - `←/→` ±0.01 s、`Shift+←/→` ±0.1 s、`Ctrl+←/→` 切记录；`Ctrl+S` 保存、`Ctrl+Z` 撤销。
 - 表格最右新增「标注」列（✓ / —），不做额外排序。
 - 状态栏右下角显示标注模式快捷键提示；测量模式的键位与 v0.7 完全一致（`F` 在测量模式仍是「不合格」）。
-- 派生窗在面板底部实时显示：`fast_slow_onset` ⇒ `[A−margin, B+margin]`；
-  `window_best` ⇒ `[A, B]`。
+- 派生窗在面板底部实时显示：`onset_fast_slow` ⇒ `[A−margin, B+margin]`；
+  `energy_span` / `window_best` ⇒ `[A, B]`（margin spin 置灰）。
+- 默认测量窗 = **S−0.5 … S+0.9（1.4 s）**；无 S 拾取的记录会提示直接标 `no_s`，不硬凑窗。
 - 标注表是**追加式**（改标/清除都写新行），导出取 `updated_at` 最新一条；`decision='cleared'` 不导出。

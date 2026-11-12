@@ -24,20 +24,28 @@ from typing import Iterable, Mapping, Optional, Union
 
 # --------------------------------------------------------------------------- 常量
 
-LABEL_FAST_SLOW = "fast_slow_onset"
+LABEL_ONSET = "onset_fast_slow"
+LABEL_ENERGY = "energy_span"
 LABEL_WINDOW = "window_best"
 
-LABEL_TYPES: tuple[str, ...] = (LABEL_FAST_SLOW, LABEL_WINDOW)
+LABEL_TYPES: tuple[str, ...] = (LABEL_ONSET, LABEL_ENERGY, LABEL_WINDOW)
 LABEL_TYPE_LABELS: dict[str, str] = {
-    LABEL_FAST_SLOW: "快波/慢波起跳",
+    LABEL_ONSET: "快波/慢波起跳",
+    LABEL_ENERGY: "直达 S 能量簇起止",
     LABEL_WINDOW: "只标窗（起-止）",
 }
+#: 每种标签类型下 A/B 两点的界面名称
+LABEL_POINT_LABELS: dict[str, tuple[str, str]] = {
+    LABEL_ONSET: ("快波起跳 A", "慢波起跳 B"),
+    LABEL_ENERGY: ("能量簇起 A", "能量簇止 B"),
+    LABEL_WINDOW: ("窗起 A", "窗止 B"),
+}
 
-#: 旧版（v1）标签名 → v2 归一化（读旧库时用）
+#: 兼容旧名（v1/v2 早期）→ 现行归一化
 _LEGACY_LABEL_TYPES = {
     "window": LABEL_WINDOW,
-    "s_energy_extent": LABEL_WINDOW,
-    "fast_slow_onset": LABEL_FAST_SLOW,
+    "s_energy_extent": LABEL_ENERGY,
+    "fast_slow_onset": LABEL_ONSET,
 }
 
 #: 置信度：界面给三档，库里存 0–1 的实数
@@ -52,13 +60,18 @@ DEFAULT_CONFIDENCE = 0.6
 DECISION_OK = "ok"
 DECISION_NULL = "null"
 DECISION_UNSURE = "unsure"
+DECISION_NO_S = "no_s"
 DECISION_CLEARED = "cleared"
 DECISIONS: tuple[tuple[str, str], ...] = (
     (DECISION_OK, "可用"),
     (DECISION_NULL, "不可用/null"),
     (DECISION_UNSURE, "存疑"),
+    (DECISION_NO_S, "无有效 S（排除）"),
 )
 DECISION_LABELS: dict[str, str] = dict(DECISIONS)
+
+#: 兼容别名（v2 早期叫法）
+LABEL_FAST_SLOW = LABEL_ONSET
 
 DEFAULT_MARGIN_S = 0.10
 
@@ -143,7 +156,7 @@ class Annotation:
     basename: str = ""
     sac_path: str = ""
     s_pick: Optional[float] = None
-    label_type: str = LABEL_FAST_SLOW
+    label_type: str = LABEL_ONSET
     t_fast: Optional[float] = None
     t_slow: Optional[float] = None
     win_start: Optional[float] = None
@@ -173,15 +186,15 @@ class Annotation:
         """label_type 归一化为 v2 取值（旧库里的 window/s_energy_extent 也认）。"""
         self.label_type = _LEGACY_LABEL_TYPES.get(self.label_type, self.label_type)
         if self.label_type not in LABEL_TYPES:
-            self.label_type = LABEL_FAST_SLOW
+            self.label_type = LABEL_ONSET
         return self
 
     def derived_window(self, margin_s: float = DEFAULT_MARGIN_S
                        ) -> tuple[Optional[float], Optional[float]]:
-        """按规则派生测量窗；``null`` 标注返回 ``(None, None)``。"""
-        if self.decision == DECISION_NULL:
+        """按规则派生测量窗；``null`` / ``no_s`` 标注返回 ``(None, None)``。"""
+        if self.decision in (DECISION_NULL, DECISION_NO_S):
             return None, None
-        if self.label_type == LABEL_FAST_SLOW:
+        if self.label_type == LABEL_ONSET:
             if self.t_fast is None or self.t_slow is None:
                 return None, None
             start, end = self.t_fast - float(margin_s), self.t_slow + float(margin_s)
@@ -235,7 +248,7 @@ def annotation_from_row(row: Mapping) -> Annotation:
         basename=(row["basename"] or ""),
         sac_path=(row["sac_path"] or ""),
         s_pick=_f(row["s_pick"]),
-        label_type=(row["label_type"] or LABEL_FAST_SLOW),
+        label_type=(row["label_type"] or LABEL_ONSET),
         t_fast=_f(row["t_fast"]),
         t_slow=_f(row["t_slow"]),
         win_start=_f(row["win_start"]),

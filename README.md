@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 98 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 104 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -212,7 +212,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 98 passed
+.venv/bin/python -m pytest -q                 # 104 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -285,9 +285,10 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 工具栏1 的「**模式**」下拉切到「**标注**」，右侧波形区下方出现标注面板。
 用途：把「测量窗应该取在哪」的人工判断导出成表，供外部训练/统计。
 
-- **两种标注口径**（面板「标签类型」）：
+- **三种标注口径**（面板「标签类型」）：
   - `快波起跳/慢波起跳`（默认，首选）：标**快波起跳 A** 与**慢波起跳 B**（= `t_fast` / `t_slow`），
     派生窗 = `[A − margin, B + margin]`（margin 默认 0.10 s，可改）；
+  - `直达 S 能量簇起止`（`energy_span`）：标 S 能量包起止，派生窗 = `[A, B]`（不加 margin）；
   - `窗起/窗止`（`window_best`）：看不出分裂、只标一个最佳窗，派生窗 = `[A, B]`。
   ⇒ **不要**以「能复现 MFAST 的 φ」为目标调窗（同窗换内核 φ 就差 20° 中位，标签噪声比目标量还大）。
 - **点击标点**：单击波形设**当前点**（面板「当前点 A/B」切换）；`Shift+单击` 强制设 B，
@@ -297,8 +298,9 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 - **保存**：`保存标注`（`Ctrl+S`）写入同一个 SQLite 的 `annotations` 表。
   该表是**追加式**：同一记录改标/清除都写新行、保留全部历史，训练取 `updated_at` 最新一条。
   `撤销`（`Ctrl+Z`）回退上一次改动；`清除标注` 追加一条 `decision='cleared'`（不导出）。
-- **质量标记**：面板「判定」下拉 `可用` / `不可用（null）` / `存疑` ⇒ 对应 `ok/null/unsure`，
-  null 行**照样导出**（训练需要单独的 null 头）。
+- **质量标记**：面板「判定」下拉 `可用` / `不可用（null）` / `存疑` / `无有效 S（排除）`
+  ⇒ 对应 `ok/null/unsure/no_s`；`null`、`no_s` 行**照样导出**（训练侧单独分桶），
+  且都不派生窗。记录没有 S 拾取时界面会提示，别硬凑窗。
 - **导出**：菜单「**文件 → 导出标注 CSV…（全部）**」或「**（当前目录）**」，
   一行一条记录、20 列（表头 = 表列名），字段与口径见
   [docs/ANNOTATION_CONTRACT.md](docs/ANNOTATION_CONTRACT.md) §6，

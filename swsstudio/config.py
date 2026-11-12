@@ -68,8 +68,12 @@ class AppConfig:
     cache_dir: str = str(DEFAULT_CACHE_DIR)
     reviewer: str = "ljl"
     default_band: tuple[float, float] = (1.0, 8.0)
+    # 默认测量窗 = S 拾取前 0.5 s 到后 0.9 s（共 1.4 s）。
+    # 依据（2026-11-12 窗长正交试验）：窗长是主导误差项，0.5 s 窗 δt 饱和 24–29 %、
+    # φ 与 1.5 s 窗差 36–38°；最优固定窗 1.25 s，故默认落在 1.25–1.5 s 区间。
+    # MFAST 自己选的窗几何是 S−1.1 … S+0.69（中位长 1.64 s），见 docs/ARCHITECTURE.md。
     default_window_pre: float = 0.5
-    default_window_post: float = 2.0
+    default_window_post: float = 0.9
     tlag_max: float = 0.5
     theme: str = "dark"
     engine: EngineConfig = field(default_factory=EngineConfig)

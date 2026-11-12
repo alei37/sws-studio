@@ -14,11 +14,12 @@
 
 ---
 
-## 2. 两种标签类型（`label_type`）
+## 2. 三种标签类型（`label_type`）
 
 | 值 | 含义 | 存点 | 派生窗 |
 |---|---|---|---|
-| `fast_slow_onset`（默认） | 快波起跳 / 慢波起跳 | `t_fast` / `t_slow` | `[t_fast − margin, t_slow + margin]` |
+| `onset_fast_slow`（默认） | 快波起跳 / 慢波起跳 | `t_fast` / `t_slow` | `[t_fast − margin, t_slow + margin]` |
+| `energy_span` | 直达 S 能量簇起止 | `t_fast` / `t_slow` | `[t_fast, t_slow]`（不加 margin） |
 | `window_best` | 看不出分裂、只标一个最佳窗 | 直接 `win_start` / `win_end` | `[t_fast, t_slow]` |
 
 `margin` 默认 **0.10 s**（面板可改）；保存时把算出的窗写进 `win_start/win_end`，
@@ -37,8 +38,9 @@
 6. 微调：`←/→` = 当前点 **±0.01 s**（`Shift` ±0.1 s）；`Ctrl+←/→` 切记录；`Ctrl+Z` 撤销。
 7. 数值直填：面板里 `A (s)` / `B (s)`（**秒，相对文件起点**）；下方显示「A = t_pick + 0.23 s」。
 8. `保存标注`（`Ctrl+S`）写入 SQLite 的 `annotations` 表（与判定同一个库）。
-9. 「判定」下拉：`可用` / `不可用（null）` / `存疑` ⇒ 导出 `decision = ok / null / unsure`；
-   null 行**照样导出**（训练时的 null 头）。
+9. 「判定」下拉：`可用` / `不可用（null）` / `存疑` / `无有效 S（排除）`
+   ⇒ 导出 `decision = ok / null / unsure / no_s`；`null`、`no_s` 行**照样导出**（训练侧单独分桶）。
+   记录若没有 S 拾取（t0/t5/t6 全空），界面会提示——**不要硬凑窗**，直接选 `no_s`。
 10. 菜单「文件 → 导出标注 CSV…（全部）」或「（当前目录）」。
 
 > 单条 SAC：菜单「文件 → 打开单条 SAC…」，选任一分量即可直接标注
@@ -62,16 +64,19 @@ CSV `utf-8-sig`（Excel 友好），TSV 用 `\t`。
 | `basename` | SAC 基名（= `event`） |
 | `sac_path` | 主分量（`.e`）绝对路径 |
 | `s_pick` | PhaseNet S 拾取，**相对文件起点秒** |
-| `label_type` | `fast_slow_onset` / `window_best` |
-| `t_fast` | 快波起跳（秒，相对文件起点）；`window_best` 时=窗起 |
-| `t_slow` | 慢波起跳（秒）；`window_best` 时=窗止 |
+| `label_type` | `onset_fast_slow` / `energy_span` / `window_best` |
+| `t_fast` | 快波起跳 / 能量簇起 / 窗起（秒，相对文件起点） |
+| `t_slow` | 慢波起跳 / 能量簇止 / 窗止（秒） |
 | `win_start` / `win_end` | 派生窗（保存时按当时的 margin 算好，秒，相对文件起点） |
-| `decision` | `ok` / `null` / `unsure`（`cleared` 不导出） |
+| `decision` | `ok` / `null` / `unsure` / `no_s`（`cleared` 不导出；`no_s` = 无有效 S、窗为空） |
 | `confidence` | 实数：高 0.9 / 中 0.6 / 低 0.3 |
 | `annotator` | 标注人（默认 `AppConfig.reviewer` = `ljl`） |
 | `note` | 自由备注 |
 | `created_at` / `updated_at` | ISO 时间戳 |
 
+> **默认测量窗 = S−0.5 … S+0.9（1.4 s）**。不要用文献里的 0.5 s 窗：本数据上 0.5 s 窗 δt 饱和 24–29 %、
+> φ 与 1.5 s 窗差 36–38°；最优固定窗是 1.25 s，MFAST 自己选的窗几何是 S−1.1 … S+0.69（中位长 1.64 s）。
+>
 > 训练侧注意：**所有时间都是相对文件起点**（不是相对 `s_pick`）。
 > 归一化请自己减：`win_start_rel = win_start − s_pick`、`win_end_rel = win_end − s_pick`
 > （即你要求的输入 `[s_pick − 2.0, s_pick + 3.0]` 的坐标系）。
@@ -85,7 +90,7 @@ df = pd.read_csv("annotations.csv", encoding="utf-8-sig")
 df = df[df.decision != "cleared"]                 # 导出已过滤，双保险
 
 # 训练锚点用「实际拾取 s_pick」（不要用 iasp91 理论 S：实测与拾取差 >2 s 占 16.5%）
-win = df[df.label_type == "fast_slow_onset"]
+win = df[df.label_type == "onset_fast_slow"]
 x0 = win.win_start - win.s_pick                   # 相对 S 的窗起（秒）
 x1 = win.win_end - win.s_pick
 # 换 margin：用 t_fast/t_slow 重算

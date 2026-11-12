@@ -11,6 +11,9 @@ import pytest
 
 from swsstudio.core.annotation import (
     CONFIDENCE_LEVELS,
+    DECISION_NO_S,
+    LABEL_ENERGY,
+    LABEL_ONSET,
     DECISION_CLEARED,
     DECISION_NULL,
     DECISION_OK,
@@ -33,7 +36,7 @@ LINEAGE_DIR = "real_std_m95"
 
 # ---------------------------------------------------------------- 常量
 def test_label_constants_match_contract():
-    assert LABEL_TYPES == ("fast_slow_onset", "window_best")
+    assert LABEL_TYPES == ("onset_fast_slow", "energy_span", "window_best")
     assert CONFIDENCE_LEVELS == (("高", 0.9), ("中", 0.6), ("低", 0.3))
     assert DEFAULT_MARGIN_S == pytest.approx(0.10)
 
@@ -231,3 +234,28 @@ def test_annotation_decision_default_ok():
     ann = Annotation(record_id="r")
     assert ann.decision == DECISION_OK
     assert ann.null_flag is False
+
+
+# ---------------------------------------------------------------- 三者标签类型（v2.1）
+def test_energy_span_is_a_to_b_without_margin():
+    ann = Annotation(label_type=LABEL_ENERGY, t_fast=9.0, t_slow=9.6)
+    assert ann.derived_window(0.10) == pytest.approx((9.0, 9.6))
+    ann.fill_window(0.10)
+    assert ann.win_start == pytest.approx(9.0) and ann.win_end == pytest.approx(9.6)
+
+
+def test_legacy_label_names_normalize():
+    for old, new in (("window", LABEL_WINDOW),
+                     ("s_energy_extent", LABEL_ENERGY),
+                     ("fast_slow_onset", LABEL_ONSET)):
+        assert Annotation(label_type=old).normalize().label_type == new
+
+
+def test_decision_no_s_exported_without_window():
+    st = AnnotationStore
+    ann = Annotation(record_id="r", label_type=LABEL_ONSET,
+                     decision=DECISION_NO_S, note="t0/t5/t6 全空")
+    ann.fill_window(0.10)
+    assert ann.win_start is None and ann.win_end is None
+    row = ann.to_row()
+    assert row["decision"] == "no_s" and row["win_start"] is None

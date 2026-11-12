@@ -240,18 +240,18 @@ lineage/period 重算，保证与 GUI 扫描 id 可 join；记录不在索引里
 
 v1（23 列平表 + 三种 label_type）已作废，代码仍兼容读旧库（`annotations` → `annotations_v1` 留档）。
 
-### 6.1 标签类型（`label_type`，只有两个）
+### 6.1 标签类型（`label_type`，三个）
 
-| 值 | 含义 | 存点 |
-|---|---|---|
-| `fast_slow_onset`（默认） | 快波起跳 / 慢波起跳 | `t_fast` / `t_slow`（秒，相对**文件起点**） |
-| `window_best` | 肉眼上看不出分裂、只标一个最佳测量窗 | 直接 `win_start` / `win_end`（`t_fast`/`t_slow` 可空） |
+| 值 | 含义 | 存点（秒，相对**文件起点**） | 派生窗 |
+|---|---|---|---|
+| `onset_fast_slow`（默认） | 快波起跳 / 慢波起跳 | `t_fast`（快波起跳）/ `t_slow`（慢波起跳） | `[t_fast − margin, t_slow + margin]` |
+| `energy_span` | 直达 S 能量簇起止 | `t_fast`（簇起）/ `t_slow`（簇止） | `[t_fast, t_slow]`（不加 margin） |
+| `window_best` | 看不出分裂、只标一个最佳窗 | 直接 `win_start`/`win_end`（`t_fast`/`t_slow` 可空） | `[t_fast, t_slow]` |
 
-派生窗（人眼只标起跳，窗由规则给）：
-`fast_slow_onset` ⇒ `win = [t_fast − margin, t_slow + margin]`（默认 margin 0.10 s，下限夹到 0）；
-`window_best` ⇒ `win = [t_fast, t_slow]`（用户直填，不加减 margin）。
-保存时把当时 margin 算出的窗写进 `win_start/win_end` 两列；训练侧若要换 margin，
-用 `t_fast/t_slow` 重算即可（这两列永远保留原始起跳）。
+- `margin` 默认 0.10 s，**只对 `onset_fast_slow` 生效**；保存时把派生窗写进 `win_start/win_end`，
+  原始点永远保留在 `t_fast/t_slow`（换 margin 可重算，不必重标）。
+- 旧名兼容：`fast_slow_onset`→`onset_fast_slow`、`s_energy_extent`→`energy_span`、`window`→`window_best`
+  （读旧库/旧 CSV 时自动归一）。
 
 ### 6.2 表结构（DDL 原样，`~/.config/swsstudio/review.sqlite`）
 
@@ -270,7 +270,9 @@ CREATE TABLE annotations (
   （如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`）；单条 SAC 打开时为 `single|<period>|STA|...`。
 - `lineage`/`period` 列单独存一份（训练脚本按期次分层抽样不必解析 id）。
 - `s_pick` = PhaseNet 拾取（相对文件起点，秒），与 GUI 一致。
-- `decision` ∈ `ok` / `null` / `unsure`；`cleared` 是**删除留痕行**，导出时**跳过**。
+- `decision` ∈ `ok`（可用）/ `null`（不可用、无分裂）/ `unsure`（存疑）/ `no_s`（**无有效 S 拾取，排除**）；
+  `cleared` 是**删除留痕行**，导出时**跳过**。
+  `null` 与 `no_s` 都不派生窗（`win_start/win_end` 为空），且**照样导出**（训练侧可单独分桶）。
 - `confidence` 实数：高=0.9、中=0.6、低=0.3。
 - **追加式**：同一记录改标/撤销都写新行，**保留全部历史**；训练取 `updated_at` 最大的一条
   （`AnnotationStore.latest_by_record()` 已实现；`decision='cleared'` 表示已清除、不回传）。
@@ -291,5 +293,5 @@ s_pick,label_type,t_fast,t_slow,win_start,win_end,decision,confidence,annotator,
 | `win_*` = 起跳 ± margin | ✅ 保存时算好 | 换 margin 请用 `t_fast/t_slow` 重算 |
 | `record_id` 带 `real_std_m95` 前缀 | ✅ | 由 SAC 路径 `*_std_m95` 段推断 |
 | 同一记录多次标注保留全部行 | ✅ 追加式 | 取 `updated_at` 最大 |
-| `decision` 而非 `null_flag` | ✅ | `ok/null/unsure`，`cleared` 不导出 |
+| `decision` 而非 `null_flag` | ✅ | `ok/null/unsure/no_s`，`cleared` 不导出 |
 | UTF-8 逗号 CSV，表头=列名 | ✅ `utf-8-sig` | Excel 打开中文不乱码 |

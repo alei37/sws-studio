@@ -405,3 +405,45 @@ def test_single_sac_annotation_exports_with_same_id(win, tmp_path):
     assert rows[0]["record_id"].startswith("single|")
     assert rows[0]["station"] == rec.station
     assert rows[0]["basename"]
+
+
+# ---------------------------------------------------------------- v2.1：三标签 + 无 S
+def test_panel_offers_three_label_types(win):
+    _enter_annotate(win)
+    panel = win.annotate_panel
+    types = [panel.type_combo.itemData(i) for i in range(panel.type_combo.count())]
+    assert types == ["onset_fast_slow", "energy_span", "window_best"]
+    # energy_span：A/B 是能量簇起止，margin 不参与
+    panel.type_combo.setCurrentIndex(1)
+    assert panel.label_a.text().startswith("能量簇起")
+    assert not panel.margin_spin.isEnabled()
+    panel.set_point("A", 9.0)
+    panel.set_point("B", 9.6)
+    assert panel.derived_window() == pytest.approx((9.0, 9.6))
+    # 回到 onset：margin 重新生效
+    panel.type_combo.setCurrentIndex(0)
+    assert panel.margin_spin.isEnabled()
+
+
+def test_decision_no_s_has_no_window(win):
+    _enter_annotate(win)
+    panel = win.annotate_panel
+    opts = [panel.decision_combo.itemData(i) for i in range(panel.decision_combo.count())]
+    assert "no_s" in opts
+    panel.set_point("A", 1.0)
+    panel.set_point("B", 2.0)
+    panel.decision_combo.setCurrentIndex(opts.index("no_s"))
+    ann = panel.current_annotation("x|y|STA|base", annotator="tester")
+    assert ann.decision == "no_s"
+    assert ann.win_start is None and ann.win_end is None
+
+
+def test_default_window_is_about_1_4s(win):
+    """默认窗 = S−0.5 … S+0.9（1.4 s）：窗长是主导误差项，不要用 0.5 s 窗。"""
+    _enter_annotate(win)
+    win.table.selectRow(0)
+    s = win.current.s_pick
+    if s is None:
+        pytest.skip("demo 首条无 S 拾取")
+    a, b = win.wave_panel.get_window()
+    assert b - a == pytest.approx(1.4, abs=0.05)
