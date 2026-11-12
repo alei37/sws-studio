@@ -246,3 +246,16 @@ def test_empty_panel_shows_placeholder_hint(win, qtbot):
     win.result_panel.clear()
     assert "空白" in win.result_panel.fs_hint.text()
     assert "空白" in win.result_panel.motion_hint.text()
+
+
+def test_stats_label_reports_visible_count(win, qtbot):
+    """回归：统计条必须显示「显示 N 条」——否则去重后仍显示总数 8000+ 会被误判为没去重。"""
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    win._apply_filter()
+    txt = win.stats_label.text()
+    assert "显示" in txt
+    assert f"显示 {win.table.rowCount()} 条" in txt
+    # 取消去重后，可见条数不应变（demo 18 条互不重复），但统计条仍要报可见数
+    win.dedupe_check.setChecked(False)
+    assert "显示" in win.stats_label.text()
+    win.dedupe_check.setChecked(True)

@@ -575,6 +575,7 @@ class MainWindow(QMainWindow):
             hay = " ".join([rec.station, self._event_label(rec), rec.period or "", rec.lineage or "",
                             DECISION_LABELS.get(review.decision if review else DECISION_PENDING, "")]).lower()
             self.table.setRowHidden(row, text not in hay)
+        self._refresh_stats()      # 显示条数会随过滤/去重变化
 
     # ==================================================================
     # 选择 / 波形 / 窗
@@ -954,17 +955,20 @@ class MainWindow(QMainWindow):
     # ==================================================================
     def _refresh_stats(self) -> None:
         total = len(self.records)
+        shown = sum(1 for r in range(self.table.rowCount()) if not self.table.isRowHidden(r))
         counts = {d: 0 for d in (DECISION_PASS, DECISION_FAIL, DECISION_FLAG, DECISION_PENDING)}
         for rec in self.records:
             review = self.reviews.get(rec.id)
             counts[review.decision if review else DECISION_PENDING] += 1
-        text = (f"共 {total} 条 · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
-                f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
+        text = f"共 {total} 条 · 显示 {shown} 条"
+        if self.dedupe_check.isChecked():
+            groups = len({self._group_key(rec) for rec in self.records})
+            text += f"（血缘去重后 {groups} 个事件）"
+        text += (f" · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
+                 f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
         if self.queue_items:
-            shown = sum(1 for r in range(self.table.rowCount())
-                        if not self.table.isRowHidden(r))
             groups = len({it.group_key for it in self.queue_items})
-            text += f" | 队列 {len(self.queue_items)} 条 / {groups} 个事件（显示 {shown}）"
+            text += f" | 队列 {len(self.queue_items)} 条 / {groups} 个事件"
         self.stats_label.setText(text)
 
     def export_csv(self) -> None:
