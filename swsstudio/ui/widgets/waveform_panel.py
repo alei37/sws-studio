@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ...core.models import Waveform
@@ -20,6 +20,7 @@ pg.setConfigOptions(antialias=True, background=BG1, foreground=FG_DIM)
 
 class WaveformPanel(QWidget):
     windowChanged = Signal(float, float)      # start, end (秒)
+    doubleClickSet = Signal(float, str)       # 时间(秒), "start"/"end"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -70,6 +71,37 @@ class WaveformPanel(QWidget):
         self.region.sigRegionChanged.connect(self._on_region_changed)
 
         self.glw.ci.layout.setSpacing(4)
+
+        # 双击设窗：左键双击 = 把窗起点/终点挪到点击处（离得近的那个边）；
+        #            Shift+双击 = 强制设窗终点；Ctrl+双击 = 强制设窗起点。
+        self.glw.scene().sigMouseClicked.connect(self._on_scene_clicked)
+
+    # ------------------------------------------------------------------
+    def _on_scene_clicked(self, ev) -> None:
+        """场景级双击 → 换算成时间 → 发 doubleClickSet。"""
+        if self._wf is None:
+            return
+        try:
+            if not ev.double() or ev.button() != Qt.MouseButton.LeftButton:
+                return
+        except Exception:  # noqa: BLE001
+            return
+        pos = ev.scenePos()
+        for comp, p in self.plots.items():
+            vb = p.vb
+            if not vb.sceneBoundingRect().contains(pos):
+                continue
+            x = float(vb.mapSceneToView(pos).x())
+            mods = ev.modifiers()
+            if mods & Qt.KeyboardModifier.ShiftModifier:
+                which = "end"
+            elif mods & Qt.KeyboardModifier.ControlModifier:
+                which = "start"
+            else:
+                start, end = self.get_window()
+                which = "start" if abs(x - start) <= abs(x - end) else "end"
+            self.doubleClickSet.emit(x, which)
+            return
 
     # ------------------------------------------------------------------
     def set_waveform(self, wf: Waveform, s_pick: float | None = None,

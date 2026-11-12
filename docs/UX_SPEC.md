@@ -174,3 +174,31 @@
 * 顺序：队列过滤 → QUEUE 优先 → **评级过滤** → 血缘去重 → 文本过滤
   （先筛评级再选血缘 ⇒ 同一事件的 C 级测量不会被 A 级血缘整组挡掉）。
 * 统计条追加评级分布（如 `评级 A3603 B130 C90 D293 N929`）。
+
+### 2.9 v0.7：双击设窗 / 设置自动保存 / 导出当前视图
+
+**双击设窗（`waveform_panel.doubleClickSet(t, which)`）**
+
+| 操作 | 效果 |
+|---|---|
+| 双击（无修饰） | 窗的**离点击处最近的那条边**挪到点击处（比较 \|t−start\| 与 \|t−end\|） |
+| `Shift` + 双击 | 强制设**窗终点** |
+| `Ctrl` + 双击 | 强制设**窗起点** |
+| 双击 E/N/Z 任一行 | 同一时间轴（三行联动）⇒ 换行点时间一致 |
+
+约束：时间夹在 `[0, 记录时长]`；`end > start` 且最小 0.1 s；改完立即触发自动重测。
+
+**设置自动保存**（`MainWindow._collect_settings` → `_save_config` → `AppConfig.save`）
+
+会被记住的项：频带、`tlag_max`、上次用的数据集、上次载入的队列路径、窗相对 S 拾取的位置
+（`default_window_pre/post`）。保存时机：改频带 / 切数据集 / 载入队列后 1.5 s 防抖、关窗时。
+落盘位置 = **数据库同目录**（正常是 `~/.config/swsstudio/config.json`；
+自检脚本用临时库 ⇒ 临时配置，不污染用户配置）。
+
+**导出当前视图**（`MainWindow.export_view_csv`）
+
+只导**当前可见**的行（过滤 + 队列 + QUEUE 优先 + 评级 + 无评级原因 + 血缘去重之后），
+列：`record_id, station, event, period, lineage, s_pick, mfast_grade, mfast_phi_deg,
+mfast_dt_s, nograde_reason, decision, comment, measure_engine, measure_status,
+measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtime_s`。
+与「导出审查 CSV」（数据库全部记录）互补：**这个是「这一轮我要过的那批」**。

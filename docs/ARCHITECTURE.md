@@ -186,7 +186,7 @@ class MyEngine(Engine):
 ## 7. 测试
 
 ```
-.venv/bin/python -m pytest            # 39 项：core / engines / GUI(offscreen) / queue
+.venv/bin/python -m pytest            # 55 项：core / engines / GUI(offscreen) / queue / v0.7
 .venv/bin/python scripts/selfcheck.py # 离屏截图 + 自动 EV 冒烟
 .venv/bin/python scripts/realcheck.py # 真实数据 GUI 内 MFAST 与历史 tsv 对比
 .venv/bin/python scripts/queue_check.py # 核验队列 TSV 与扫描结果的对齐率
@@ -231,3 +231,25 @@ class MyEngine(Engine):
   避免失败记录被无限重测。
 * `_merge_rows(record_id, rows)`：按 `(engine, variant, mode, grade)` 合并新旧测量并按 `created_at` 排序；
   `_pick_active(rows)` 选绘图对象（优先有 `fast`/`slow` 分量的最新测量）。
+
+### 3.7 v0.7：设置持久化、导出当前视图、双击设窗
+
+**设置持久化**：`AppConfig` 增加
+
+- `last_dataset`（"demo" / "config"）：`--dataset` 不指定时用它（`MainWindow.__init__(dataset=None)`）；
+- `last_queue_path`：下次载入队列的默认目录；
+- `config_path` 属性：**配置文件与数据库同目录**。
+  理由：自检脚本用临时 DB，若配置永远写默认路径，会把用户的 `~/.config/swsstudio/config.json`
+  覆盖成临时路径（v0.7 实测踩到，已修）。`AppConfig.load(path)` 也会把路径记下来。
+
+**导出当前视图**：`MainWindow.export_view_csv()` 遍历表格行、跳过 `isRowHidden` 的行，
+用 `self._row_ids` 取记录、`self.reviews` 取判定、`self._pick_active(self._latest_by_record[rid])`
+取当前测量 ⇒ 导出的是「这一轮真正要看的那批」，而不是数据库全量。
+
+**双击设窗**：`WaveformPanel` 监听 `self.glw.scene().sigMouseClicked`（PySide6 0.14 的
+`GraphicsScene.sigMouseClicked = Signal(object)`，`MouseClickEvent` 提供 `.double()/.modifiers()/.button()/.scenePos()`），
+用 `p.vb.mapSceneToView(pos).x()` 把场景坐标换成时间；命中判定用 `p.vb.sceneBoundingRect().contains(pos)`。
+信号 `doubleClickSet(float, str)`（时间, "start"/"end"）→ 主窗 `_on_double_click_set` 改窗 + 重测。
+
+**PySide6 6.9.2 坑**：`QComboBox.findData((lo, hi))` 对**模块级常量 tuple** 返回 -1
+（字面量 tuple 正常）⇒ 频带下拉改用「遍历 `itemData` 比对」的下标法。

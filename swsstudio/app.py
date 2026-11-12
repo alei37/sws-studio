@@ -31,7 +31,8 @@ def _qt_app():
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="SWS Studio — 剪切波分裂人眼筛查")
-    parser.add_argument("--dataset", choices=["demo", "config"], default="demo")
+    parser.add_argument("--dataset", choices=["demo", "config"], default=None,
+                        help="不指定 = 用上次用的数据集（配置里记着）")
     parser.add_argument("--screenshot", default=None, help="离屏截图输出路径（不进入事件循环）")
     parser.add_argument("--quit-after", type=float, default=None,
                         help="截图前等待秒数（等待后台测量完成）")

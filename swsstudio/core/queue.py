@@ -16,6 +16,13 @@
 
 判定词表与主项目一致：``ok`` = 合格、``bad`` = 不合格、``unsure`` = 待复核。
 
+匹配方式
+--------
+队列 TSV **不一定**带 ``_period``（例如主项目的 ``review_index.tsv`` 只有
+lineage/station/event），所以 GUI 侧不靠 TSV 自带的 id 去匹配，而是拿
+``(血缘, 台站, 事件)``（缺血缘时退化到 ``(台站, 事件)``）**反查扫描到的记录**，
+因此任意来源的审核表都能直接用。
+
 去重
 ----
 同一个事件在 real / nlloc / velest 三条定位血缘下各切了一份波形 ⇒ 队列里同一个
@@ -44,8 +51,30 @@ LINEAGE_PRIORITY = ("real", "nlloc", "velest")
 _LINEAGE_KEYS = ("_lineage", "lineage")
 _PERIOD_KEYS = ("_period", "period")
 _STATION_KEYS = ("sta", "station")
-_RECORD_KEYS = ("record", "basename", "event")
+_RECORD_KEYS = ("record", "basename")
+_EVENT_KEYS = ("event", "evt")
 _QUEUE_KEYS = ("_queue", "queue")
+
+
+def normalize_record(name: str) -> str:
+    """把记录名归一化成「年.儒略日.时.分.台站」形式。
+
+    不同来源的审核表里记录名写法不一：
+
+    * ``priority_queue.tsv``   → ``2023.350.06.26.DSC``（已是事件名）
+    * ``review_index.tsv``      → ``2023.334.16.24.BAS.2-3.fb1``（带频带与 .fbN 后缀）
+    * ``master_index.tsv``      → 同上
+
+    MFAST 记录名固定是 5 段（年.儒略日.时.分.台站），后面的都是滤波带/滤波器序号
+    ⇒ 取前 5 段即可归一。
+    """
+    name = (name or "").strip()
+    if not name:
+        return ""
+    parts = name.split(".")
+    if len(parts) <= 5:
+        return name
+    return ".".join(parts[:5])
 
 
 @dataclass
@@ -66,7 +95,8 @@ class QueueItem:
 
     @property
     def period(self) -> str:
-        return _first(self.row, _PERIOD_KEYS)
+        """期次：TSV 自带优先；否则用匹配时反查到的 ``_resolved_period``。"""
+        return _first(self.row, _PERIOD_KEYS) or self.row.get("_resolved_period", "")
 
     @property
     def station(self) -> str:
@@ -74,6 +104,18 @@ class QueueItem:
 
     @property
     def record(self) -> str:
+        """归一化后的事件名（``年.儒略日.时.分.台站``）。
+
+        优先用 ``event`` 列（审核表里它就是干净的事件名），否则对 ``record`` 归一化。
+        """
+        ev = self.row.get("event")
+        if ev:
+            return normalize_record(ev)
+        return normalize_record(_first(self.row, _RECORD_KEYS))
+
+    @property
+    def raw_record(self) -> str:
+        """原始记录名（可能带 ``.2-3.fb1`` 后缀）。"""
         return _first(self.row, _RECORD_KEYS)
 
     @property
@@ -119,7 +161,7 @@ def load_queue(path: str | Path) -> list[QueueItem]:
         for row in reader:
             if not row:
                 continue
-            rec = _first(row, _RECORD_KEYS)
+            rec = normalize_record(_first(row, _EVENT_KEYS) or _first(row, _RECORD_KEYS))
             sta = _first(row, _STATION_KEYS)
             if not rec and not sta:
                 continue

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.7.0"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -40,6 +40,9 @@ BAND_PRESETS = [
     ("0.5–2 Hz", (0.5, 2.0)),
     ("1–20 Hz", (1.0, 20.0)),
 ]
+# ⚠ PySide6 6.9.2 的 QComboBox.findData 对**模块级常量 tuple** 会返回 -1
+#   （字面量 tuple 可以）⇒ 频带下拉一律用「遍历 itemData 比对」的下标法，
+#   不要用 findData((lo, hi))。见 tests/test_v07.py。
 
 
 @dataclass
@@ -78,12 +81,33 @@ class AppConfig:
     sacaux: str = SACAUX
     gmt_bin: str = GMT_BIN
     max_cache_artifacts: int = 12
+    # 上次用的数据集（demo / config）与核验队列路径：下次启动直接续上
+    last_dataset: str = "demo"
+    last_queue_path: str = ""
 
     # ------------------------------------------------------------------
+    def __post_init__(self) -> None:
+        # 配置文件跟**数据库同目录** ⇒ 自检脚本用临时库时，写配置不会覆盖用户的
+        # ~/.config/swsstudio/config.json（踩过一次：realcheck 把临时 db_path 写进了用户配置）。
+        self._path: Path | None = None
+        if Path(self.db_path).parent != DEFAULT_CONFIG_DIR:
+            self._path = Path(self.db_path).parent / "config.json"
+
+    @property
+    def config_path(self) -> Path:
+        """这份配置实际写到哪个文件。"""
+        return Path(self._path or (DEFAULT_CONFIG_DIR / "config.json"))
+
+    def set_path(self, path: Path | str) -> Path:
+        """显式指定配置文件的落盘位置（load/save 内部也用）。"""
+        self._path = Path(path)
+        return self._path
+
     @classmethod
     def load(cls, path: Path | None = None) -> "AppConfig":
         path = Path(path or (DEFAULT_CONFIG_DIR / "config.json"))
         cfg = cls()
+        cfg._path = path
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -97,7 +121,7 @@ class AppConfig:
         return cfg
 
     def save(self, path: Path | None = None) -> Path:
-        path = Path(path or (DEFAULT_CONFIG_DIR / "config.json"))
+        path = Path(path or self.config_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = asdict(self)
         data["engine"] = asdict(self.engine)

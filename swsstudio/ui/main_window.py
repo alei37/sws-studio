@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import csv
 import json
 import logging
 from pathlib import Path
@@ -70,7 +71,7 @@ LOG = logging.getLogger(__name__)
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, config: AppConfig | None = None, parent=None, dataset: str = "demo"):
+    def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
         self.cfg = config or AppConfig.load()
         self.cfg.ensure_dirs()
@@ -104,7 +105,9 @@ class MainWindow(QMainWindow):
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
         self._auto_timer.timeout.connect(self._auto_measure)
-        # 数据源：CLI --dataset / 测试传入；"config" = AppConfig.data_roots
+        # 数据源：CLI --dataset / 测试传入；None = 用上次用的（配置里记着）
+        if dataset is None:
+            dataset = getattr(self.cfg, "last_dataset", "demo") or "demo"
         if dataset not in ("demo", "config"):
             dataset = "demo"
         idx = self.dataset_combo.findData(dataset)
@@ -286,6 +289,19 @@ class MainWindow(QMainWindow):
             "N = null 测量（φ 与入射偏振夹角不在 20–70°，平面上无可观测分裂）。")
         self.grade_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
         opts.addWidget(self.grade_combo)
+        self.nograde_combo = QComboBox()
+        self.nograde_combo.addItem("无评级原因：全部", "all")
+        self.nograde_combo.addItem("无评级原因：有评级", "graded")
+        self.nograde_combo.addItem("无评级原因：SNR 闸（SNR<3）", "snr_gate")
+        self.nograde_combo.addItem("无评级原因：测量崩溃", "grader_crash")
+        self.nograde_combo.addItem("无评级原因：前置拒绝", "pre_reject")
+        self.nograde_combo.setToolTip(
+            "历史 MFAST 没出测量的记录，用途分类：\n"
+            "· SNR 闸：所有候选滤波带 SNR<3 ⇒ no good filter found\n"
+            "· 测量崩溃：zgrade_mfm 越界（真 bug）\n"
+            "· 前置拒绝：.reject（多为缺 Z 分量）")
+        self.nograde_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
+        opts.addWidget(self.nograde_combo)
         opts.addStretch(1)
         lay.addLayout(opts)
 
@@ -332,6 +348,7 @@ class MainWindow(QMainWindow):
         v_split.setChildrenCollapsible(False)
         self.wave_panel = WaveformPanel()
         self.wave_panel.windowChanged.connect(self._on_window_dragged)
+        self.wave_panel.doubleClickSet.connect(self._on_double_click_set)
         v_split.addWidget(self.wave_panel)
         self.result_panel = ResultPanel()
         v_split.addWidget(self.result_panel)
@@ -352,6 +369,12 @@ class MainWindow(QMainWindow):
         act_export = QAction("导出审查 CSV…", self)
         act_export.triggered.connect(self.export_csv)
         m_file.addAction(act_export)
+        act_export_view = QAction("导出当前视图 CSV…", self)
+        act_export_view.triggered.connect(self.export_view_csv)
+        m_file.addAction(act_export_view)
+        act_save_cfg = QAction("保存当前设置", self)
+        act_save_cfg.triggered.connect(lambda: self._save_config(silent=False))
+        m_file.addAction(act_save_cfg)
         m_file.addSeparator()
         act_queue = QAction("载入核验队列 TSV…", self)
         act_queue.triggered.connect(self.load_queue_tsv)
@@ -421,7 +444,11 @@ class MainWindow(QMainWindow):
         if self.dataset_combo.currentData() == "browse":
             self.browse_dataset()
             return
-        self.load_dataset(self.dataset_combo.currentData())
+        kind = self.dataset_combo.currentData()
+        if kind in ("demo", "config"):
+            self.cfg.last_dataset = kind
+            self._schedule_config_save()
+        self.load_dataset(kind)
 
     def browse_dataset(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "选择数据目录（含三分量 SAC）", str(Path.home()))
@@ -524,13 +551,14 @@ class MainWindow(QMainWindow):
                 item.setForeground(QColor(self._decision_color(decision)))
                 item.setTextAlignment(Qt.AlignCenter)
             if col == 5 and not best:
-                # 「—」= 历史 MFAST 没出测量 ⇒ tooltip 说清原因
+                # 历史 MFAST 没出测量 ⇒ 列内给短码 + tooltip 说清原因
                 info = self._nograde.get((rec.lineage or "", rec.station, rec.basename))
                 if info:
                     snr = info.get("max_snr")
                     extra = f"（最大 SNR {snr}）" if snr else ""
+                    item.setText(info.get("code", "—"))
                     item.setToolTip("无评级原因：" + info["text"] + extra)
-                    item.setForeground(QColor(T.FG_DIM))
+                    item.setForeground(QColor(T.WARN))
                 else:
                     item.setToolTip("历史 MFAST 无测量（未在成因表里，可能未被送测）")
             self.table.setItem(row, col, item)
@@ -577,6 +605,24 @@ class MainWindow(QMainWindow):
         kept.sort(key=lambda item: item[0])
         return kept
 
+    def _nograde_reason(self, rec) -> str:
+        """返回该记录「无评级」的原因码（'' = 有评级或未知）。"""
+        if rec is None:
+            return ""
+        if best_grade(rec):
+            return ""
+        info = self._nograde.get((rec.lineage or "", rec.station, rec.basename))
+        return info.get("reason", "") if info else ""
+
+    def _nograde_ok(self, rec) -> bool:
+        mode = self.nograde_combo.currentData() if hasattr(self, "nograde_combo") else "all"
+        if mode in (None, "all"):
+            return True
+        reason = self._nograde_reason(rec)
+        if mode == "graded":
+            return bool(best_grade(rec))
+        return reason == mode
+
     def _grade_ok(self, rec) -> bool:
         """按「评级」下拉框过滤记录（评级取历史 MFAST 的最好一档 A/B/C/D/N）。"""
         mode = self.grade_combo.currentData() if hasattr(self, "grade_combo") else "all"
@@ -602,6 +648,8 @@ class MainWindow(QMainWindow):
             if self.queue_priority_check.isChecked() and rid not in self._queue_priority_ids:
                 continue
             if not self._grade_ok(self.rec_by_id.get(rid)):
+                continue
+            if not self._nograde_ok(self.rec_by_id.get(rid)):
                 continue
             rows.append((row, rid))
         if self.dedupe_check.isChecked():
@@ -751,6 +799,28 @@ class MainWindow(QMainWindow):
         self._sync_window_spins((start, end))
         self._schedule_auto_measure()
 
+    def _on_double_click_set(self, t: float, which: str) -> None:
+        """双击波形设窗：左键双击挪动离点击处最近的那条边；
+        Shift+双击强制设窗终点，Ctrl+双击强制设窗起点。"""
+        if self.current_wf is None:
+            return
+        dur = float(self.current_wf.t[-1])
+        t = max(0.0, min(float(t), dur))
+        start, end = self.wave_panel.get_window()
+        if which == "start":
+            start = t
+            if end <= start:
+                end = min(dur, start + 0.1)
+        else:
+            end = t
+            if end <= start:
+                start = max(0.0, end - 0.1)
+        self.wave_panel.set_window(start, end)
+        self._sync_window_spins((start, end))
+        self.status_left.setText(
+            f"窗起点 {start:.2f} s / 终点 {end:.2f} s（双击设置，Shift=终点 Ctrl=起点）")
+        self._schedule_auto_measure()
+
     def _on_spin_window(self) -> None:
         start, end = self.win_start.value(), self.win_end.value()
         self._schedule_auto_measure()
@@ -766,6 +836,7 @@ class MainWindow(QMainWindow):
         return tuple(data) if data else (1.0, 8.0)
 
     def _on_band_changed(self) -> None:
+        self._schedule_config_save()
         if self.current is not None:
             self._redraw_waveforms()
             self._schedule_auto_measure()
@@ -1022,7 +1093,123 @@ class MainWindow(QMainWindow):
         if self.queue_items:
             groups = len({it.group_key for it in self.queue_items})
             text += f" | 队列 {len(self.queue_items)} 条 / {groups} 个事件"
+        done = counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
+        text += f" · 已判 {done}/{total}"
+        rc: dict[str, int] = {}
+        for rec in self.records:
+            r = self._nograde_reason(rec)
+            if r:
+                rc[r] = rc.get(r, 0) + 1
+        if rc:
+            text += " | 无评级 " + " ".join(f"{k}={v}" for k, v in sorted(rc.items()))
         self.stats_label.setText(text)
+
+    # ==================================================================
+    # 设置持久化（配置自动保存）
+    # ==================================================================
+    def _collect_settings(self) -> None:
+        """把界面上**要记住**的设置收集进 cfg（不碰路径类设置）。"""
+        band = self.band_combo.currentData()
+        if band:
+            self.cfg.default_band = (float(band[0]), float(band[1]))
+        self.cfg.tlag_max = float(self.tlag_spin.value())
+        kind = self.dataset_combo.currentData()
+        if kind in ("demo", "config"):
+            self.cfg.last_dataset = kind
+        # 窗相对 S 拾取的位置：下次打开新记录时沿用同一相对窗
+        s_pick = getattr(self, "current_s_pick", None)
+        if s_pick is not None and self.current is not None:
+            try:
+                s0, s1 = self.wave_panel.get_window()
+            except Exception:  # noqa: BLE001
+                s0 = s1 = None
+            if s0 is not None:
+                self.cfg.default_window_pre = max(0.0, float(s0) - float(s_pick))
+                self.cfg.default_window_post = max(0.1, float(s1) - float(s_pick))
+
+    def _save_config(self, silent: bool = True) -> Path | None:
+        """写 ~/.config/swsstudio/config.json（坏文件不会阻塞启动）。"""
+        try:
+            self._collect_settings()
+            path = self.cfg.save()
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("保存配置失败")
+            if not silent:
+                QMessageBox.warning(self, "保存失败", str(exc))
+            return None
+        if not silent:
+            self.status_left.setText(f"已保存配置 → {path}")
+        return path
+
+    def _schedule_config_save(self, delay_ms: int = 1500) -> None:
+        """改设置后延迟保存（连续拖动不会写很多次）。"""
+        QTimer.singleShot(delay_ms, lambda: self._save_config(silent=True))
+
+    # ==================================================================
+    # 导出当前视图
+    # ==================================================================
+    def export_view_csv(self) -> None:
+        """导出**当前视图**（过滤 + 去重后可见的行）为 CSV。
+
+        与「导出审查 CSV」的区别：那个导的是数据库里**全部**记录+判定，
+        这个只导**当前看到**的那些（人眼这一轮真正要过的那批）。
+        """
+        default = str(Path(self.cfg.db_path).with_name("view_export.csv"))
+        path, _ = QFileDialog.getSaveFileName(self, "导出当前视图 CSV", default, "CSV (*.csv)")
+        if not path:
+            return
+        cols = ["record_id", "station", "event", "period", "lineage", "s_pick",
+                "mfast_grade", "mfast_phi_deg", "mfast_dt_s", "nograde_reason",
+                "decision", "comment", "measure_engine", "measure_status",
+                "measure_phi_deg", "measure_dt_s", "measure_window_s",
+                "measure_band_hz", "measure_runtime_s"]
+        n = 0
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=cols)
+                writer.writeheader()
+                for row in range(self.table.rowCount()):
+                    if self.table.isRowHidden(row):
+                        continue
+                    rid = self._row_ids[row]
+                    rec = self.rec_by_id.get(rid)
+                    if rec is None:
+                        continue
+                    review = self.reviews.get(rid)
+                    best = self.best_mfast(rec)
+                    meas = self._pick_active(self._latest_by_record.get(rid, []))
+                    writer.writerow({
+                        "record_id": rid,
+                        "station": rec.station,
+                        "event": rec.event,
+                        "period": rec.period or "",
+                        "lineage": rec.lineage or "",
+                        "s_pick": "" if rec.s_pick is None else f"{rec.s_pick:.3f}",
+                        "mfast_grade": (best.get("grade") or "") if best else "",
+                        "mfast_phi_deg": (f"{float(best.get('phi_deg', 0)):.2f}"
+                                          if best and best.get("phi_deg") is not None else ""),
+                        "mfast_dt_s": (f"{float(best.get('dt_s', 0)):.4f}"
+                                       if best and best.get("dt_s") is not None else ""),
+                        "nograde_reason": self._nograde_reason(rec),
+                        "decision": (review.decision if review else DECISION_PENDING),
+                        "comment": (review.comment if review else ""),
+                        "measure_engine": (meas.engine if meas else ""),
+                        "measure_status": (meas.status if meas else ""),
+                        "measure_phi_deg": (f"{meas.phi_deg:.2f}"
+                                            if meas and meas.phi_deg is not None else ""),
+                        "measure_dt_s": (f"{meas.dt_s:.4f}"
+                                         if meas and meas.dt_s is not None else ""),
+                        "measure_window_s": (f"{meas.window[0]:.2f},{meas.window[1]:.2f}"
+                                             if meas else ""),
+                        "measure_band_hz": (f"{meas.band[0]:g},{meas.band[1]:g}"
+                                            if meas else ""),
+                        "measure_runtime_s": (f"{meas.runtime_s:.2f}" if meas else ""),
+                    })
+                    n += 1
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        self.status_left.setText(f"已导出当前视图 {n} 条 → {path}")
 
     def export_csv(self) -> None:
         default = str(Path(self.cfg.db_path).with_name("review_export.csv"))
@@ -1048,6 +1235,30 @@ class MainWindow(QMainWindow):
             return
         self.apply_queue(path)
 
+    def _resolve_queue_items(self, items: list) -> list:
+        """把队列行对到**扫描到的记录 id**（而不是相信 TSV 自带的 id）。
+
+        审核表不一定带 ``_period``（例如主项目的 ``review_index.tsv``），
+        所以按 ``(血缘, 台站, 事件)`` 反查；缺血缘时退化到 ``(台站, 事件)``。
+        对上后把扫描到的期次写回队列项 ⇒ 分组键（期,台,事件）才是真的。
+        """
+        by_lin: dict[tuple[str, str, str], Record] = {}
+        by_sta: dict[tuple[str, str], Record] = {}
+        for rec in self.records:
+            by_lin.setdefault((rec.lineage or "", rec.station, rec.basename), rec)
+            by_sta.setdefault((rec.station, rec.basename), rec)
+        for it in items:
+            rec = None
+            if it.lineage and it.lineage != "na":
+                rec = by_lin.get((it.lineage, it.station, it.record))
+            if rec is None:
+                rec = by_sta.get((it.station, it.record))
+            if rec is not None:
+                it.record_id = rec.id
+                it.row["_resolved_period"] = rec.period or ""
+                it.row.setdefault("_resolved_lineage", rec.lineage or "")
+        return items
+
     def apply_queue(self, path: str) -> int:
         """载入队列 TSV 并对到当前扫描结果；返回对上的条数。"""
         try:
@@ -1055,8 +1266,11 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "载入失败", str(exc))
             return 0
+        items = self._resolve_queue_items(items)
         self.queue_items = items
         self.queue_path = path
+        self.cfg.last_queue_path = path
+        self._schedule_config_save()
         self._queue_ids = {it.record_id for it in items}
         self._queue_priority_ids = {it.record_id for it in items if it.is_priority}
         self.queue_priority_check.setEnabled(bool(self._queue_priority_ids))
@@ -1143,6 +1357,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: None)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        try:
+            self._save_config(silent=True)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.store.close()
         except Exception:  # noqa: BLE001

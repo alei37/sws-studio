@@ -147,6 +147,13 @@ _REASON_TEXT = {
     "pre_reject": "MFAST 前置检查拒绝（.reject，如缺 Z 分量）",
 }
 
+# 列内短码（表格窄，长文本看不清）
+_REASON_CODE = {
+    "snr_gate": "SNR<3",
+    "grader_crash": "崩",
+    "pre_reject": "拒",
+}
+
 
 def load_nograde_tsv(path) -> dict[tuple[str, str, str], dict]:
     """读「无评级成因表」→ {(lineage, station, record): {reason, max_snr, ...}}。
@@ -165,6 +172,7 @@ def load_nograde_tsv(path) -> dict[tuple[str, str, str], dict]:
                 continue
             out[key] = {
                 "reason": reason,
+                "code": _REASON_CODE.get(reason, "—"),
                 "text": _REASON_TEXT.get(reason, reason),
                 "max_snr": row.get("max_snr", ""),
             }
