@@ -184,7 +184,8 @@ class WaveformPanel(QWidget):
         for line in self.t0_lines:
             line.setPos(float(wf.t0))
         if window is None:
-            window = (max(0.0, s - 0.5), min(dur, s + 2.0))
+            # 兜底默认窗与 config 一致：S−0.5 … S+0.9（1.4 s）
+            window = (max(0.0, s - 0.5), min(dur, s + 0.9))
         self.set_window(*window)
 
     def set_window(self, start: float, end: float) -> None:

@@ -471,3 +471,25 @@ def test_quality_combo_and_split_conf_roundtrip(win, tmp_path: Path):
     win.table.selectRow(0)
     assert win.annotate_panel.quality_combo.currentData() == "weak"
     assert win.annotate_panel.split_conf_spin.value() == 3
+
+
+def test_right_panel_can_shrink_to_narrow(win):
+    """右栏最小宽度必须足够小，否则左右分隔条往左拖会提前卡住（v0.11 回归）。"""
+    from PySide6.QtWidgets import QApplication, QSplitter
+
+    app = QApplication.instance()
+    h = [s for s in win.findChildren(QSplitter) if s.orientation().name == "Horizontal"][0]
+    right = h.widget(1)
+    assert right.minimumSizeHint().width() <= 160, right.minimumSizeHint().width()
+    total = sum(h.sizes())
+    h.setSizes([total - 220, 220])
+    assert h.sizes()[1] <= 260, h.sizes()
+
+    # 标注模式下也不该再被面板顶住
+    idx = [win.mode_combo.itemData(i) for i in range(win.mode_combo.count())].index("annotate")
+    win.mode_combo.setCurrentIndex(idx)
+    win.annotate_panel.setVisible(True)
+    app.processEvents()
+    total = sum(h.sizes())
+    h.setSizes([total - 260, 260])
+    assert h.sizes()[1] <= 300, h.sizes()

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from ...core.models import Measurement
 from .. import theme as T
+from .hint_label import HintLabel
 
 pg.setConfigOptions(antialias=True, background=T.BG2, foreground=T.FG_DIM)
 
@@ -89,9 +90,8 @@ class ResultPanel(QWidget):
         self.motion_glw.addItem(self.motion_raw, row=0, col=0)
         self.motion_glw.addItem(self.motion_corr, row=0, col=1)
         lay.addWidget(self.motion_glw)
-        self.motion_hint = QLabel(MOTION_HINT)
+        self.motion_hint = HintLabel(MOTION_HINT)
         self.motion_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
-        self.motion_hint.setWordWrap(True)
         lay.addWidget(self.motion_hint)
         self.tabs.addTab(page_motion, "质点运动")
 
@@ -109,9 +109,8 @@ class ResultPanel(QWidget):
         self.slow_aligned_curve = self.p_fs.plot([], [], pen=pg.mkPen("#9be7ff", width=1.4),
                                                  name="slow (dt corrected)")
         lay.addWidget(self.fs_glw)
-        self.fs_hint = QLabel(FS_HINT)
+        self.fs_hint = HintLabel(FS_HINT)
         self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
-        self.fs_hint.setWordWrap(True)
         lay.addWidget(self.fs_hint)
         self.tabs.addTab(page_fs, "快慢波")
 
@@ -128,9 +127,8 @@ class ResultPanel(QWidget):
         self.p_surf.addItem(self.surf_marker)
         self.p_surf.invertY(False)
         lay.addWidget(self.surf_glw)
-        self.surf_hint = QLabel("λ² 归一化面（越暗越接近极小）；白色十字 = 最优解。MFAST 无此输出时显示空。")
+        self.surf_hint = HintLabel("λ² 归一化面（越暗越接近极小）；白色十字 = 最优解。MFAST 无此输出时显示空。")
         self.surf_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
-        self.surf_hint.setWordWrap(True)
         lay.addWidget(self.surf_hint)
         self.tabs.addTab(page_surf, "目标函数")
 

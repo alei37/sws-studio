@@ -18,14 +18,23 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QGridLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QSpinBox, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLayout, QLineEdit,
+                               QPushButton, QSizePolicy, QSpinBox, QVBoxLayout,
+                               QWidget)
 
+from .hint_label import HintLabel
 from ...core.annotation import (CONFIDENCE_LEVELS, DECISION_LABELS, DECISION_OK,
                                 DECISIONS, DEFAULT_CONFIDENCE, DEFAULT_MARGIN_S,
                                 LABEL_ENERGY, LABEL_ONSET, LABEL_POINT_LABELS,
                                 LABEL_TYPES, LABEL_TYPE_LABELS,
                                 LABEL_WINDOW, QUALITY_LABELS, Annotation)
+
+def _shrink(combo: QComboBox, chars: int = 12) -> None:
+    """让下拉不被长文案撑宽（否则右栏最小宽度变大、分隔条往左拖会提前卡住）。"""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(chars)
+    combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
 
 # 各标签类型下 A/B 点的含义（提示文字）
 _TYPE_HINTS = {
@@ -78,6 +87,8 @@ class AnnotatePanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(6)
+        self.setMinimumWidth(0)
+        lay.setSizeConstraint(QLayout.SetNoConstraint)
 
         # ---- 标签类型 + 当前点 ----
         row1 = QHBoxLayout()
@@ -86,42 +97,44 @@ class AnnotatePanel(QWidget):
         for t in LABEL_TYPES:
             self.type_combo.addItem(LABEL_TYPE_LABELS.get(t, t), t)
         self.type_combo.setCurrentIndex(_index_of(LABEL_TYPES, LABEL_ONSET))
+        _shrink(self.type_combo)
         row1.addWidget(self.type_combo, 1)
         row1.addWidget(QLabel("当前点"))
         self.point_combo = QComboBox()
         self.point_combo.addItem("A", "A")
         self.point_combo.addItem("B", "B")
+        _shrink(self.point_combo, 6)
         row1.addWidget(self.point_combo)
         lay.addLayout(row1)
 
-        self.type_hint = QLabel(_TYPE_HINTS.get(LABEL_ONSET, ""))
+        self.type_hint = HintLabel(_TYPE_HINTS.get(LABEL_ONSET, ""))
         self.type_hint.setObjectName("dim")
-        self.type_hint.setWordWrap(True)
         lay.addWidget(self.type_hint)
 
-        # ---- A / B 数值 ----
-        row2 = QHBoxLayout()
+        # ---- A / B 数值（各占一行：放在同一行时两套标签+spin 会把面板最小宽度顶到 ~390 px，
+        #      导致右侧分隔条往左拖时卡住）----
+        row2 = QGridLayout()
         self.label_a = QLabel("快波起跳 A (s)")
         self.spin_a = QDoubleSpinBox()
         self.spin_a.setDecimals(2)
         self.spin_a.setSingleStep(0.01)
         self.spin_a.setRange(0.0, 86400.0)
         self.spin_a.setValue(0.0)
-        row2.addWidget(self.label_a, 0)
-        row2.addWidget(self.spin_a, 1)
+        row2.addWidget(self.label_a, 0, 0)
+        row2.addWidget(self.spin_a, 0, 1)
         self.label_b = QLabel("慢波起跳 B (s)")
         self.spin_b = QDoubleSpinBox()
         self.spin_b.setDecimals(2)
         self.spin_b.setSingleStep(0.01)
         self.spin_b.setRange(0.0, 86400.0)
         self.spin_b.setValue(0.0)
-        row2.addWidget(self.label_b, 0)
-        row2.addWidget(self.spin_b, 1)
+        row2.addWidget(self.label_b, 1, 0)
+        row2.addWidget(self.spin_b, 1, 1)
+        row2.setColumnStretch(1, 1)
         lay.addLayout(row2)
 
-        self.rel_label = QLabel("A = 未设置")
+        self.rel_label = HintLabel("A = 未设置")
         self.rel_label.setObjectName("dim")
-        self.rel_label.setWordWrap(True)
         lay.addWidget(self.rel_label)
 
         # ---- margin / confidence ----
@@ -141,7 +154,7 @@ class AnnotatePanel(QWidget):
         row3.addWidget(self.conf_combo)
         lay.addLayout(row3)
 
-        self.margin_hint = QLabel("margin 仅 onset_fast_slow 参与派生窗计算")
+        self.margin_hint = HintLabel("margin 仅 onset_fast_slow 参与派生窗计算")
         self.margin_hint.setObjectName("dim")
         lay.addWidget(self.margin_hint)
 
@@ -159,23 +172,25 @@ class AnnotatePanel(QWidget):
         self.quality_combo = QComboBox()
         self.quality_combo.addItem("未判", "")
         for value, desc in QUALITY_LABELS:
-            self.quality_combo.addItem(f"{value} — {desc.split('：')[0]}", value)
+            short = desc.split("：")[0].split(" ", 1)[-1] if "：" in desc else desc
+            self.quality_combo.addItem(f"{value}（{short}）", value)
             self.quality_combo.setItemData(
                 self.quality_combo.count() - 1, desc, Qt.ToolTipRole)
+        _shrink(self.quality_combo)
         rowq.addWidget(self.quality_combo, 0, 1)
-        rowq.addWidget(QLabel("分裂置信度"), 0, 2)
+        rowq.addWidget(QLabel("分裂置信度"), 1, 0)
         self.split_conf_spin = QSpinBox()
         self.split_conf_spin.setRange(0, 5)
         self.split_conf_spin.setSpecialValueText("未填")
         self.split_conf_spin.setToolTip("1–5 整数档，0 = 未填（可空）")
-        rowq.addWidget(self.split_conf_spin, 0, 3)
+        rowq.addWidget(self.split_conf_spin, 1, 1)
+        rowq.setColumnStretch(1, 1)
         lay.addLayout(rowq)
 
-        self.quality_hint = QLabel(
+        self.quality_hint = HintLabel(
             "good=两道能看清快/慢波分离；weak=勉强/慢波在噪声里；"
             "null=只有一组到时（看波形，不是 MFAST 的 N）；unusable=削顶/缺分量/S 不在窗内/事件错")
         self.quality_hint.setObjectName("dim")
-        self.quality_hint.setWordWrap(True)
         lay.addWidget(self.quality_hint)
 
         row4b = QHBoxLayout()
@@ -183,6 +198,7 @@ class AnnotatePanel(QWidget):
         self.decision_combo = QComboBox()
         for value, label in DECISIONS:
             self.decision_combo.addItem(label, value)
+        _shrink(self.decision_combo)
         row4b.addWidget(self.decision_combo, 1)
         lay.addLayout(row4b)
 
@@ -197,10 +213,10 @@ class AnnotatePanel(QWidget):
         row5.addWidget(self.undo_btn)
         lay.addLayout(row5)
 
-        self.status_label = QLabel("未标注")
+        self.status_label = HintLabel("未标注")
         self.status_label.setObjectName("dim")
-        self.status_label.setWordWrap(True)
         lay.addWidget(self.status_label)
+
         lay.addStretch(1)
 
         # ---- 信号 ----
@@ -223,6 +239,11 @@ class AnnotatePanel(QWidget):
         self._update_type_hint()
         self._update_rel_label()
         self._update_status()
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt 命名
+        # 允许面板被压窄（分隔条往左拖不被卡住）；太窄时控件会挤，但可再拖宽
+        from PySide6.QtCore import QSize
+        return QSize(220, super().minimumSizeHint().height())
 
     # ------------------------------------------------------------------
     # 外部接口

@@ -68,6 +68,7 @@ from ..core.sacio import guess_s_pick, load_record, read_header_fast
 from . import theme as T
 from .widgets.annotate_panel import AnnotatePanel
 from .widgets.result_panel import ResultPanel
+from .widgets.hint_label import ElideLabel
 from .widgets.waveform_panel import WaveformPanel
 from .workers import MeasureThread, ScanThread
 
@@ -302,6 +303,9 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._build_left_panel())
         splitter.addWidget(self._build_right_panel())
         splitter.setSizes([560, 980])
+        # 拖动时优先压缩左表、右图保持可读；同时允许右栏被压到很窄
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
         root.addWidget(splitter, 1)
         self.setCentralWidget(central)
 
@@ -400,16 +404,18 @@ class MainWindow(QMainWindow):
         lay.setSpacing(6)
 
         header = QHBoxLayout()
-        self.header_label = QLabel("未选择记录")
+        # ElideLabel：单行省略、不撑宽右栏（否则标题+真值两行文字会把右栏最小宽度顶到 ~379 px）
+        self.header_label = ElideLabel("未选择记录")
         self.header_label.setObjectName("title")
-        # Fixed 策略：标题/真值标签按 sizeHint 显示，不会被布局挤扁导致文字被裁
-        self.header_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        header.addWidget(self.header_label)
+        # 两者都按 Preferred 参与布局（stretch=0 的那个拿 sizeHint，另一个吃剩余宽度并省略）；
+        # 不要 addStretch，否则窄宽下两个标签会被压成 0 宽而看不见
+        self.header_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        header.addWidget(self.header_label, 0)
         header.addStretch(1)
-        self.truth_label = QLabel("")
+        self.truth_label = ElideLabel("")
         self.truth_label.setObjectName("dim")
-        self.truth_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        header.addWidget(self.truth_label)
+        self.truth_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        header.addWidget(self.truth_label, 0)
         lay.addLayout(header)
 
         v_split = QSplitter(Qt.Vertical)
@@ -433,9 +439,11 @@ class MainWindow(QMainWindow):
         v_split.setSizes([430, 430])
         lay.addWidget(v_split, 1)
 
-        self.measure_hint = QLabel("提示：拖动波形上的半透明窗口选择测量窗；Space 测量；1/2/3 判定。")
+        # HintLabel：单行省略，不参与最小宽度计算（否则长提示会把右栏顶宽、分隔条拖不动）
+        self.measure_hint = ElideLabel("提示：拖动波形上的半透明窗口选择测量窗；Space 测量；1/2/3 判定。")
         self.measure_hint.setObjectName("dim")
         lay.addWidget(self.measure_hint)
+        panel.setMinimumWidth(0)
         return panel
 
     def _build_menus(self) -> None:
