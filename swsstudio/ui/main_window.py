@@ -56,7 +56,8 @@ from ..core.models import (
     Record, Waveform,
 )
 from ..core.preprocess import preprocess_components
-from ..core.queue import REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue, load_queue
+from ..core.queue import (REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue,
+                           lineage_rank, load_queue)
 from ..core.review_store import ReviewStore
 from ..core.sacio import load_record
 from . import theme as T
@@ -87,6 +88,7 @@ class MainWindow(QMainWindow):
         self.queue_items: list = []          # 核验队列（外部 TSV）
         self.queue_path: str = ""
         self._queue_ids: set[str] = set()
+        self._queue_priority_ids: set[str] = set()
         self._queue_only = False
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
@@ -249,6 +251,25 @@ class MainWindow(QMainWindow):
         self.filter_edit.textChanged.connect(self._apply_filter)
         top.addWidget(self.filter_edit, 1)
         lay.addLayout(top)
+
+        # 去重 / 优先级过滤（三个定位血缘切的是同一事件的三个样本 ⇒ 默认只留一条）
+        opts = QHBoxLayout()
+        opts.setSpacing(8)
+        self.dedupe_check = QCheckBox("血缘去重（同事件只留一条）")
+        self.dedupe_check.setChecked(True)
+        self.dedupe_check.setToolTip(
+            "同一个事件在 real / nlloc / velest 三条定位血缘下各有一条记录；\n"
+            "勾选后每组只显示一条（优先 real > nlloc > velest），避免同一事件看三遍。")
+        self.dedupe_check.toggled.connect(lambda _: self._apply_filter())
+        opts.addWidget(self.dedupe_check)
+        self.queue_priority_check = QCheckBox("只看 QUEUE 优先")
+        self.queue_priority_check.setEnabled(False)
+        self.queue_priority_check.setToolTip(
+            "只显示队列里 _queue=QUEUE 的优先记录（需先载入核验队列 TSV）")
+        self.queue_priority_check.toggled.connect(lambda _: self._apply_filter())
+        opts.addWidget(self.queue_priority_check)
+        opts.addStretch(1)
+        lay.addLayout(opts)
 
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
@@ -499,10 +520,48 @@ class MainWindow(QMainWindow):
         return {DECISION_PASS: T.OK, DECISION_FAIL: T.BAD,
                 DECISION_FLAG: T.WARN}.get(decision, T.FG_DIM)
 
+    # ------------------------------------------------------------------
+    # 队列分组（血缘去重）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _group_key(rec) -> tuple[str, str, str]:
+        """(台站, 期, 事件) —— 三条定位血缘的同一事件属同一组；跨期不合并。"""
+        if rec is None:
+            return ("", "", "")
+        return (rec.station, rec.period or "", rec.basename)
+
+    def _lineage_rank(self, rec) -> tuple[int, str, str]:
+        if rec is None:
+            return (99, "", "")
+        rank, name = lineage_rank(rec.lineage or "")
+        return (rank, name, rec.id)
+
+    def _dedupe_rows(self, rows: list[tuple[int, str]]) -> list[tuple[int, str]]:
+        """同组只留一条（血缘优先级 real > nlloc > velest）。"""
+        groups: dict[tuple[str, str, str], list[tuple[int, str]]] = {}
+        for row, rid in rows:
+            groups.setdefault(self._group_key(self.rec_by_id.get(rid)), []).append((row, rid))
+        kept: list[tuple[int, str]] = []
+        for members in groups.values():
+            best = min(members, key=lambda item: self._lineage_rank(self.rec_by_id.get(item[1])))
+            kept.append(best)
+        kept.sort(key=lambda item: item[0])
+        return kept
+
     def _apply_filter(self) -> None:
         text = self.filter_edit.text().strip().lower()
+        rows: list[tuple[int, str]] = []
         for row, rid in enumerate(self._row_ids):
             if self._queue_only and rid not in self._queue_ids:
+                continue
+            if self.queue_priority_check.isChecked() and rid not in self._queue_priority_ids:
+                continue
+            rows.append((row, rid))
+        if self.dedupe_check.isChecked():
+            rows = self._dedupe_rows(rows)
+        allowed = {rid for _, rid in rows}
+        for row, rid in enumerate(self._row_ids):
+            if rid not in allowed:
                 self.table.setRowHidden(row, True)
                 continue
             if not text:
@@ -857,7 +916,8 @@ class MainWindow(QMainWindow):
         if self.queue_items:
             shown = sum(1 for r in range(self.table.rowCount())
                         if not self.table.isRowHidden(r))
-            text += f" | 队列 {len(self.queue_items)} 条（显示 {shown}）"
+            groups = len({it.group_key for it in self.queue_items})
+            text += f" | 队列 {len(self.queue_items)} 条 / {groups} 个事件（显示 {shown}）"
         self.stats_label.setText(text)
 
     def export_csv(self) -> None:
@@ -894,11 +954,16 @@ class MainWindow(QMainWindow):
         self.queue_items = items
         self.queue_path = path
         self._queue_ids = {it.record_id for it in items}
+        self._queue_priority_ids = {it.record_id for it in items if it.is_priority}
+        self.queue_priority_check.setEnabled(bool(self._queue_priority_ids))
         self.act_queue_only.setEnabled(True)
         # 对上的条数
         hit = sum(1 for it in items if it.record_id in self.rec_by_id)
-        # 队列里可能带 Δφ/Δδt 等信息，写进 tooltip 便于人眼判断
+        # 同组（同一事件的其它血缘）信息 → tooltip 便于人眼判断「三份是否一致」
         by_id = {it.record_id: it for it in items}
+        by_group: dict[tuple[str, str, str], list] = {}
+        for it in items:
+            by_group.setdefault(it.group_key, []).append(it)
         for row, rid in enumerate(self._row_ids):
             item = self.table.item(row, 0)
             if item is None:
@@ -906,16 +971,22 @@ class MainWindow(QMainWindow):
             q = by_id.get(rid)
             if q is None:
                 item.setToolTip("")
-            else:
-                bits = []
-                for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt", "_flags", "_priority"):
-                    if q.row.get(key):
-                        bits.append(f"{key}={q.row[key]}")
-                item.setToolTip("队列：" + "  ".join(bits))
+                continue
+            bits = []
+            for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt", "_flags", "_priority"):
+                if q.row.get(key):
+                    bits.append(f"{key}={q.row[key]}")
+            siblings = by_group.get(q.group_key, [])
+            if len(siblings) > 1:
+                bits.append(f"同事件 {len(siblings)} 条血缘: "
+                            + ",".join(f"{s.lineage}:φ{s.row.get('phi_cluster', '')}"
+                                       f"/dt{s.row.get('dt_cluster', '')}" for s in siblings))
+            item.setToolTip("队列：" + "  ".join(bits))
         self._apply_filter()
         self._refresh_stats()
         self.status_left.setText(
-            f"已载入核验队列 {len(items)} 条（对到当前数据 {hit} 条）→ {Path(path).name}")
+            f"已载入核验队列 {len(items)} 条（去重后 {len(by_group)} 个事件，"
+            f"对到当前数据 {hit} 条）→ {Path(path).name}")
         if hit:
             self.act_queue_only.setChecked(True)
         return hit

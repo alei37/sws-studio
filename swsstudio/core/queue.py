@@ -15,7 +15,15 @@
   ``ok`` / ``bad`` / ``unsure``），**绝不覆盖原件**。
 
 判定词表与主项目一致：``ok`` = 合格、``bad`` = 不合格、``unsure`` = 待复核。
+
+去重
+----
+同一个事件在 real / nlloc / velest 三条定位血缘下各切了一份波形 ⇒ 队列里同一个
+(台站, 期, 事件) 会出现 1~3 次。:func:`dedupe_items` 按 ``(期, 台站, 事件)`` 分组，
+每组只保留一条（血缘优先级 **real > nlloc > velest**），人眼核验时不用同一事件看三遍；
+:func:`export_queue` 默认把判定**按组回写**（三份血缘一起写 review）。
 """
+
 from __future__ import annotations
 
 import csv
@@ -30,10 +38,14 @@ REVIEW_OK = "ok"
 REVIEW_BAD = "bad"
 REVIEW_UNSURE = "unsure"
 
+# 血缘保留优先级（越靠前越优先）；real 是生产血缘（REAL 关联结果只认 gpureal/results_stage2/）
+LINEAGE_PRIORITY = ("real", "nlloc", "velest")
+
 _LINEAGE_KEYS = ("_lineage", "lineage")
 _PERIOD_KEYS = ("_period", "period")
 _STATION_KEYS = ("sta", "station")
 _RECORD_KEYS = ("record", "basename", "event")
+_QUEUE_KEYS = ("_queue", "queue")
 
 
 @dataclass
@@ -48,6 +60,34 @@ class QueueItem:
         """用于查表的主键（stem 形式，便于跨血缘 fallback）。"""
         return self.row.get("record") or self.row.get("basename") or ""
 
+    @property
+    def lineage(self) -> str:
+        return _first(self.row, _LINEAGE_KEYS)
+
+    @property
+    def period(self) -> str:
+        return _first(self.row, _PERIOD_KEYS)
+
+    @property
+    def station(self) -> str:
+        return _first(self.row, _STATION_KEYS)
+
+    @property
+    def record(self) -> str:
+        return _first(self.row, _RECORD_KEYS)
+
+    @property
+    def group_key(self) -> tuple[str, str, str]:
+        """分组键 (期, 台站, 事件)：同一事件的不同定位血缘算同一组。
+
+        跨期**不合并** —— 同址不同部署批次的仪器定向可能不同，必须分开看。
+        """
+        return (self.period, self.station, self.record)
+
+    @property
+    def is_priority(self) -> bool:
+        return _first(self.row, _QUEUE_KEYS).upper() == "QUEUE"
+
 
 def _first(row: dict[str, str], keys: tuple[str, ...]) -> str:
     for k in keys:
@@ -55,6 +95,15 @@ def _first(row: dict[str, str], keys: tuple[str, ...]) -> str:
         if v not in (None, ""):
             return str(v).strip()
     return ""
+
+
+def lineage_rank(lineage: str) -> tuple[int, str]:
+    """血缘优先级（越小越优先）。"""
+    try:
+        return (LINEAGE_PRIORITY.index(lineage), lineage)
+    except ValueError:
+        return (len(LINEAGE_PRIORITY), lineage)
+
 
 
 def load_queue(path: str | Path) -> list[QueueItem]:
@@ -82,18 +131,44 @@ def load_queue(path: str | Path) -> list[QueueItem]:
     return items
 
 
+def dedupe_items(items: list[QueueItem]) -> tuple[list[QueueItem], set[str]]:
+    """按 (期, 台站, 事件) 去重：每组只保留优先级最高的那条血缘。
+
+    返回 ``(保留的队列项, 保留项的 record_id 集合)``。
+    """
+    groups: dict[tuple[str, str, str], list[QueueItem]] = {}
+    for it in items:
+        groups.setdefault(it.group_key, []).append(it)
+    kept: list[QueueItem] = []
+    for key, members in groups.items():
+        best = min(members, key=lambda it: lineage_rank(it.lineage))
+        kept.append(best)
+    keep_ids = {it.record_id for it in kept}
+    LOG.info("队列去重：%d 条 → %d 组（每组一条血缘）", len(items), len(kept))
+    return kept, keep_ids
+
+
 def export_queue(items: list[QueueItem], out_path: str | Path,
-                 decisions: dict[str, str]) -> int:
+                 decisions: dict[str, str], group_fill: bool = True) -> int:
     """把判定写回一份**新** TSV。
 
     ``decisions``：``record_id → "ok" / "bad" / "unsure"``。原 `review` 列非空的行
     保持原值（不覆盖人工已有的判定），空值才填。
+
+    ``group_fill=True``（默认）时，**同一 (期, 台站, 事件) 的其它血缘行也一起写入**同一判定 ——
+    三条定位血缘切的是同一事件的三个样本，判定应当一致。
     """
     if not items:
         return 0
     fieldnames = list(items[0].row.keys())
     if "review" not in fieldnames:
         fieldnames.append("review")
+    group_dec: dict[tuple[str, str, str], str] = {}
+    if group_fill:
+        for item in items:
+            dec = decisions.get(item.record_id, "")
+            if dec:
+                group_dec.setdefault(item.group_key, dec)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     filled = 0
@@ -106,6 +181,8 @@ def export_queue(items: list[QueueItem], out_path: str | Path,
             current = (row.get("review") or "").strip()
             if not current:
                 dec = decisions.get(item.record_id, "")
+                if not dec and group_fill:
+                    dec = group_dec.get(item.group_key, "")
                 if dec:
                     row["review"] = dec
                     filled += 1

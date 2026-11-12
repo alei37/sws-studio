@@ -134,3 +134,53 @@ def test_queue_export_maps_decisions(win, qtbot, tmp_path: Path):
     export_queue(win.queue_items, out, {rid: "bad"})
     rows = list(csv.DictReader(out.open(encoding="utf-8"), delimiter="\t"))
     assert rows[0]["review"] == "bad"
+
+
+def test_lineage_dedupe_hides_sibling_lineages(win, qtbot):
+    """同一事件的三条定位血缘 ⇒ 勾选去重后只显示一条（real 优先）。"""
+    from swsstudio.core.models import Record
+
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    base = win.rec_by_id[win._row_ids[0]]
+    stem = "2099.001.00.00.TST"
+    for lin in ("nlloc", "real", "velest"):
+        rec = Record(id=f"{lin}|p9|{base.station}|{stem}",
+                     station=base.station, basename=stem, paths={},
+                     event=stem, lineage=lin, period="p9")
+        win.records.append(rec)
+        win.rec_by_id[rec.id] = rec
+    win._populate_table()
+
+    assert win.dedupe_check.isChecked()
+    visible = [r for r in range(win.table.rowCount()) if not win.table.isRowHidden(r)]
+    kept = [win._row_ids[r] for r in visible]
+    assert len(kept) == 19                     # 18 demo + 1（三条里留一条）
+    assert any(k.startswith("real|") for k in kept)
+
+    # 取消去重 ⇒ 三条都出现
+    win.dedupe_check.setChecked(False)
+    visible = [r for r in range(win.table.rowCount()) if not win.table.isRowHidden(r)]
+    assert len(visible) == 21
+    win.dedupe_check.setChecked(True)
+
+
+def test_queue_priority_filter(win, qtbot, tmp_path: Path):
+    """「只看 QUEUE 优先」只显示 _queue=QUEUE 的行。"""
+    import csv
+
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    rec = win.rec_by_id[win._row_ids[0]]
+    other = win.rec_by_id[win._row_ids[1]]
+    q = tmp_path / "q3.tsv"
+    with q.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow(["record", "sta", "review", "_lineage", "_period", "_queue"])
+        w.writerow([rec.basename, rec.station, "", rec.lineage or "na", rec.period or "na", "QUEUE"])
+        w.writerow([other.basename, other.station, "", other.lineage or "na",
+                    other.period or "na", ""])
+    win.apply_queue(str(q))
+    win.queue_priority_check.setChecked(True)
+    visible = [r for r in range(win.table.rowCount()) if not win.table.isRowHidden(r)]
+    assert len(visible) == 1
+    assert win._row_ids[visible[0]] == rec.id
+    win.queue_priority_check.setChecked(False)

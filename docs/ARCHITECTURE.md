@@ -205,3 +205,13 @@ class MyEngine(Engine):
 | 新判定字段/标签 | `models.Review` + `review_store.py` 迁移 + 表格列 |
 | 外部人眼核验队列 | `core/queue.py`（键格式须与 `Record.id` 一致）|
 | 批量处理/出报告 | 直接 import `core.*`（无 Qt 依赖），或写 `scripts/` |
+
+### 3.5 血缘去重（v0.4）
+
+* 分组键 `(台站, 期, 事件)`；**跨期不合并**（同址不同部署批次的定向可能不同）。
+* 保留优先级 `real > nlloc > velest`（`core/queue.py::LINEAGE_PRIORITY`）。
+* `core/queue.py::dedupe_items(items)` → `(kept, keep_ids)`；主窗按组取一条，其余行隐藏。
+* `core/queue.py::export_queue(..., group_fill=True)`：判定按组回写到同组其它血缘行。
+* 实测：扫描 8341 条记录 → 4214 个事件；队列 3125 行 → 1396 个事件；
+  `_queue=QUEUE` 625 行 → **293 个事件**（真正要人眼看的量）。
+* 主项目侧对应脚本 `scripts/make_dedup_queue.py`（生成 `priority_queue_dedup*.tsv`）。

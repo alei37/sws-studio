@@ -37,7 +37,11 @@
   （`results/mfast_review/priority_queue.tsv`，3125 行，其中 `QUEUE` 625 条），
   只看队列内记录、把队列里的 `φ_cluster / dt_cluster / mfast_phi / _flags` 写进台站名 tooltip，
   判完**另存**一份填好 `review` 列的 TSV（`ok / bad / unsure`），**不覆盖原件**。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue 共 39 项）、真实数据 MFAST 验收脚本。
+- **血缘去重**：三条定位血缘（real / nlloc / velest）切的是同一事件的三个样本 ⇒ 8341 条记录
+  其实只有 **4214 个事件**。默认每组只显示一条（优先 `real > nlloc > velest`），
+  队列模式 3125 行 → **1396 个事件**；勾「只看 QUEUE 优先」→ **293 个**。
+  导出时判定**按组回写**（同事件三条血缘一起写 `review`）。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue 共 45 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -88,7 +92,8 @@ make run / make run-real  # 同上
 ```
 ┌─ 工具栏1：数据▾ | 重新扫描 | 内核▾ | 频带▾ | tlag max | ☑选中即自动 EV
 ├─ 工具栏2：窗起 窗止 | ☑显示滤波后 | [测量 Space] | [合格1][不合格2][待复核3] | 备注 | ☑判定后跳下一条待判
-├─ 左：记录表（台站/事件/期/血缘/S/MFAST/φ/δt/判定）+ 过滤框 + 统计
+├─ 左：记录表（台站/事件/期/血缘/S/MFAST/φ/δt/判定）+ 过滤框
+│     + ☑血缘去重（同事件只留一条）  ☐只看 QUEUE 优先  + 统计
 └─ 右：标题（台站 事件 期）+ 历史/真值标签
      ├ 波形区：E / N / Z 三行联动，S 拾取虚线，半透明测量窗可拖
      └ 结果页签：质点运动 | 快慢波 | 目标函数 | 测量
@@ -100,6 +105,9 @@ make run / make run-real  # 同上
   目标函数（λ² 面 + 十字 = 最优解）、测量（历史逐次测量结果表）。
 - **判定**：`1/2/3` 或按钮，写入 `~/.config/swsstudio/review.sqlite`；
   默认判完自动跳到**下一条未判定**的记录。菜单「文件 → 导出审查 CSV」导出。
+- **血缘去重（默认开）**：同一个事件在 real / nlloc / velest **三条定位血缘**下各切了一份波形，
+  扫描出来 8341 条其实只有 **4214 个事件**。勾上后每组只显示一条（优先 `real > nlloc > velest`），
+  避免同一事件看三遍；取消勾选可看到全部血缘。
 
 ### 3.1 核验队列模式（对接主项目的优先队列）
 
@@ -110,12 +118,28 @@ make run / make run-real  # 同上
 1. 菜单「**文件 → 载入核验队列 TSV…**」→ 选 `priority_queue.tsv`
    （实测 **3125/3125** 全部对到扫描出的记录，键 = `<lineage>|<period>|<台站>|<basename>`）；
 2. 自动勾上「**只看队列中的记录**」⇒ 表里只剩队列条目；
-   鼠标悬到台站名上，tooltip 显示队列里的 `phi_cluster / dt_cluster / mfast_phi / _flags / _priority`；
+   鼠标悬到台站名上，tooltip 显示队列里的 `phi_cluster / dt_cluster / mfast_phi / _flags / _priority`，
+   以及**同事件其它血缘的 φ/δt**（便于判断三份是否一致）；
 3. 逐条看波形 → `Space` 测量 → `1/2/3` 判定；
 4. 菜单「**文件 → 导出核验结果 TSV…**」→ 另存 `priority_queue.reviewed.tsv`，
    `review` 列填 `ok` / `bad` / `unsure`（**原件 review 列非空的行不会被覆盖**）。
 
 判定同时留在 SQLite 里（可在 GUI 内继续复查），TSV 是给下游脚本用的。
+
+**去重后的队列（推荐直接载入）**：主项目已用 `scripts/make_dedup_queue.py`
+把 3125 行按 `(台站, 期, 事件)` 去重成每事件一行：
+
+| 文件 | 行数 | 说明 |
+|---|---|---|
+| `results/mfast_review/priority_queue_dedup.tsv` | **1396** | 全部队列事件，每事件一条（保留 `real` 血缘） |
+| `results/mfast_review/priority_queue_dedup_QUEUE.tsv` | **293** | 其中 `_queue=QUEUE` 的优先事件 |
+
+⇒ 人眼真正要看的是 **293 个事件**（不是 625 行）。
+新列 `_n_lineages / _lineages_all / _lineage_kept / _phi_cluster_spread / _dt_cluster_spread /
+_snr_spread` 记录了同事件各血缘的离散度（角度按轴向折叠 mod 180）。
+GUI 里勾「**只看 QUEUE 优先**」即只显示这 293 条；导出时判定会**按组回写**
+（同事件的三条血缘一起写 `review`）。
+
 
 ## 4. 交互（实际快捷键）
 
@@ -174,7 +198,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 39 passed
+.venv/bin/python -m pytest -q                 # 45 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -189,6 +213,8 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
   旋转+时移，**假设单层水平各向异性**——真实多层/倾斜情形下「校正后应为直线」只是近似。
 - **MFAST 慢**：3–10 s/条（含拷贝与 TauP），批量筛查建议先用 EV 预览、只对候选记录跑 MFAST。
 - **表格未虚拟化**：3000+ 行流畅；>1 万行建议换 `QTableView + QAbstractTableModel`（ROADMAP v0.3）。
+- **去重会隐藏血缘副本**：默认只显示 `real` 血缘那条；要比较三份血缘请取消「血缘去重」勾选
+  （或用队列 tooltip 里的「同事件 N 条血缘」对照）。
 - **MFAST 的 grader 退出码**不可靠（「no good filter found」但产物已生成）——引擎以 `*.fb*.e` 产物为准。
 - 数据目录**只读**：程序不会写 `/mnt/wdblue3t`；MFAST 在 `~/.cache/swsstudio/` 做真拷贝。
 - 已在 X11/离屏（offscreen）验证；Wayland 与高 DPI 缩放未系统测试。

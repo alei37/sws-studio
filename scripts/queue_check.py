@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from swsstudio.config import AppConfig  # noqa: E402
 from swsstudio.core.catalog import scan_workspace  # noqa: E402
-from swsstudio.core.queue import load_queue  # noqa: E402
+from swsstudio.core.queue import dedupe_items, load_queue  # noqa: E402
 
 DEFAULT_QUEUES = [
     Path("/home/ljl/dsh/dsh_workflow/results/mfast_review/priority_queue.tsv"),
@@ -53,6 +53,12 @@ def main(argv: list[str]) -> int:
               f"（{100.0 * hit / max(len(items), 1):.1f}%）")
         if prio:
             print(f"  其中 QUEUE 优先 {len(prio)} 条，对上 {prio_hit} 条")
+        # 血缘去重：同一事件的三条定位血缘只算一个
+        kept, _ = dedupe_items(items)
+        groups = {it.group_key for it in items}
+        print(f"  去重后 {len(groups)} 个事件（每事件留一条血缘）")
+        prio_groups = {it.group_key for it in items if it.is_priority}
+        print(f"  其中 QUEUE 优先事件 {len(prio_groups)} 个")
         if hit != len(items):
             ok = False
             miss = [it.record_id for it in items if it.record_id not in ids][:5]
