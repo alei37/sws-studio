@@ -71,14 +71,18 @@ def main(argv: list[str] | None = None) -> int:
 
     win = MainWindow(config=cfg)
     win.show()
-    print(f"[selfcheck] demo 记录数: {win.table.rowCount()}")
     if not _wait_for(app, lambda: win.current is not None, 15):
         print("[selfcheck] 失败：没有自动选中记录", file=sys.stderr)
         return 1
+    print(f"[selfcheck] demo 记录数: {win.table.rowCount()}")
 
     ok = _wait_for(app, lambda: win.result_panel.table.rowCount() > 0, 20)
-    print(f"[selfcheck] 自动 EV 测量: {'ok' if ok else '失败'}  "
-          f"phi={win.current and win.result_panel.table.rowCount()}")
+    phi = None
+    try:
+        phi = win.result_panel.table.item(0, 3).text()
+    except Exception:  # noqa: BLE001
+        phi = None
+    print(f"[selfcheck] 自动 EV 测量: {'ok' if ok else '失败'}  phi={phi}")
     if not ok:
         print("[selfcheck] 失败：自动测量没有回填", file=sys.stderr)
         return 1

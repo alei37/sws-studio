@@ -25,9 +25,12 @@ SACHOME = "/usr/local/sac"
 SACAUX = "/usr/local/sac/aux"
 GMT_BIN = "/home/ljl/miniforge3/envs/gmt/bin"
 
+# 波形数据根 = cut 产物目录（只读）。
+# ⚠ 不要把 /mnt/wdblue3t/mfast_in 也当波形根：那是送给 MFAST 的**拷贝**，
+#   MFAST 会原地改写其中的 SAC，且与 cut_m95 内容重复 ⇒ 扫它会让每条记录出现两遍。
+#   历史 MFAST 结果另有专用的 mfast_root（读 mfast_ab_measurements.tsv / *.summ）。
 DEFAULT_DATA_ROOTS = [
     "/mnt/wdblue3t/cut_m95",
-    "/mnt/wdblue3t/mfast_in",
 ]
 
 BAND_PRESETS = [

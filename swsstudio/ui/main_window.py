@@ -66,7 +66,7 @@ LOG = logging.getLogger(__name__)
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, config: AppConfig | None = None, parent=None):
+    def __init__(self, config: AppConfig | None = None, parent=None, dataset: str = "demo"):
         super().__init__(parent)
         self.cfg = config or AppConfig.load()
         self.cfg.ensure_dirs()
@@ -92,7 +92,14 @@ class MainWindow(QMainWindow):
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
         self._auto_timer.timeout.connect(self._auto_measure)
-        self.load_dataset("demo")
+        # 数据源：CLI --dataset / 测试传入；"config" = AppConfig.data_roots
+        if dataset not in ("demo", "config"):
+            dataset = "demo"
+        idx = self.dataset_combo.findData(dataset)
+        if idx >= 0 and idx != self.dataset_combo.currentIndex():
+            self.dataset_combo.setCurrentIndex(idx)   # 触发 _on_dataset_changed → 扫描
+        else:
+            self.load_dataset(dataset)
         self._refresh_stats()
 
     # ==================================================================

@@ -45,19 +45,26 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.main_window import MainWindow
 
     app = _qt_app()
-    win = MainWindow()
+    win = MainWindow(dataset=args.dataset)
     win.show()
 
     if args.screenshot:
         from PySide6.QtCore import QTimer
 
-        # 首选第一条记录，触发自动 EV 测量；等待若干秒后截图退出
+        # 记录表就绪后选第一条，触发自动 EV 测量；等待若干秒后截图退出。
+        # 真实数据扫描要几十秒 ⇒ 轮询等待，不能只试一次。
         def _pick_first() -> None:
             if win.table.rowCount() > 0:
                 win.table.selectRow(0)
                 win.move_record(0)
+                return True
+            return False
 
-        QTimer.singleShot(300, _pick_first)
+        def _poll() -> None:
+            if not _pick_first():
+                QTimer.singleShot(500, _poll)
+
+        QTimer.singleShot(300, _poll)
 
         delay_ms = int((args.quit_after or 3.0) * 1000)
 

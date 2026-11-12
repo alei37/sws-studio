@@ -65,16 +65,39 @@ python3.10 -m venv .venv
 
 ```bash
 ./run.sh                  # 默认打开 demo（18 条合成记录，带已知真值）
-./run.sh --dataset config # 打开 AppConfig 里的真实数据目录
+./run.sh --dataset config # 打开 AppConfig 里的真实数据目录（8 341 条）
+make run / make run-real  # 同上
 ```
 
 真实数据默认路径（可在 `~/.config/swsstudio/config.json` 改）：
 
-- 波形：`/mnt/wdblue3t/cut_m95/real_std_m95` 等（3 个血缘 × 5 期）
+- 波形：`/mnt/wdblue3t/cut_m95`（3 血缘 × 5 期，共 8 341 条；`cut_m95` 下是
+  `real_std_m95 / velest_std_m95 / nlloc_std_m95`，每期一个 `p1+2 / p3+4 / p5` 目录）
+  ⚠ **不要把 `/mnt/wdblue3t/mfast_in` 也当波形根**：那是送进 MFAST 的**拷贝**
+  （MFAST 会原地改写），扫它会让每条记录出现两遍。
 - 历史 MFAST：`/mnt/wdblue3t/mfast_in`（读 `mfast_ab_measurements.tsv`，没有时扫 `*.summ`）
-- 首次扫描 3218 条约 10–30 s（SATA 冷盘；并行读头段）
+  —— 只作历史结果对照，不作波形来源。
+- 扫描耗时：热缓存 1–2 s；冷盘 10–30 s（16 线程并发读 632 B 头段）。
 
-## 3. 交互（实际快捷键）
+## 3. 界面速查
+
+```
+┌─ 工具栏1：数据▾ | 重新扫描 | 内核▾ | 频带▾ | tlag max | ☑选中即自动 EV
+├─ 工具栏2：窗起 窗止 | ☑显示滤波后 | [测量 Space] | [合格1][不合格2][待复核3] | 备注 | ☑判定后跳下一条待判
+├─ 左：记录表（台站/事件/期/血缘/S/MFAST/φ/δt/判定）+ 过滤框 + 统计
+└─ 右：标题（台站 事件 期）+ 历史/真值标签
+     ├ 波形区：E / N / Z 三行联动，S 拾取虚线，半透明测量窗可拖
+     └ 结果页签：质点运动 | 快慢波 | 目标函数 | 测量
+```
+
+- **测量窗**：在波形上拖动半透明窗口（也可直接改工具栏两个时间框）；
+  默认 `S 拾取 −0.5 s ~ +2.0 s`。测量**始终**用滤波后数据。
+- **四个页签**：质点运动（原始 vs 校正后，直线 = 分裂清楚）、快慢波（快/慢/延迟对齐）、
+  目标函数（λ² 面 + 十字 = 最优解）、测量（历史逐次测量结果表）。
+- **判定**：`1/2/3` 或按钮，写入 `~/.config/swsstudio/review.sqlite`；
+  默认判完自动跳到**下一条未判定**的记录。菜单「文件 → 导出审查 CSV」导出。
+
+## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
 |---|---|
@@ -89,7 +112,7 @@ python3.10 -m venv .venv
 典型流程：选记录（自动 EV 预览）→ 拖窗 → `Space`（MFAST）→ 看三个页签 → `1/2/3` 判定 →
 自动跳下一条。一条 10–30 秒。
 
-## 4. 口径与可信度
+## 5. 口径与可信度
 
 - **φ**：快轴方位，自正北顺时针，折到 `[0,180)`（轴向观测量）；跨程序比较需统一约定。
 - **测量状态**：`ok / null / no_measure / error / timeout`；MFAST 的 `N` 开头 grade = `null`。
@@ -101,7 +124,7 @@ python3.10 -m venv .venv
 - **历史 MFAST 关联**按 `(lineage, station, event)`——`event` 是完整 basename（如 `2023.334.16.24.BAS`），
   不是去掉站码的短名。
 
-## 5. 架构与扩展
+## 6. 架构与扩展
 
 ```
 swsstudio/
@@ -127,7 +150,7 @@ swsstudio/
 - 插件写法：`docs/PLUGIN.md`（最小示例见 `examples/engines/example_engine.py`）
 - 后续规划：`docs/ROADMAP.md`
 
-## 6. 自检与测试
+## 7. 自检与测试
 
 ```bash
 .venv/bin/python -m pytest -q                 # 32 passed
@@ -136,10 +159,10 @@ swsstudio/
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
 ```
 
-实测：全库 8341 条记录约 27 s（冷盘）；历史 MFAST tsv 索引 3638 键 0.05 s；
+实测：全库 8341 条记录热缓存 1–2 s / 冷盘 ~27 s；历史 MFAST tsv 索引 3638 键 0.05 s；
 MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 
-## 7. 已知限制
+## 8. 已知限制
 
 - **显示与测量口径**：波形页可切「显示滤波后」；测量始终使用滤波后数据。质点运动按当前测量 φ/δt
   旋转+时移，**假设单层水平各向异性**——真实多层/倾斜情形下「校正后应为直线」只是近似。
@@ -149,14 +172,14 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 - 数据目录**只读**：程序不会写 `/mnt/wdblue3t`；MFAST 在 `~/.cache/swsstudio/` 做真拷贝。
 - 已在 X11/离屏（offscreen）验证；Wayland 与高 DPI 缩放未系统测试。
 
-## 8. 数据安全
+## 9. 数据安全
 
 - 原始 SAC：只读打开；所有测量在内存/缓存目录进行；MFAST 输入为真拷贝（`shutil.copy2`）。
 - 评审库：`~/.config/swsstudio/review.sqlite`（可配置）；`docs/` 与 `demo_data/` 进 git，
   `docs/screenshots/` 为自检产物（可复现，故提交）。
 - 本工具不替代生产管线：**默认 MFAST 口径 = 生产 `gradepick_fb`**，结果仅供人工筛查与复核。
 
-## 9. 引用
+## 10. 引用
 
 - Silver, P.G. & Chan, W.W. (1991). Shear wave splitting and subcontinental mantle deformation. *JGR*.
 - Savage, M.K., Wessel, A., Teanby, N.A. & Hurst, A.W. (2010). Automatic measurement of shear wave
@@ -164,6 +187,23 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 - 本项目测量口径与背景：`/home/ljl/dsh/dsh_workflow/docs/stage/4_mfast.md`、
   `docs/stage/azimuth_sws_cross_benchmark.md`（6 程序对比）。
 
+## 11. 与另一套工作台的关系（`apps/sws_split_gui`）
+
+`/home/ljl/dsh/dsh_workflow/apps/sws_split_gui/`（PyQt5，随 dsh_workflow 仓库）是**更早**的
+人眼复核工作台：纯 SC91 + 多窗聚类、δ 方位角校正联动、`review TSV` 回写（另存 `*.reviewed.tsv`）。
+本项目（SWS Studio）是重写的版本，差异：
+
+| | SWS Studio（本项目） | `apps/sws_split_gui` |
+|---|---|---|
+| 测量内核 | **MFAST 生产链**（gradepick_fb）+ EV 快核 | 纯 SC91 + 多窗聚类（无 MFAST） |
+| 判定存储 | SQLite（`~/.config/swsstudio/review.sqlite`） | TSV 索引表（另存，不覆盖原件） |
+| 方位角 δ | 不做 | 读 `results/azimuth_correction`，φ_corr=(φ+δ) mod 180 |
+| 依赖 | 独立 venv（PySide6 6.9.2） | 用系统 python3 + PyQt5，零新依赖 |
+| 仓库 | `/home/ljl/wkflow/sws_gui`（独立 git） | dsh_workflow 内 |
+
+两套**互不覆盖**、结论口径不同（MFAST 口径 vs 纯 SC91 口径）。生产结论以 MFAST 口径为准，
+`apps/sws_split_gui` 适合做 δ 校正后的快速复核。
+
 ---
 
-**版本**：v0.1（2026-11-11）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）
+**版本**：v0.2（2026-11-12）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）
