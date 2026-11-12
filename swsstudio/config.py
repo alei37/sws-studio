@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -57,6 +57,9 @@ class AppConfig:
     # 全评级表（A/B/C/D/N）：mfast_ab_measurements.tsv 只有 AB 级，人眼核算 C/D 要用它
     mfast_all_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
                           "mfast_all_grades.tsv")
+    # 无评级成因表（snr_gate / grader_crash / pre_reject）：给「—」加提示用
+    mfast_nograde_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
+                              "nograde_diagnosis.tsv")
     demo_workspace: str = str(DEMO_DATA_DIR)
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)

@@ -48,7 +48,7 @@ from ..config import (
     DEMO_DATA_DIR,
     AppConfig,
 )
-from ..core.catalog import best_grade
+from ..core.catalog import best_grade, load_nograde_tsv
 from ..core.catalog import scan_workspace
 from ..core.engines import all_engines, discover_external, get_engine
 from ..core.engines.base import MeasureRequest
@@ -76,6 +76,8 @@ class MainWindow(QMainWindow):
         self.cfg.ensure_dirs()
         discover_external()
         self.store = ReviewStore(self.cfg.db_path)
+        # 无评级成因表（snr_gate / grader_crash / pre_reject）——给「—」加 tooltip
+        self._nograde = load_nograde_tsv(getattr(self.cfg, "mfast_nograde_tsv", ""))
         self.records: list[Record] = []
         self.rec_by_id: dict[str, Record] = {}
         self.reviews = self.store.get_reviews()
@@ -521,6 +523,16 @@ class MainWindow(QMainWindow):
             if col == 8:
                 item.setForeground(QColor(self._decision_color(decision)))
                 item.setTextAlignment(Qt.AlignCenter)
+            if col == 5 and not best:
+                # 「—」= 历史 MFAST 没出测量 ⇒ tooltip 说清原因
+                info = self._nograde.get((rec.lineage or "", rec.station, rec.basename))
+                if info:
+                    snr = info.get("max_snr")
+                    extra = f"（最大 SNR {snr}）" if snr else ""
+                    item.setToolTip("无评级原因：" + info["text"] + extra)
+                    item.setForeground(QColor(T.FG_DIM))
+                else:
+                    item.setToolTip("历史 MFAST 无测量（未在成因表里，可能未被送测）")
             self.table.setItem(row, col, item)
         self._row_ids.append(rec.id)
 

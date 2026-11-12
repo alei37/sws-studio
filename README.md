@@ -236,6 +236,20 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 
 评级串读法：`ACl` = A 级 + cluster grade；`N` 前缀 = **null 测量**（统计时必须剔除）。
 
+### 3.3 「MFAST」列显示「—」是什么意思（无评级成因）
+
+历史 MFAST 没出测量的记录，该列显示「—」。**鼠标悬停看 tooltip** 给出逐条成因
+（数据源：主项目 `results/mfast_quality/nograde_diagnosis.tsv`）：
+
+| tooltip 里的原因 | 条数 | 机制 |
+|---|---|---|
+| SNR 闸门 | 3245 | 所有候选滤波带 SNR < 3 ⇒ MFAST 打印 `no good filter found` ⇒ 连 `.fb` 都没有 |
+| 测量阶段崩溃 | 21 | `zgrade_mfm.f:44` 越界（真 bug，可打补丁捡回） |
+| 前置检查拒绝 | 30 | `.reject`（多为缺 Z 分量） |
+
+⇒ 「—」**不是 GUI 漏读**，是 MFAST 当时确实没测出来（详见 `docs/stage/4_mfast.md`
+「2026-11-12：「没有评级」是怎么来的」节）。
+
 ### 8.1 修复记录（用户实测反馈）
 
 | 版本 | 症状 | 根因 | 修法 |

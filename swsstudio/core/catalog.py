@@ -141,6 +141,36 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None) -> 
     return records
 
 
+_REASON_TEXT = {
+    "snr_gate": "SNR 闸门：所有候选滤波带 SNR < 3（MFAST 打印 no good filter found）",
+    "grader_crash": "测量阶段崩溃：zgrade_mfm.f:44 var_overall(0) 越界（有 .fb 无 .done）",
+    "pre_reject": "MFAST 前置检查拒绝（.reject，如缺 Z 分量）",
+}
+
+
+def load_nograde_tsv(path) -> dict[tuple[str, str, str], dict]:
+    """读「无评级成因表」→ {(lineage, station, record): {reason, max_snr, ...}}。
+
+    由 dsh_workflow/scripts/mfast_nograde_diagnose.py 生成。
+    """
+    out: dict[tuple[str, str, str], dict] = {}
+    path = Path(path)
+    if not path.exists():
+        return out
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            key = (row.get("lineage", ""), row.get("station", ""), row.get("record", ""))
+            reason = row.get("reason", "")
+            if not reason or reason == "ok":
+                continue
+            out[key] = {
+                "reason": reason,
+                "text": _REASON_TEXT.get(reason, reason),
+                "max_snr": row.get("max_snr", ""),
+            }
+    return out
+
+
 _GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
 
 
