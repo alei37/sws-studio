@@ -254,22 +254,28 @@ class MyEngine(Engine):
 **PySide6 6.9.2 坑**：`QComboBox.findData((lo, hi))` 对**模块级常量 tuple** 返回 -1
 （字面量 tuple 正常）⇒ 频带下拉改用「遍历 `itemData` 比对」的下标法。
 
-### 3.8 标注模式（v0.8）
+### 3.8 标注模式（v0.9，契约 v2）
 
-- **核心层** `core/annotation.py`（独立于 Qt）：`Annotation` dataclass（record_id / label_type /
-  point_a / point_b / win_start / win_end / null_flag / confidence / note / annotator /
-  created_at / updated_at）+ `derived_window(margin_s)`；`AnnotationStore`（同库 `annotations` 表，
-  record_id 唯一，`upsert/get/all/delete`）；`build_rows(records, annotations, margin_s=0.10)`
-  + `EXPORT_COLUMNS`（23 列）+ `write_table(rows, path, fmt)`（csv/tsv，CSV 用 utf-8-sig）。
-  口径与字段定义见 [ANNOTATION_CONTRACT.md](ANNOTATION_CONTRACT.md)。
+- **核心层** `core/annotation.py`（独立于 Qt）：`Annotation` dataclass（20 字段：record_id / lineage /
+  period / station / event / basename / sac_path / s_pick / label_type / t_fast / t_slow /
+  win_start / win_end / decision / confidence / annotator / note / created_at / updated_at，
+  另带 v1 兼容属性 `point_a/point_b/null_flag`）+ `normalize() / derived_window(margin) /
+  fill_window(margin) / to_row()`；`AnnotationStore`（同库 `annotations` 表，**追加式**
+  `add/clear/get/all/latest_for/latest_by_record/count`，v1 库自动 `RENAME TO annotations_v1` 留档）；
+  `write_table(rows, path, fmt)`（csv 用 utf-8-sig / tsv）+ `EXPORT_COLUMNS`（20 列）
+  + `canonical_record_id / infer_lineage_dir / infer_period`（从 SAC 路径重建长血缘 id）。
+  口径见 [ANNOTATION_CONTRACT.md](ANNOTATION_CONTRACT.md) §6。
 - **UI 层**：`ui/widgets/annotate_panel.py`（纯展示 + 信号 `draftChanged / willChange /
   saveRequested / clearRequested / undoRequested`）；`WaveformPanel` 增 `clickedAt(float)`、
   `set_annotation/clear_annotation/get_annotation`、`_scene_time(ev)`；
   `MainWindow` 增 `mode_combo`、`anno_store`、`_anno_undo`、`_install_key_filter`（app 级
   `eventFilter`，因为 `QShortcut` 区分不出修饰键）、`_on_wave_clicked`、`_nudge_current_point`、
-  `_save_annotation/_clear_annotation/_undo_annotation`、`load_single_sac/open_single_sac`、
-  `export_annotation_rows/export_annotation_table`。
-- **数据流**：波形点击 → 面板点值 → `current_annotation()` → SQLite → 导出器 →
-  `build_rows` 拼 23 列（其中 `record_id` 由 core 按 SAC 路径回填 `<lineage>|<period>|<台站>|<basename>`，
-  保证与扫描出的 id 可 join）。
+  `_on_f_key`（标注模式切快/慢波点、测量模式=不合格）、`_anno_key(rec)`（从 SAC 路径推出
+  `<lineage>_std_m95|<period>|<台站>|<basename>` 长 key，所有查询/写入统一用它）、
+  `_fill_annotation_record`、`_save_annotation/_clear_annotation/_undo_annotation`、
+  `load_single_sac/open_single_sac`、`export_annotation_rows/export_annotation_table/
+  export_annotation_dir`（全部/当前目录两个菜单项）。
+- **数据流**：波形点击 → 面板点值 → `current_annotation()`（顺带 `fill_window(margin)`）→
+  SQLite 追加一行 → 导出器 `store.export_csv` 直接写 20 列表头（一行=一条记录最新标注，
+  `cleared` 跳过）。`record_id` 由 `_anno_key` 按 SAC 路径重建，与导出列一致、可与扫描记录 join。
 - **测试**：`tests/test_annotation.py`（19）+ `tests/test_annotate_gui.py`（23）⇒ 全套 98 项。

@@ -1,103 +1,118 @@
-# 标注模式（CNN 选窗标注）使用与字段说明
+# 标注模式使用与字段说明（v2）
 
-> SWS Studio v0.8 新增「标注模式」：给自动选窗 CNN 训练数据做**人工两点标注**。
-> 面向对象：CNN 选窗试验会话（腾冲近震，Zhang & Gao 2024 的网络在本数据上冗余 ⇒ 自己标、自己训）。
-> 契约原文：[ANNOTATION_CONTRACT.md](ANNOTATION_CONTRACT.md)。
-
----
-
-## 1. 为什么标这个
-
-实测结论（CNN 会话提供）：
-
-- Zhang & Gao 2024 的 `CNN_Local_SWS_f` 选的窗终点 e ≈ PhaseNet S 拾取 ⇒ 对本数据**冗余**；
-- 论文原样 0.5 s 窗：δt 饱和 24–29 %、与 1.5 s 窗 φ 差 36–38°，而同窗换内核的噪声地板只有 20°
-  ⇒ **主导项是窗长**；
-- 所以不要标「哪个窗能复现 MFAST 的 φ」（那是拟合 20° 的核间噪声，标签噪声比模型噪声还大）。
-
-**标注口径（首选）**：标**快波起跳 + 慢波起跳**（人在水平道上看得见），
-窗由规则派生：`win = [t_快波 − margin, t_慢波 + margin]`，margin 可调（默认 0.10 s）。
-
-**备选口径**：标**直达 S 能量簇的起止**（论文里 e 的语义：e ≈ 直达 S 结束时刻）。
+> SWS Studio v0.9：给「选窗模型」造训练数据的**人工两点标注**。
+> 面向对象：训练侧会话（session-0d83cf2f…）。
+> 契约原文：[ANNOTATION_CONTRACT.md](ANNOTATION_CONTRACT.md) §6（v2，覆盖旧的 23 列草案）。
 
 ---
 
-## 2. 三种标签类型
+## 1. 为什么标「起跳」而不是标「能复现 MFAST φ 的窗」
 
-| label_type | 含义 | 点 A | 点 B | 派生窗 |
-|---|---|---|---|---|
-| `window` | 直接标窗起/窗止 | win_start | win_end | [A, B] |
-| `fast_slow_onset` | 快波起跳 / 慢波起跳 | t_fast | t_slow | [A − margin, B + margin] |
-| `s_energy_extent` | 直达 S 能量簇起止 | 簇起 | 簇止 | [A, B] |
+- 同一段波形、同一个窗，只换测量内核（SC91 vs MFAST），φ 就差 **20°（中位）**
+  ⇒ 「哪个窗能复现 MFAST 的 φ」这个标签的噪声比要训的模型目标量还大，不能标。
+- 人眼能稳定判断的是**快波起跳**与**慢波起跳**（水平分量上看得见），窗由规则派生。
 
-`margin` 在导出时写进 `margin_s` 列 ⇒ 训练脚本可按自己的 margin 重算窗，不必重新标注。
+---
+
+## 2. 两种标签类型（`label_type`）
+
+| 值 | 含义 | 存点 | 派生窗 |
+|---|---|---|---|
+| `fast_slow_onset`（默认） | 快波起跳 / 慢波起跳 | `t_fast` / `t_slow` | `[t_fast − margin, t_slow + margin]` |
+| `window_best` | 看不出分裂、只标一个最佳窗 | 直接 `win_start` / `win_end` | `[t_fast, t_slow]` |
+
+`margin` 默认 **0.10 s**（面板可改）；保存时把算出的窗写进 `win_start/win_end`，
+原始起跳保留在 `t_fast/t_slow` ⇒ 训练侧换 margin 可用起跳重算，不必重新标注。
 
 ---
 
 ## 3. 操作
 
-1. 启动：`./run.sh --dataset config`（真实数据，扫描 `/mnt/wdblue3t/cut_m95`）。
-2. 工具栏「模式」切到 **标注**（测量模式一切照旧：←/→ 切记录、Space 测量）。
-3. 左侧表选一条记录 ⇒ 波形区加载。
+1. 启动：`./run.sh --dataset config`（真实数据，扫描 `/mnt/wdblue3t/cut_m95`，8341 条）。
+2. 工具栏「模式」切到 **标注**（测量模式一切照旧：`←/→` 切记录、`Space` 测量）。
+3. 左侧表选一条记录 ⇒ 波形区加载（默认窗 = S 拾取前后）。
 4. 「标签类型」选 `快波起跳/慢波起跳`。
-5. **单击**波形 = 设当前点（面板里切 A/B）；Shift+单击强制设 B；Ctrl+单击强制设 A。
-6. 微调：←/→ = 当前点 **±0.01 s**（Shift ±0.1 s）；Ctrl+←/→ 切记录；**Ctrl+Z 撤销**。
-7. 数值直填：面板里 A/B 两个输入框（秒，**相对记录起点**）；下方显示「A = t_pick + 0.23 s」。
-8. 「保存标注」写入评审库（SQLite，与判定同一个库）。
-9. 「标记为 null / 不可用」勾上 ⇒ 导出时 `null_flag=1`（训练时的 null 头）。
-10. 菜单「文件 → 导出标注表…」（CSV/TSV）。
+5. **单击**波形 = 设当前点（面板里 A/B 切换）；`Shift+单击` 强制设 B；`Ctrl+单击` 强制设 A；
+   **`f` 键**在快/慢波（A/B）之间切换当前待标点。
+6. 微调：`←/→` = 当前点 **±0.01 s**（`Shift` ±0.1 s）；`Ctrl+←/→` 切记录；`Ctrl+Z` 撤销。
+7. 数值直填：面板里 `A (s)` / `B (s)`（**秒，相对文件起点**）；下方显示「A = t_pick + 0.23 s」。
+8. `保存标注`（`Ctrl+S`）写入 SQLite 的 `annotations` 表（与判定同一个库）。
+9. 「判定」下拉：`可用` / `不可用（null）` / `存疑` ⇒ 导出 `decision = ok / null / unsure`；
+   null 行**照样导出**（训练时的 null 头）。
+10. 菜单「文件 → 导出标注 CSV…（全部）」或「（当前目录）」。
 
-> 单条 SAC：菜单「文件 → 打开单条 SAC…」，选任一分量文件即可直接标注。
+> 单条 SAC：菜单「文件 → 打开单条 SAC…」，选任一分量即可直接标注
+> （`record_id = single|<期次>|<台站>|<basename>`）。
 
 ---
 
-## 4. 导出字段（**定稿口径，训练脚本按此写**）
+## 4. 导出字段（= `annotations` 表 20 列，定稿）
 
-一行一条记录，只含有标注的记录；`null_flag=1` 的**照样导出**。
+一行 = 一条记录的**最新**标注（`updated_at` 最大；`decision='cleared'` 的行不导出）。
+CSV `utf-8-sig`（Excel 友好），TSV 用 `\t`。
 
 | 列 | 含义 |
 |---|---|
-| `record_id` | `<lineage>|<period>|<station>|<basename>`（lineage/period 从路径回退补全，与 GUI 内 id 可能不同） |
+| `id` | 自增主键（追加式，仅用于排序/排查） |
+| `record_id` | `<lineage>|<period>|<station>|<basename>`，lineage 带 `_std_m95`（如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`） |
+| `lineage` | 长血缘目录名（`real_std_m95` / `nlloc_std_m95` / `velest_std_m95` / `single`） |
+| `period` | `p1+2` / `p3+4` / `p5`（读不到填 `na`） |
 | `station` | 台站码，如 `BAS` |
-| `network` | SAC `knetwk`；本批头段为空 ⇒ 固定 `YN` |
-| `period` | `p1+2` / `p3+4` / `p5` |
-| `event_id` | 事件号（不含台站），如 `2023.334.16.24` |
+| `event` | 事件号（含台站后缀），如 `2023.334.16.24.BAS` |
+| `basename` | SAC 基名（= `event`） |
 | `sac_path` | 主分量（`.e`）绝对路径 |
-| `comp_paths` | 三分量绝对路径，`;` 连接，顺序 `e;n;z` |
-| `fs` | 采样率（Hz），由 SAC `delta` 取倒数 |
-| `t_pick_abs` | PhaseNet S 拾取，**相对记录起点秒** |
-| `win_start` / `win_end` | 窗起/窗止（秒，相对记录起点）＝ 派生结果 |
-| `window_len_s` | `win_end − win_start` |
-| `label_type` | `window` / `fast_slow_onset` / `s_energy_extent` |
-| `fast_onset_s` / `slow_onset_s` | 仅 `fast_slow_onset` 有值（原始标注点） |
-| `margin_s` | 导出时用的 margin（默认 0.10） |
-| `null_flag` | `1` = 标为不可用/null（训练 null 头），`0` = 正常 |
-| `win_start_rel` / `win_end_rel` | **相对 t_pick** 的秒（`win_* − t_pick_abs`）⇒ 训练直接用这两列归一化 |
-| `annotator` | 标注人（默认 `AppConfig.reviewer`） |
-| `confidence` | `high` / `medium` / `low` |
+| `s_pick` | PhaseNet S 拾取，**相对文件起点秒** |
+| `label_type` | `fast_slow_onset` / `window_best` |
+| `t_fast` | 快波起跳（秒，相对文件起点）；`window_best` 时=窗起 |
+| `t_slow` | 慢波起跳（秒）；`window_best` 时=窗止 |
+| `win_start` / `win_end` | 派生窗（保存时按当时的 margin 算好，秒，相对文件起点） |
+| `decision` | `ok` / `null` / `unsure`（`cleared` 不导出） |
+| `confidence` | 实数：高 0.9 / 中 0.6 / 低 0.3 |
+| `annotator` | 标注人（默认 `AppConfig.reviewer` = `ljl`） |
 | `note` | 自由备注 |
-| `waveform_dir` | 记录所在目录（`sac_path` 父目录） |
+| `created_at` / `updated_at` | ISO 时间戳 |
 
-CSV 为 `utf-8-sig`（Excel 友好），TSV 为 `\t` 分隔。
+> 训练侧注意：**所有时间都是相对文件起点**（不是相对 `s_pick`）。
+> 归一化请自己减：`win_start_rel = win_start − s_pick`、`win_end_rel = win_end − s_pick`
+> （即你要求的输入 `[s_pick − 2.0, s_pick + 3.0]` 的坐标系）。
 
 ### 训练脚本最小用法
 
 ```python
 import pandas as pd
+
 df = pd.read_csv("annotations.csv", encoding="utf-8-sig")
-df = df[df.null_flag == 0]          # 正常样本
-# 归一化到 S 拾取
-df["x0"] = df.win_start_rel         # 相对 t_pick 的窗起（秒）
-df["x1"] = df.win_end_rel
-# null 头单独一张表
-df_null = pd.read_csv("annotations.csv", encoding="utf-8-sig").query("null_flag == 1")
+df = df[df.decision != "cleared"]                 # 导出已过滤，双保险
+
+# 训练锚点用「实际拾取 s_pick」（不要用 iasp91 理论 S：实测与拾取差 >2 s 占 16.5%）
+win = df[df.label_type == "fast_slow_onset"]
+x0 = win.win_start - win.s_pick                   # 相对 S 的窗起（秒）
+x1 = win.win_end - win.s_pick
+# 换 margin：用 t_fast/t_slow 重算
+x0b = win.t_fast - 0.15 - win.s_pick
+x1b = win.t_slow + 0.15 - win.s_pick
+
+nulls = df[df.decision == "null"]                 # null 头单独一批
 ```
+
+切训练/验证**按事件（`event` 或 `basename`）分组**，不要按记录 —— 同事件不同台波形高度相似。
 
 ---
 
 ## 5. 与测量/判定的关系
 
-- 标注（annotation）：**训练标签**，一条记录可有多个版本？—— 不行，**一条记录只有一份当前标注**
-  （`annotations` 表以 `record_id` 为主键，保存即覆盖；要保留历史请在导出前另存）。
-- 判定（review，合格/不合格/待复核）：**人眼筛查结论**，与标注独立。
-- 两者都在同一个 SQLite 库（`~/.config/swsstudio/review.sqlite`），互不覆盖。
+- 标注（`annotations`）：**训练标签**，追加式 —— 同一记录可有多行历史，取 `updated_at` 最新。
+- 测量（`measurements`）：引擎测量结果（每测一次一行），与标注**互不干扰**；
+  标注**不写** `measurements` 表。
+- 判定（`reviews`）：人眼筛查结论（合格/不合格/待复核），与标注独立。
+- 三者同一个 SQLite：`~/.config/swsstudio/review.sqlite`。
+
+---
+
+## 6. 已知限制
+
+- 扫描子目录（如 `.../p1+2/BAS`）时 GUI 的 `record_id` 会退化成 `na|na|…`；
+  **导出时按 SAC 路径重建**，所以导出仍是带 `_std_m95` 的正确 id —— 但训练数据建议扫**总根**。
+- 旧库（v1，23 列平表）打开时会自动改名为 `annotations_v1` 留档，新表从空开始。
+- 本工具的定位：**评测集 / 质量分级 / 与 `.clustxy` 对照**；不要指望靠它把 φ 精度再抬一档
+  （项目已判「学习式选窗」no-go）。

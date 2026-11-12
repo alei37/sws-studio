@@ -1,448 +1,431 @@
-"""标注模式核心层（无 Qt 依赖）。
+"""人眼标注（测量窗 / 快慢波起跳点）—— 核心层，不依赖 Qt。
 
-用途
-----
-给「自动选窗 CNN」训练数据做**人工标注**的数据层，三件套：
+契约（v2，2026-11-12 由训练侧会话定稿）：``docs/ANNOTATION_CONTRACT.md``。
 
-* :class:`Annotation` —— 一条标注（标签类型 + 两个标注点 + 可选显式窗）；
-* :func:`build_rows` / :func:`write_table` —— 导出训练用表（CSV/TSV）；
-* :class:`AnnotationStore` —— 标注持久化（SQLite，**与 review_store 同一个 db 文件**，
-  新表 ``annotations``，表名与既有 ``records`` / ``reviews`` / ``measurements`` 不冲突）。
+设计要点（v2 相对 v1 的变化）：
 
-字段口径
---------
-唯一权威定义在本模块的 :data:`EXPORT_COLUMNS`（文档：``docs/ANNOTATION_CONTRACT.md`` §2）：
-
-* 时间基准：所有秒数**相对记录起点**（SAC 文件 0 点），``t_pick_abs`` = PhaseNet S 拾取；
-* ``win_*_rel`` = ``win_* − t_pick_abs`` ⇒ 训练脚本直接用这两列归一化；
-* ``record_id`` = ``<lineage>|<period>|<station>|<basename>``（与 GUI 完全一致，可直接 join）；
-* ``null_flag=1`` 的记录**照样导出**（训练要单独的 null 头）；
-* 只导**有标注**的记录，一行一条。
-
-设计取向
---------
-- 纯标准库 + :mod:`swsstudio.core.models`，**不 import 任何 Qt 模块**
-  ⇒ UI / 脚本 / 训练侧都能直接用；
-- 派生窗规则集中在 :meth:`Annotation.derived_window` 一处，UI 与导出共用；
-- ``lineage`` / ``period`` 缺失时从**文件路径回退推断**（扫子目录时 catalog 推不出来），
-  并据此**重算**导出的 ``record_id``，避免训练侧 join 到残缺键。
+1. **时间一律存「相对文件起点的秒」**（与工具栏 ``win_start/win_end`` 同一口径），
+   *不*存相对 S 拾取的偏移 —— 避免两套口径混用。
+2. 标签只用两种：``fast_slow_onset``（快波起跳 / 慢波起跳）与 ``window_best``
+   （只标窗、不标起跳；看不出分裂的记录用它）。窗由规则派生，不靠人眼拟合。
+3. 落库表 ``annotations`` 是**追加式**：同一记录改标/重标都保留全部行，
+   训练时取 ``updated_at`` 最新的一行（:meth:`AnnotationStore.latest_by_record`）。
+4. **不写进 measurements 表** —— 那是「某引擎某次测量」的结果，拖窗重测会写多行，
+   语义会混。
 """
 from __future__ import annotations
 
 import csv
-import os
-import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Mapping, Optional, Union
+from typing import Iterable, Mapping, Optional, Union
 
-from .models import Record
+# --------------------------------------------------------------------------- 常量
 
-# ---------------------------------------------------------------- 标签类型
-LABEL_WINDOW = "window"
 LABEL_FAST_SLOW = "fast_slow_onset"
-LABEL_S_ENERGY = "s_energy_extent"
-LABEL_TYPES = (LABEL_WINDOW, LABEL_FAST_SLOW, LABEL_S_ENERGY)
-LABEL_TYPE_LABELS = {
-    "window": "窗起/窗止",
-    "fast_slow_onset": "快波起跳/慢波起跳",
-    "s_energy_extent": "S 能量簇起止",
+LABEL_WINDOW = "window_best"
+
+LABEL_TYPES: tuple[str, ...] = (LABEL_FAST_SLOW, LABEL_WINDOW)
+LABEL_TYPE_LABELS: dict[str, str] = {
+    LABEL_FAST_SLOW: "快波/慢波起跳",
+    LABEL_WINDOW: "只标窗（起-止）",
 }
 
-# 标注可信度
-CONFIDENCE_LEVELS = ("high", "medium", "low")
+#: 旧版（v1）标签名 → v2 归一化（读旧库时用）
+_LEGACY_LABEL_TYPES = {
+    "window": LABEL_WINDOW,
+    "s_energy_extent": LABEL_WINDOW,
+    "fast_slow_onset": LABEL_FAST_SLOW,
+}
 
-# 派生窗边距（契约 §1）：默认 0.10 s；导出时写进 margin_s 列，训练脚本可复算
+#: 置信度：界面给三档，库里存 0–1 的实数
+CONFIDENCE_LEVELS: tuple[tuple[str, float], ...] = (
+    ("高", 0.9),
+    ("中", 0.6),
+    ("低", 0.3),
+)
+DEFAULT_CONFIDENCE = 0.6
+
+#: decision 取值：ok=可用 / null=不可用（无分裂）/ unsure=存疑 / cleared=已清除
+DECISION_OK = "ok"
+DECISION_NULL = "null"
+DECISION_UNSURE = "unsure"
+DECISION_CLEARED = "cleared"
+DECISIONS: tuple[tuple[str, str], ...] = (
+    (DECISION_OK, "可用"),
+    (DECISION_NULL, "不可用/null"),
+    (DECISION_UNSURE, "存疑"),
+)
+DECISION_LABELS: dict[str, str] = dict(DECISIONS)
+
 DEFAULT_MARGIN_S = 0.10
 
-# 回退常量
-DEFAULT_NETWORK = "YN"      # 腾冲台网；SAC 头段 knetwk 读不到时用
-DEFAULT_PERIOD = "na"        # 期次读不到时用
-DEFAULT_LINEAGE = "na"
-DEFAULT_STATION = "na"
-
-# 路径推断（catalog 只在扫描根目录是「血缘目录」时才能推出 lineage/period）
-_LINEAGE_RE = re.compile(r"(real|velest|nlloc)(_std_m95)?")
-_PERIOD_RE = re.compile(r"^p\d(\+\d)?$")
-
-# 导出列顺序（唯一权威口径）
-EXPORT_COLUMNS = [
-    "record_id", "station", "network", "period", "event_id",
-    "sac_path", "comp_paths", "fs", "t_pick_abs",
-    "win_start", "win_end", "window_len_s", "label_type",
-    "fast_onset_s", "slow_onset_s", "margin_s", "null_flag",
-    "win_start_rel", "win_end_rel",
-    "annotator", "confidence", "note", "waveform_dir",
+#: 建表/导出/训练的权威列序
+EXPORT_COLUMNS: list[str] = [
+    "id",
+    "record_id",
+    "lineage",
+    "period",
+    "station",
+    "event",
+    "basename",
+    "sac_path",
+    "s_pick",
+    "label_type",
+    "t_fast",
+    "t_slow",
+    "win_start",
+    "win_end",
+    "decision",
+    "confidence",
+    "annotator",
+    "note",
+    "created_at",
+    "updated_at",
 ]
 
-
-# ---------------------------------------------------------------- 标注对象
-@dataclass
-class Annotation:
-    """一条人工标注。
-
-    时间语义：``point_a`` / ``point_b`` / ``win_start`` / ``win_end`` 都是
-    **相对记录起点**的秒数（与 ``Record.s_pick`` 同一时间基准）。
-    """
-
-    record_id: str
-    label_type: str = LABEL_WINDOW
-    point_a: Optional[float] = None      # 第一个标注点（秒，相对记录起点）
-    point_b: Optional[float] = None      # 第二个标注点
-    win_start: Optional[float] = None    # 直接给的窗起（可空：留空则由 derived_window 派生）
-    win_end: Optional[float] = None
-    null_flag: bool = False              # 这条不可用 / null（φ 与入射偏振夹角不在 20–70°）
-    confidence: str = "medium"
-    note: str = ""
-    annotator: str = "ljl"
-    created_at: str = ""                 # ISO
-    updated_at: str = ""
-
-    def derived_window(self, margin_s: float = DEFAULT_MARGIN_S) -> tuple[Optional[float], Optional[float]]:
-        """按 label_type 求窗（秒，相对记录起点）。
-
-        - ``window`` / ``s_energy_extent``：显式 ``win_start``/``win_end`` 优先，
-          否则退回 ``[point_a, point_b]``（逐字段：给了哪个用哪个，margin 不参与）；
-        - ``fast_slow_onset``：``[point_a − margin, point_b + margin]``
-          （显式 win_* 在此类型下不参与）。
-
-        取不到的点返回 ``None``（导出时留空）。
-        """
-        if self.label_type == LABEL_FAST_SLOW:
-            a = None if self.point_a is None else float(self.point_a) - float(margin_s)
-            b = None if self.point_b is None else float(self.point_b) + float(margin_s)
-            return a, b
-        start = self.win_start if self.win_start is not None else self.point_a
-        end = self.win_end if self.win_end is not None else self.point_b
-        return (None if start is None else float(start),
-                None if end is None else float(end))
-
-
-# ---------------------------------------------------------------- 存储
-SCHEMA = """
+_CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS annotations (
-  record_id   TEXT PRIMARY KEY,
-  label_type  TEXT NOT NULL DEFAULT 'window',
-  point_a     REAL, point_b REAL,
-  win_start   REAL, win_end REAL,
-  null_flag   INTEGER NOT NULL DEFAULT 0,
-  confidence  TEXT NOT NULL DEFAULT 'medium',
-  note        TEXT NOT NULL DEFAULT '',
-  annotator   TEXT NOT NULL DEFAULT '',
-  created_at  TEXT NOT NULL DEFAULT '',
-  updated_at  TEXT NOT NULL DEFAULT ''
-);
+    id          INTEGER PRIMARY KEY,
+    record_id   TEXT NOT NULL,
+    lineage     TEXT,
+    period      TEXT,
+    station     TEXT,
+    event       TEXT,
+    basename    TEXT,
+    sac_path    TEXT,
+    s_pick      REAL,
+    label_type  TEXT,
+    t_fast      REAL,
+    t_slow      REAL,
+    win_start   REAL,
+    win_end     REAL,
+    decision    TEXT,
+    confidence  REAL,
+    annotator   TEXT,
+    note        TEXT,
+    created_at  TEXT,
+    updated_at  TEXT
+)
 """
+
+_REAL_COLUMNS = {"id", "s_pick", "t_fast", "t_slow", "win_start", "win_end", "confidence"}
 
 
 def _now_iso() -> str:
-    """当前时间（ISO 8601，秒精度；字典序可直接当时间戳排序）。"""
     return datetime.now().isoformat(timespec="seconds")
 
 
-class AnnotationStore:
-    """标注持久化（SQLite）。
+def _f(value) -> Optional[float]:
+    """转 float；空/非法 → None。"""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
-    **与 review_store 用同一个 db 文件**（新表 ``annotations``）⇒ 标注和判定
-    在同一个库里，谁先打开都行（``CREATE TABLE IF NOT EXISTS`` 幂等）。
-    """
+
+# ----------------------------------------------------------------------- 数据模型
+
+
+@dataclass
+class Annotation:
+    """一条人眼标注（= ``annotations`` 表一行）。"""
+
+    record_id: str = ""
+    lineage: str = ""
+    period: str = ""
+    station: str = ""
+    event: str = ""
+    basename: str = ""
+    sac_path: str = ""
+    s_pick: Optional[float] = None
+    label_type: str = LABEL_FAST_SLOW
+    t_fast: Optional[float] = None
+    t_slow: Optional[float] = None
+    win_start: Optional[float] = None
+    win_end: Optional[float] = None
+    decision: str = DECISION_OK
+    confidence: Optional[float] = DEFAULT_CONFIDENCE
+    annotator: str = ""
+    note: str = ""
+    created_at: str = field(default_factory=_now_iso)
+    updated_at: str = field(default_factory=_now_iso)
+    id: Optional[int] = None
+
+    # ---- v1 兼容：A=快波起跳/窗起，B=慢波起跳/窗止
+    @property
+    def point_a(self) -> Optional[float]:
+        return self.t_fast
+
+    @property
+    def point_b(self) -> Optional[float]:
+        return self.t_slow
+
+    @property
+    def null_flag(self) -> bool:
+        return self.decision == DECISION_NULL
+
+    def normalize(self) -> "Annotation":
+        """label_type 归一化为 v2 取值（旧库里的 window/s_energy_extent 也认）。"""
+        self.label_type = _LEGACY_LABEL_TYPES.get(self.label_type, self.label_type)
+        if self.label_type not in LABEL_TYPES:
+            self.label_type = LABEL_FAST_SLOW
+        return self
+
+    def derived_window(self, margin_s: float = DEFAULT_MARGIN_S
+                       ) -> tuple[Optional[float], Optional[float]]:
+        """按规则派生测量窗；``null`` 标注返回 ``(None, None)``。"""
+        if self.decision == DECISION_NULL:
+            return None, None
+        if self.label_type == LABEL_FAST_SLOW:
+            if self.t_fast is None or self.t_slow is None:
+                return None, None
+            start, end = self.t_fast - float(margin_s), self.t_slow + float(margin_s)
+        else:  # window_best
+            if self.t_fast is None or self.t_slow is None:
+                return None, None
+            start, end = self.t_fast, self.t_slow
+        if end <= start:
+            return None, None
+        return max(0.0, float(start)), float(end)
+
+    def fill_window(self, margin_s: float = DEFAULT_MARGIN_S) -> "Annotation":
+        """把派生窗写进 win_start/win_end（落库前调用）。"""
+        start, end = self.derived_window(margin_s)
+        self.win_start = None if start is None else round(start, 3)
+        self.win_end = None if end is None else round(end, 3)
+        return self
+
+    def to_row(self) -> dict:
+        return {
+            "id": self.id,
+            "record_id": self.record_id,
+            "lineage": self.lineage,
+            "period": self.period,
+            "station": self.station,
+            "event": self.event,
+            "basename": self.basename,
+            "sac_path": self.sac_path,
+            "s_pick": self.s_pick,
+            "label_type": self.label_type,
+            "t_fast": self.t_fast,
+            "t_slow": self.t_slow,
+            "win_start": self.win_start,
+            "win_end": self.win_end,
+            "decision": self.decision,
+            "confidence": self.confidence,
+            "annotator": self.annotator,
+            "note": self.note,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+def annotation_from_row(row: Mapping) -> Annotation:
+    ann = Annotation(
+        record_id=row["record_id"] or "",
+        lineage=(row["lineage"] or ""),
+        period=(row["period"] or ""),
+        station=(row["station"] or ""),
+        event=(row["event"] or ""),
+        basename=(row["basename"] or ""),
+        sac_path=(row["sac_path"] or ""),
+        s_pick=_f(row["s_pick"]),
+        label_type=(row["label_type"] or LABEL_FAST_SLOW),
+        t_fast=_f(row["t_fast"]),
+        t_slow=_f(row["t_slow"]),
+        win_start=_f(row["win_start"]),
+        win_end=_f(row["win_end"]),
+        decision=(row["decision"] or DECISION_OK),
+        confidence=_f(row["confidence"]),
+        annotator=(row["annotator"] or ""),
+        note=(row["note"] or ""),
+        created_at=(row["created_at"] or ""),
+        updated_at=(row["updated_at"] or ""),
+        id=row["id"],
+    )
+    return ann.normalize()
+
+
+# ------------------------------------------------------------------------ 存储
+
+
+class AnnotationStore:
+    """``annotations`` 表读写（追加式；与 review_store 同一个 db 文件）。"""
 
     def __init__(self, db_path: Union[str, Path]):
-        self.path = Path(db_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.path))
+        self.db_path = str(db_path)
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-        self.conn.commit()
+        self._migrate()
 
-    # ------------------------------------------------------------ 写
-    def upsert(self, ann: Annotation) -> Annotation:
-        """有则更新、无则插入；``updated_at`` 自动刷新，``created_at`` 首次写入后保留。"""
-        now = _now_iso()
-        row = self.conn.execute(
-            "SELECT created_at FROM annotations WHERE record_id=?", (ann.record_id,)
-        ).fetchone()
-        created = ((row["created_at"] if row else "") or ann.created_at or now)
+    # ---- schema
+    def _migrate(self) -> None:
+        existed = self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='annotations'"
+        ).fetchone() is not None
+        if existed:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(annotations)")}
+            if "t_fast" not in cols:  # v1 → v2：整表改名留档，再建新表
+                self.conn.execute("ALTER TABLE annotations RENAME TO annotations_v1")
+                existed = False
+        self.conn.execute(_CREATE_SQL)
         self.conn.execute(
-            "INSERT INTO annotations(record_id,label_type,point_a,point_b,win_start,win_end,"
-            "null_flag,confidence,note,annotator,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(record_id) DO UPDATE SET label_type=excluded.label_type,"
-            "point_a=excluded.point_a,point_b=excluded.point_b,win_start=excluded.win_start,"
-            "win_end=excluded.win_end,null_flag=excluded.null_flag,"
-            "confidence=excluded.confidence,note=excluded.note,annotator=excluded.annotator,"
-            "updated_at=excluded.updated_at",
-            (ann.record_id, ann.label_type, ann.point_a, ann.point_b,
-             ann.win_start, ann.win_end, 1 if ann.null_flag else 0,
-             ann.confidence or "medium", ann.note or "", ann.annotator or "",
-             created, now),
-        )
+            "CREATE INDEX IF NOT EXISTS idx_annotations_record ON annotations(record_id)")
+        if existed:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(annotations)")}
+            for col in EXPORT_COLUMNS:
+                if col not in cols:
+                    self.conn.execute(
+                        f"ALTER TABLE annotations ADD COLUMN {col} "
+                        f"{'REAL' if col in _REAL_COLUMNS else 'TEXT'}")
         self.conn.commit()
-        return Annotation(
-            record_id=ann.record_id, label_type=ann.label_type,
-            point_a=ann.point_a, point_b=ann.point_b,
-            win_start=ann.win_start, win_end=ann.win_end,
-            null_flag=bool(ann.null_flag), confidence=ann.confidence or "medium",
-            note=ann.note or "", annotator=ann.annotator or "",
-            created_at=created, updated_at=now,
-        )
 
-    def delete(self, record_id: str) -> bool:
-        """删一条；返回是否真的删掉了。"""
-        cur = self.conn.execute("DELETE FROM annotations WHERE record_id=?", (record_id,))
+    # ---- 写
+    def add(self, ann: Annotation) -> int:
+        """追加一行（改标也是追加），返回新行 id。"""
+        ann.normalize()
+        now = _now_iso()
+        if not ann.created_at:
+            ann.created_at = now
+        ann.updated_at = now
+        row = ann.to_row()
+        cols = [c for c in EXPORT_COLUMNS if c != "id"]
+        sql = (f"INSERT INTO annotations ({', '.join(cols)}) "
+               f"VALUES ({', '.join('?' for _ in cols)})")
+        cur = self.conn.execute(sql, [row[c] for c in cols])
         self.conn.commit()
-        return cur.rowcount > 0
+        ann.id = int(cur.lastrowid)
+        return ann.id
 
-    # ------------------------------------------------------------ 读
-    def get(self, record_id: str) -> Optional[Annotation]:
+    def clear(self, record_id: str, annotator: str = "") -> int:
+        """清除某记录的标注：追加一条 ``decision=cleared`` 的行（历史保留）。"""
+        ann = self.latest_for(record_id) or Annotation(record_id=record_id)
+        ann.id = None
+        ann.decision = DECISION_CLEARED
+        ann.annotator = annotator or ann.annotator
+        return self.add(ann)
+
+    # ---- 读
+    def get(self, ann_id: int) -> Optional[Annotation]:
+        row = self.conn.execute("SELECT * FROM annotations WHERE id=?", (ann_id,)).fetchone()
+        return annotation_from_row(row) if row else None
+
+    def all(self, record_id: Optional[str] = None) -> list[Annotation]:
+        if record_id:
+            rows = self.conn.execute(
+                "SELECT * FROM annotations WHERE record_id=? ORDER BY updated_at, id",
+                (record_id,)).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM annotations ORDER BY updated_at, id").fetchall()
+        return [annotation_from_row(r) for r in rows]
+
+    def latest_for(self, record_id: str) -> Optional[Annotation]:
         row = self.conn.execute(
-            "SELECT * FROM annotations WHERE record_id=?", (record_id,)
-        ).fetchone()
-        return None if row is None else _row_to_annotation(row)
+            "SELECT * FROM annotations WHERE record_id=? ORDER BY updated_at DESC, id DESC "
+            "LIMIT 1", (record_id,)).fetchone()
+        if row is None:
+            return None
+        ann = annotation_from_row(row)
+        return None if ann.decision == DECISION_CLEARED else ann
 
-    def all(self) -> list[Annotation]:
-        """全部标注（按 created_at 排序，同一时间按插入顺序）。"""
-        rows = self.conn.execute(
-            "SELECT * FROM annotations ORDER BY created_at, rowid"
-        ).fetchall()
-        return [_row_to_annotation(r) for r in rows]
+    def latest_by_record(self) -> dict[str, Annotation]:
+        """record_id → 最新一条（已清除的不返回）。"""
+        out: dict[str, Annotation] = {}
+        for row in self.conn.execute("SELECT * FROM annotations ORDER BY updated_at, id"):
+            ann = annotation_from_row(row)
+            if ann.decision == DECISION_CLEARED:
+                out.pop(ann.record_id, None)
+            else:
+                out[ann.record_id] = ann
+        return out
 
     def count(self) -> int:
         return int(self.conn.execute("SELECT COUNT(*) FROM annotations").fetchone()[0])
 
+    # ---- 导出
+    def export_rows(self, record_id: Optional[str] = None,
+                    latest_only: bool = True) -> list[dict]:
+        if latest_only:
+            anns = [self.latest_for(record_id)] if record_id \
+                else list(self.latest_by_record().values())
+            anns = [a for a in anns if a is not None]
+        else:
+            anns = self.all(record_id)
+        return [a.to_row() for a in anns]
+
+    def export_csv(self, path: Union[str, Path], record_id: Optional[str] = None,
+                   fmt: Optional[str] = None) -> int:
+        """导出 CSV/TSV（表头 = ``EXPORT_COLUMNS``，只导未清除的最新标注）。"""
+        return write_table(self.export_rows(record_id), path,
+                           fmt or Path(path).suffix.lstrip(".") or "csv")
+
     def close(self) -> None:
-        self.conn.close()
-
-
-def _row_to_annotation(row) -> Annotation:
-    """SQLite 行 → :class:`Annotation`。"""
-    return Annotation(
-        record_id=row["record_id"],
-        label_type=row["label_type"] or LABEL_WINDOW,
-        point_a=row["point_a"],
-        point_b=row["point_b"],
-        win_start=row["win_start"],
-        win_end=row["win_end"],
-        null_flag=bool(row["null_flag"]),
-        confidence=row["confidence"] or "medium",
-        note=row["note"] or "",
-        annotator=row["annotator"] or "",
-        created_at=row["created_at"] or "",
-        updated_at=row["updated_at"] or "",
-    )
-
-
-# ---------------------------------------------------------------- 导出
-def _abspath(path: Union[str, Path]) -> str:
-    """绝对路径（不解析符号链接：数据盘上的挂载路径要保持原样）。"""
-    return os.path.abspath(str(path))
-
-
-def _infer_lineage(text: str) -> str:
-    """从路径里推血缘目录（``real_std_m95`` → ``real``）；推不出返回空串。"""
-    m = _LINEAGE_RE.search(text)
-    return m.group(1) if m else ""
-
-
-def _infer_period(text: str) -> str:
-    """从路径里推期次目录（``p1+2`` / ``p3+4`` / ``p5``）；推不出返回空串。"""
-    for part in reversed(Path(text).parts):
-        if _PERIOD_RE.match(part):
-            return part
-    return ""
-
-
-def _record_fs(rec: Record) -> Union[float, str]:
-    """采样率：``meta['fs']`` 优先，其次 ``meta['delta']`` 取倒数；都没有留空。"""
-    meta = rec.meta or {}
-    val = meta.get("fs")
-    if val is not None:
         try:
-            return float(val)
-        except (TypeError, ValueError):
+            self.conn.close()
+        except sqlite3.Error:
             pass
-    delta = meta.get("delta")
-    if delta is not None:
-        try:
-            delta = float(delta)
-        except (TypeError, ValueError):
-            return ""
-        return 1.0 / delta if delta > 0 else ""
-    return ""
 
 
-def _event_id(rec: Record) -> str:
-    """事件号 = basename 去掉结尾 ``.<station>``；去不掉就退回 basename。"""
-    base = rec.basename or rec.event or ""
-    sta = rec.station or ""
-    if base and sta and base.endswith("." + sta):
-        return base[: -(len(sta) + 1)]
-    return base
+# ------------------------------------------------------------------- 导出/工具
 
 
-def _normalize_records(records) -> dict:
-    """``records`` 允许传 dict（record_id → Record）或 Record 序列。"""
-    if records is None:
-        return {}
-    if hasattr(records, "items"):
-        return dict(records)
-    out = {}
-    for rec in records:
-        out[rec.id] = rec
-    return out
-
-
-def _row_for(ann: Annotation, rec: Optional[Record], margin_s: float) -> dict:
-    """一条标注 → 一行导出记录（字段口径见契约 §2）。"""
-    row = {col: "" for col in EXPORT_COLUMNS}
-    row["margin_s"] = float(margin_s)
-    row["label_type"] = ann.label_type
-    row["null_flag"] = 1 if ann.null_flag else 0
-    row["annotator"] = ann.annotator or ""
-    row["confidence"] = ann.confidence or ""
-    row["note"] = ann.note or ""
-
-    # ---- 记录侧字段（记录已不在索引里时留空，但标注行照导，不丢标注成果）
-    station = ""
-    basename = ""
-    lineage = ""
-    period = ""
-    sac_path = ""
-    comp_paths = ""
-    fs: Union[float, str] = ""
-    t_pick: Union[float, str] = ""
-
-    if rec is not None:
-        station = rec.station or ""
-        basename = rec.basename or rec.event or ""
-        comps = {}
-        for comp in ("e", "n", "z"):
-            raw = (rec.paths or {}).get(comp) or (rec.paths or {}).get(comp.upper())
-            if raw:
-                comps[comp] = _abspath(raw)
-        sac_path = comps.get("e", "")
-        comp_paths = ";".join(comps[c] for c in ("e", "n", "z") if c in comps)
-
-        # lineage / period：记录里有就用记录里的，否则从路径回退推断
-        lineage = (rec.lineage or "").strip()
-        period = (rec.period or "").strip()
-        probe = sac_path or comp_paths or (rec.source or "")
-        if probe:
-            if not lineage:
-                lineage = _infer_lineage(probe)
-            if not period:
-                period = _infer_period(probe)
-
-        fs = _record_fs(rec)
-        if rec.s_pick is not None:
-            t_pick = float(rec.s_pick)
-
-    # ---- record_id：用**补全后**的 lineage/period 重算，保证 join 键完整
-    if rec is not None:
-        row["record_id"] = "|".join([
-            lineage or DEFAULT_LINEAGE,
-            period or DEFAULT_PERIOD,
-            station or DEFAULT_STATION,
-            basename,
-        ])
-    else:
-        row["record_id"] = ann.record_id
-
-    row["station"] = station
-    row["network"] = _network_of(rec)
-    row["period"] = period or DEFAULT_PERIOD
-    row["event_id"] = _event_id(rec) if rec is not None else ""
-    row["sac_path"] = sac_path
-    row["comp_paths"] = comp_paths
-    row["fs"] = fs
-    row["t_pick_abs"] = t_pick
-
-    # ---- 派生窗
-    win_start, win_end = ann.derived_window(margin_s)
-    row["win_start"] = "" if win_start is None else float(win_start)
-    row["win_end"] = "" if win_end is None else float(win_end)
-    row["window_len_s"] = ("" if win_start is None or win_end is None
-                           else float(win_end) - float(win_start))
-
-    # 快/慢波起跳：仅 fast_slow_onset 有值
-    if ann.label_type == LABEL_FAST_SLOW:
-        row["fast_onset_s"] = "" if ann.point_a is None else float(ann.point_a)
-        row["slow_onset_s"] = "" if ann.point_b is None else float(ann.point_b)
-
-    # 相对 S 拾取的窗位置（训练脚本直接用这两列归一化）
-    if t_pick != "" and win_start is not None:
-        row["win_start_rel"] = float(win_start) - float(t_pick)
-    if t_pick != "" and win_end is not None:
-        row["win_end_rel"] = float(win_end) - float(t_pick)
-
-    row["waveform_dir"] = str(Path(sac_path).parent) if sac_path else ""
-    return row
-
-
-def _network_of(rec: Optional[Record]) -> str:
-    """台网码：SAC 头段 ``knetwk``；读不到（cut_m95 产物里是空的）填 ``YN``。"""
-    if rec is None:
-        return DEFAULT_NETWORK
-    net = (rec.meta or {}).get("knetwk")
-    if net is None:
-        return DEFAULT_NETWORK
-    net = str(net).strip()
-    return net or DEFAULT_NETWORK
-
-
-def build_rows(records: Mapping[str, Record], annotations: list[Annotation],
-               *, margin_s: float = DEFAULT_MARGIN_S) -> list[dict]:
-    """标注 → 导出行（字典列表，列名与顺序见 :data:`EXPORT_COLUMNS`）。
-
-    * ``records``：``record_id → Record`` 的索引（也接受 Record 序列）；
-    * ``annotations``：全部标注；
-    * ``margin_s``：本次导出用的派生窗边距（写进 ``margin_s`` 列）。
-
-    **只导有标注的记录**（``null_flag=1`` 的照样导出）。
-    标注对应的记录已不在索引里时，仍导出该行（记录侧字段留空）——
-    标注成果比记录索引更不该丢。
-    """
-    index = _normalize_records(records)
-    rows = []
-    for ann in annotations:
-        rec = index.get(ann.record_id)
-        rows.append(_row_for(ann, rec, margin_s))
-    return rows
-
-
-def write_table(rows: list[dict], path: Union[str, Path], fmt: str = "csv") -> int:
-    """把导出行写成 CSV / TSV，返回写入行数。
-
-    * CSV：``utf-8-sig``（Excel 友好）+ 逗号；
-    * TSV：``\\t`` 分隔；
-    * 列顺序固定为 :data:`EXPORT_COLUMNS`，缺值写空串。
-    """
+def write_table(rows: Iterable[Mapping], path: Union[str, Path], fmt: str = "csv") -> int:
+    """写 CSV/TSV；列顺序固定 ``EXPORT_COLUMNS``，缺值写空串。返回行数。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    kind = (fmt or "csv").strip().lower()
-    if kind in ("csv",):
-        delimiter, encoding = ",", "utf-8-sig"
-    elif kind in ("tsv", "tab"):
-        delimiter, encoding = "\t", "utf-8"
-    else:
-        raise ValueError(f"未知的导出格式: {fmt!r}（支持 csv / tsv）")
-
-    with open(path, "w", newline="", encoding=encoding) as fh:
-        writer = csv.DictWriter(
-            fh, fieldnames=list(EXPORT_COLUMNS),
-            delimiter=delimiter, restval="", extrasaction="ignore",
-        )
+    rows = list(rows)
+    fmt = (fmt or "csv").lower()
+    delimiter = "\t" if fmt in ("tsv", "tab", "txt") else ","
+    encoding = "utf-8-sig" if delimiter == "," else "utf-8"
+    with path.open("w", newline="", encoding=encoding) as fh:
+        writer = csv.DictWriter(fh, fieldnames=EXPORT_COLUMNS, delimiter=delimiter,
+                                extrasaction="ignore")
         writer.writeheader()
         for row in rows:
-            writer.writerow({col: row.get(col, "") for col in EXPORT_COLUMNS})
+            writer.writerow({col: ("" if row.get(col) is None else row.get(col))
+                             for col in EXPORT_COLUMNS})
     return len(rows)
 
 
+def infer_lineage_dir(text: Union[str, Path]) -> str:
+    """从 SAC 路径推断血缘目录名（``real_std_m95`` 这种长名）。"""
+    parts = Path(str(text)).parts
+    for part in parts:
+        if part.endswith("_std_m95") or part.endswith("_std"):
+            return part
+    for part in parts:
+        if part in ("real", "nlloc", "velest"):
+            return f"{part}_std_m95"
+    return "single"
+
+
+def infer_period(text: Union[str, Path]) -> str:
+    """从 SAC 路径推断期次（``p1+2`` / ``p3+4`` / ``p5``）。"""
+    for part in Path(str(text)).parts:
+        s = str(part)
+        if 2 <= len(s) <= 4 and s[0] == "p" and (s[1:].isdigit() or "+" in s[1:]):
+            return s
+    return ""
+
+
+def canonical_record_id(lineage: str, period: str, station: str, basename: str) -> str:
+    """``<lineage_dir>|<period>|<station>|<basename>``（与 v2 契约示例一致）。"""
+    return "|".join([lineage or "single", period or "na",
+                     station or "na", basename or "na"])
+
+
 __all__ = [
-    "LABEL_WINDOW", "LABEL_FAST_SLOW", "LABEL_S_ENERGY", "LABEL_TYPES",
-    "LABEL_TYPE_LABELS", "CONFIDENCE_LEVELS", "DEFAULT_MARGIN_S",
-    "EXPORT_COLUMNS", "Annotation", "AnnotationStore",
-    "build_rows", "write_table",
+    "LABEL_FAST_SLOW", "LABEL_WINDOW", "LABEL_TYPES", "LABEL_TYPE_LABELS",
+    "CONFIDENCE_LEVELS", "DEFAULT_CONFIDENCE", "DEFAULT_MARGIN_S",
+    "DECISION_OK", "DECISION_NULL", "DECISION_UNSURE", "DECISION_CLEARED",
+    "DECISIONS", "DECISION_LABELS", "EXPORT_COLUMNS",
+    "Annotation", "annotation_from_row", "AnnotationStore",
+    "infer_lineage_dir", "infer_period", "canonical_record_id", "write_table",
 ]

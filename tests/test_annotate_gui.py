@@ -223,14 +223,16 @@ def test_confidence_note_null_controls(win):
     _enter_annotate(win)
     panel = win.annotate_panel
     confs = [panel.conf_combo.itemData(i) for i in range(panel.conf_combo.count())]
-    assert confs == ["high", "medium", "low"]
-    panel.conf_combo.setCurrentIndex(_combo_index(panel.conf_combo, "high"))
+    assert confs == [0.9, 0.6, 0.3]                 # v2：0–1 实数
+    panel.conf_combo.setCurrentIndex(0)
     panel.note_edit.setText("手动标注：窗口偏晚")
-    panel.null_check.setChecked(True)
+    panel.decision_combo.setCurrentIndex(1)         # 不可用/null
     ann = panel.current_annotation("x|y|STA|base", annotator="tester")
-    assert ann.confidence == "high"
+    assert ann.confidence == pytest.approx(0.9)
     assert ann.note == "手动标注：窗口偏晚"
     assert ann.null_flag is True
+    panel.decision_combo.setCurrentIndex(0)
+    panel.conf_combo.setCurrentIndex(1)
 
 
 # ---------------------------------------------------------------- 保存 / 撤销
@@ -243,11 +245,16 @@ def test_save_annotation_to_store(win):
 
     store = AnnotationStore(win.cfg.db_path)
     try:
-        ann = store.get(rec.id)
-        assert ann is not None
-        assert ann.label_type == LABEL_WINDOW
-        assert ann.point_a == pytest.approx(1.0)
-        assert ann.point_b == pytest.approx(2.0)
+        # v2：record_id 用长血缘目录名重建，按 (站,事件) 找回最新一条
+        latest = store.latest_by_record()
+        assert len(latest) == 1
+        ann = next(iter(latest.values()))
+        # v2：record_id 用长血缘目录名重建（real_std_m95|p1+2|BAS|...）
+        assert ann.record_id.split("|")[0] == "single" or "|" in ann.record_id
+        assert ann.station == rec.station
+        assert ann.label_type == LABEL_FAST_SLOW
+        assert ann.t_fast == pytest.approx(1.0)
+        assert ann.t_slow == pytest.approx(2.0)
         assert ann.annotator == win.cfg.reviewer
     finally:
         store.close()
@@ -265,7 +272,7 @@ def test_clear_annotation(win):
     win._clear_annotation()
     store = AnnotationStore(win.cfg.db_path)
     try:
-        assert store.get(rec.id) is None
+        assert store.latest_by_record() == {}
     finally:
         store.close()
     row = win._row_ids.index(rec.id)
@@ -291,7 +298,7 @@ def test_undo_removes_saved_annotation(win):
     win._undo_annotation()
     store = AnnotationStore(win.cfg.db_path)
     try:
-        assert store.get(rec.id) is None
+        assert store.latest_by_record() == {}
     finally:
         store.close()
 
@@ -328,12 +335,13 @@ def test_export_annotation_table_csv(win, tmp_path: Path):
     assert len(rows) == 1
     row = rows[0]
     assert row["record_id"].count("|") == 3
-    assert row["label_type"] == LABEL_WINDOW
-    assert float(row["win_start"]) == pytest.approx(1.0)
-    assert float(row["win_end"]) == pytest.approx(2.0)
-    assert float(row["window_len_s"]) == pytest.approx(1.0)
+    assert row["label_type"] == LABEL_FAST_SLOW
+    # 派生窗 = A−margin … B+margin（默认 margin 0.10）
+    assert float(row["win_start"]) == pytest.approx(0.90)
+    assert float(row["win_end"]) == pytest.approx(2.10)
     assert row["annotator"] == win.cfg.reviewer
-    assert row["margin_s"] != ""
+    assert row["lineage"] and row["period"]
+    assert float(row["s_pick"]) > 0
 
 
 def test_export_annotation_table_tsv(win, tmp_path: Path):
@@ -346,7 +354,8 @@ def test_export_annotation_table_tsv(win, tmp_path: Path):
     text = out.read_text(encoding="utf-8")
     header = text.splitlines()[0]
     assert "\t" in header
-    assert header.split("\t")[0] == "record_id"
+    assert header.split("\t")[0] == "id"
+    assert "record_id" in header.split("\t")
 
 
 def test_export_only_annotated_records(win, tmp_path: Path):
@@ -390,5 +399,9 @@ def test_single_sac_annotation_exports_with_same_id(win, tmp_path):
     n = win.export_annotation_rows(str(out), "csv")
     assert n == 1
     text = out.read_text(encoding="utf-8-sig")
-    assert rec.id in text
-    assert text.splitlines()[1].split(",")[0] == rec.id
+    rows = list(csv.DictReader(text.splitlines()))
+    assert len(rows) == 1
+    # v2 的 record_id 按长血缘目录名重建；单条 SAC 无目录 ⇒ single|<period>|STA|base
+    assert rows[0]["record_id"].startswith("single|")
+    assert rows[0]["station"] == rec.station
+    assert rows[0]["basename"]

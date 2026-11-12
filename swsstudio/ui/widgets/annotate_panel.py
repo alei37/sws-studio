@@ -2,7 +2,7 @@
 
 契约见 `docs/ANNOTATION_CONTRACT.md`：
 
-- §1 三种标签口径（window / fast_slow_onset / s_energy_extent）；
+- §1 两种标签口径（fast_slow_onset / window_best）；
 - §3 标注面板控件清单（标签类型、A/B 两点、margin、confidence、note、
   null 标记、保存/清除/撤销按钮、相对 S 拾取显示）。
 
@@ -17,19 +17,19 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout,
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
-from ...core.annotation import (CONFIDENCE_LEVELS, DEFAULT_MARGIN_S,
-                                LABEL_FAST_SLOW, LABEL_S_ENERGY, LABEL_TYPES,
-                                LABEL_TYPE_LABELS, LABEL_WINDOW, Annotation)
+from ...core.annotation import (CONFIDENCE_LEVELS, DECISION_LABELS, DECISION_OK,
+                                DECISIONS, DEFAULT_CONFIDENCE, DEFAULT_MARGIN_S,
+                                LABEL_FAST_SLOW, LABEL_TYPES, LABEL_TYPE_LABELS,
+                                LABEL_WINDOW, Annotation)
 
 # 各标签类型下 A/B 点的含义（提示文字）
 _TYPE_HINTS = {
-    LABEL_WINDOW: "A = 窗起，B = 窗止（派生窗 = A–B）",
     LABEL_FAST_SLOW: "A = 快波起跳，B = 慢波起跳（派生窗 = A−margin … B+margin）",
-    LABEL_S_ENERGY: "A = 能量起始，B = 能量结束（派生窗 = A–B）",
+    LABEL_WINDOW: "A = 窗起，B = 窗止（派生窗 = A–B；看不出分裂的记录用它）",
 }
 
 
@@ -62,14 +62,14 @@ class AnnotatePanel(QWidget):
         self._s_pick: float | None = None
 
         # 草稿
-        self._label_type: str = LABEL_WINDOW
+        self._label_type: str = LABEL_FAST_SLOW
         self._point_a: float | None = None
         self._point_b: float | None = None
         self._margin: float = DEFAULT_MARGIN_S
-        self._confidence: str = "medium"
+        self._confidence: float = DEFAULT_CONFIDENCE   # 0–1 实数（训练侧直接可用）
         self._note: str = ""
-        self._null: bool = False
-        self._current: str = "A"       # 当前点：A 或 B
+        self._decision: str = DECISION_OK              # ok / null / unsure
+        self._current: str = "A"       # 当前点：A（快波起跳）或 B（慢波起跳）
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
@@ -81,7 +81,7 @@ class AnnotatePanel(QWidget):
         self.type_combo = QComboBox()
         for t in LABEL_TYPES:
             self.type_combo.addItem(LABEL_TYPE_LABELS.get(t, t), t)
-        self.type_combo.setCurrentIndex(_index_of(LABEL_TYPES, LABEL_WINDOW))
+        self.type_combo.setCurrentIndex(_index_of(LABEL_TYPES, LABEL_FAST_SLOW))
         row1.addWidget(self.type_combo, 1)
         row1.addWidget(QLabel("当前点"))
         self.point_combo = QComboBox()
@@ -90,26 +90,28 @@ class AnnotatePanel(QWidget):
         row1.addWidget(self.point_combo)
         lay.addLayout(row1)
 
-        self.type_hint = QLabel(_TYPE_HINTS.get(LABEL_WINDOW, ""))
+        self.type_hint = QLabel(_TYPE_HINTS.get(LABEL_FAST_SLOW, ""))
         self.type_hint.setObjectName("dim")
         self.type_hint.setWordWrap(True)
         lay.addWidget(self.type_hint)
 
         # ---- A / B 数值 ----
         row2 = QHBoxLayout()
-        row2.addWidget(QLabel("A (s)"))
+        self.label_a = QLabel("快波起跳 A (s)")
         self.spin_a = QDoubleSpinBox()
         self.spin_a.setDecimals(2)
         self.spin_a.setSingleStep(0.01)
         self.spin_a.setRange(0.0, 86400.0)
         self.spin_a.setValue(0.0)
+        row2.addWidget(self.label_a, 0)
         row2.addWidget(self.spin_a, 1)
-        row2.addWidget(QLabel("B (s)"))
+        self.label_b = QLabel("慢波起跳 B (s)")
         self.spin_b = QDoubleSpinBox()
         self.spin_b.setDecimals(2)
         self.spin_b.setSingleStep(0.01)
         self.spin_b.setRange(0.0, 86400.0)
         self.spin_b.setValue(0.0)
+        row2.addWidget(self.label_b, 0)
         row2.addWidget(self.spin_b, 1)
         lay.addLayout(row2)
 
@@ -129,9 +131,9 @@ class AnnotatePanel(QWidget):
         row3.addWidget(self.margin_spin)
         row3.addWidget(QLabel("confidence"))
         self.conf_combo = QComboBox()
-        for c in CONFIDENCE_LEVELS:
-            self.conf_combo.addItem(c, c)
-        self.conf_combo.setCurrentIndex(_index_of(CONFIDENCE_LEVELS, "medium"))
+        for label, value in CONFIDENCE_LEVELS:
+            self.conf_combo.addItem(f"{label}（{value:.1f}）", float(value))
+        self.conf_combo.setCurrentIndex(1)
         row3.addWidget(self.conf_combo)
         lay.addLayout(row3)
 
@@ -147,8 +149,13 @@ class AnnotatePanel(QWidget):
         row4.addWidget(self.note_edit, 0, 1)
         lay.addLayout(row4)
 
-        self.null_check = QCheckBox("标记为 null / 不可用")
-        lay.addWidget(self.null_check)
+        row4b = QHBoxLayout()
+        row4b.addWidget(QLabel("判定"))
+        self.decision_combo = QComboBox()
+        for value, label in DECISIONS:
+            self.decision_combo.addItem(label, value)
+        row4b.addWidget(self.decision_combo, 1)
+        lay.addLayout(row4b)
 
         # ---- 按钮 ----
         row5 = QHBoxLayout()
@@ -177,7 +184,7 @@ class AnnotatePanel(QWidget):
         # textChanged（不是 textEdited）：程序化 setText 也要同步到草稿；
         # 撤销栈靠 willChange("note") 的同类合并（同 tag 保留最早快照）避免逐字刷屏
         self.note_edit.textChanged.connect(self._on_note)
-        self.null_check.toggled.connect(self._on_null)
+        self.decision_combo.currentIndexChanged.connect(self._on_decision)
         self.save_btn.clicked.connect(self.saveRequested.emit)
         self.clear_btn.clicked.connect(self.clearRequested.emit)
         self.undo_btn.clicked.connect(self.undoRequested.emit)
@@ -205,19 +212,20 @@ class AnnotatePanel(QWidget):
         self._loading = True
         try:
             if ann is None:
-                self._label_type = LABEL_WINDOW
+                self._label_type = LABEL_FAST_SLOW
                 self._point_a = None
                 self._point_b = None
-                self._confidence = "medium"
+                self._confidence = DEFAULT_CONFIDENCE
                 self._note = ""
-                self._null = False
+                self._decision = DECISION_OK
             else:
-                self._label_type = ann.label_type or LABEL_WINDOW
-                self._point_a = ann.point_a
-                self._point_b = ann.point_b
-                self._confidence = ann.confidence or "medium"
+                self._label_type = ann.label_type or LABEL_FAST_SLOW
+                self._point_a = ann.t_fast
+                self._point_b = ann.t_slow
+                self._confidence = (DEFAULT_CONFIDENCE if ann.confidence is None
+                                    else float(ann.confidence))
                 self._note = ann.note or ""
-                self._null = bool(ann.null_flag)
+                self._decision = ann.decision or DECISION_OK
             self._sync_widgets()
         finally:
             self._loading = False
@@ -229,18 +237,17 @@ class AnnotatePanel(QWidget):
 
     def current_annotation(self, record_id: str, annotator: str = "ljl") -> Annotation:
         """把草稿打包成 core 层的 Annotation（不落库）。"""
-        return Annotation(
+        ann = Annotation(
             record_id=record_id,
             label_type=self._label_type,
-            point_a=self._point_a,
-            point_b=self._point_b,
-            win_start=None,
-            win_end=None,
-            null_flag=bool(self._null),
-            confidence=self._confidence,
+            t_fast=self._point_a,
+            t_slow=self._point_b,
+            decision=self._decision,
+            confidence=float(self._confidence),
             note=self._note,
             annotator=annotator,
         )
+        return ann.fill_window(self._margin)
 
     def snapshot(self) -> dict[str, Any]:
         """草稿快照（撤销栈用）。"""
@@ -251,7 +258,7 @@ class AnnotatePanel(QWidget):
             "margin": self._margin,
             "confidence": self._confidence,
             "note": self._note,
-            "null_flag": self._null,
+            "decision": self._decision,
             "current": self._current,
         }
 
@@ -259,13 +266,13 @@ class AnnotatePanel(QWidget):
         """从快照恢复草稿（撤销用）。"""
         self._loading = True
         try:
-            self._label_type = snap.get("label_type", LABEL_WINDOW)
+            self._label_type = snap.get("label_type", LABEL_FAST_SLOW)
             self._point_a = snap.get("point_a")
             self._point_b = snap.get("point_b")
             self._margin = float(snap.get("margin", DEFAULT_MARGIN_S))
-            self._confidence = snap.get("confidence", "medium")
+            self._confidence = float(snap.get("confidence", DEFAULT_CONFIDENCE))
             self._note = snap.get("note", "")
-            self._null = bool(snap.get("null_flag", False))
+            self._decision = snap.get("decision", DECISION_OK)
             self._current = snap.get("current", "A")
             self._sync_widgets()
         finally:
@@ -358,24 +365,49 @@ class AnnotatePanel(QWidget):
     def is_saved(self) -> bool:
         return self._saved
 
+    def toggle_point(self) -> str:
+        """在 A（快波起跳）与 B（慢波起跳）之间切换当前待标点；返回切换后的点。"""
+        self.set_current_point("B" if self._current == "A" else "A")
+        return self._current
+
     # ------------------------------------------------------------------
     # 内部
     # ------------------------------------------------------------------
+    @staticmethod
+    def _conf_index(value: float) -> int:
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return 1
+        best, best_d = 1, 9.9
+        for i, (_label, candidate) in enumerate(CONFIDENCE_LEVELS):
+            d = abs(candidate - v)
+            if d < best_d:
+                best, best_d = i, d
+        return best
+
+    @staticmethod
+    def _decision_index(value: str) -> int:
+        for i, (key, _label) in enumerate(DECISIONS):
+            if key == value:
+                return i
+        return 0
+
     def _sync_widgets(self) -> None:
         self.type_combo.setCurrentIndex(_index_of(LABEL_TYPES, self._label_type))
         self.point_combo.setCurrentIndex(0 if self._current == "A" else 1)
         self.spin_a.setValue(float(self._point_a) if self._point_a is not None else 0.0)
         self.spin_b.setValue(float(self._point_b) if self._point_b is not None else 0.0)
         self.margin_spin.setValue(float(self._margin))
-        self.conf_combo.setCurrentIndex(_index_of(CONFIDENCE_LEVELS, self._confidence))
+        self.conf_combo.setCurrentIndex(self._conf_index(self._confidence))
         self.note_edit.setText(self._note)
-        self.null_check.setChecked(bool(self._null))
+        self.decision_combo.setCurrentIndex(self._decision_index(self._decision))
 
     def _on_type_changed(self, idx: int) -> None:
         if self._loading:
             return
         self.willChange.emit("type")
-        self._label_type = self.type_combo.itemData(idx) or LABEL_WINDOW
+        self._label_type = self.type_combo.itemData(idx) or LABEL_FAST_SLOW
         self._update_type_hint()
         self._update_status()
         self.draftChanged.emit()
@@ -417,7 +449,7 @@ class AnnotatePanel(QWidget):
         if self._loading:
             return
         self.willChange.emit("conf")
-        self._confidence = self.conf_combo.itemData(idx) or "medium"
+        self._confidence = float(self.conf_combo.itemData(idx) or DEFAULT_CONFIDENCE)
         self._saved = False
         self._update_status()
         self.draftChanged.emit()
@@ -431,17 +463,23 @@ class AnnotatePanel(QWidget):
         self._update_status()
         self.draftChanged.emit()
 
-    def _on_null(self, checked: bool) -> None:
+    def _on_decision(self, idx: int) -> None:
         if self._loading:
             return
-        self.willChange.emit("null")
-        self._null = bool(checked)
+        self.willChange.emit("decision")
+        self._decision = self.decision_combo.itemData(idx) or DECISION_OK
         self._saved = False
         self._update_status()
         self.draftChanged.emit()
 
     def _update_type_hint(self) -> None:
         self.type_hint.setText(_TYPE_HINTS.get(self._label_type, ""))
+        if self._label_type == LABEL_FAST_SLOW:
+            self.label_a.setText("快波起跳 A (s)")
+            self.label_b.setText("慢波起跳 B (s)")
+        else:
+            self.label_a.setText("窗起 A (s)")
+            self.label_b.setText("窗止 B (s)")
         # margin 只在 fast_slow_onset 参与派生窗计算
         self.margin_spin.setEnabled(self._label_type == LABEL_FAST_SLOW)
 
@@ -464,6 +502,8 @@ class AnnotatePanel(QWidget):
             return
         d0, d1 = self.derived_window()
         flag = "已保存" if self._saved else "未保存"
+        if self._decision != DECISION_OK:
+            flag += f" · {DECISION_LABELS.get(self._decision, self._decision)}"
         if d0 is None or d1 is None:
             self.status_label.setText(f"已设点（派生窗不完整）· {flag}")
         else:

@@ -203,15 +203,17 @@ mfast_dt_s, nograde_reason, decision, comment, measure_engine, measure_status,
 measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtime_s`。
 与「导出审查 CSV」（数据库全部记录）互补：**这个是「这一轮我要过的那批」**。
 
-### 2.10 标注模式（v0.8）
+### 2.10 标注模式（v0.9，契约 v2）
 
 工具栏1「模式」下拉：`测量`（默认）/ `标注`。切到标注后：
-- 右侧波形区下方出现 `AnnotatePanel`（标签类型▾ / 当前点 A-B / A(s) / B(s) / margin / confidence /
-  备注 / ☐标记为 null / 保存·清除·撤销 / 派生窗提示）。测量窗的半透明区域仍然显示，
+- 右侧波形区下方出现 `AnnotatePanel`（标签类型▾ / 当前点 A-B / A(s) / B(s) / margin / 置信度 /
+  备注 / 判定▾(可用·null·存疑) / 保存·清除·撤销 / 派生窗提示）。测量窗的半透明区域仍然显示，
   但波形上多出 **A（蓝）与 B（红）两条竖线**，两点之间高亮即标注区间。
-- 单击波形 = 设当前点（A 或 B，由「当前点」决定）；`Shift+单击` 强制 B、`Ctrl+单击` 强制 A。
+- 单击波形 = 设当前点（A 或 B，由「当前点」决定）；`Shift+单击` 强制 B、`Ctrl+单击` 强制 A；
+  **`f` 键**在快/慢波（A/B）之间切换当前待标点。
 - `←/→` ±0.01 s、`Shift+←/→` ±0.1 s、`Ctrl+←/→` 切记录；`Ctrl+S` 保存、`Ctrl+Z` 撤销。
 - 表格最右新增「标注」列（✓ / —），不做额外排序。
-- 状态栏右下角显示标注模式快捷键提示；测量模式的键位与 v0.7 完全一致。
+- 状态栏右下角显示标注模式快捷键提示；测量模式的键位与 v0.7 完全一致（`F` 在测量模式仍是「不合格」）。
 - 派生窗在面板底部实时显示：`fast_slow_onset` ⇒ `[A−margin, B+margin]`；
-  `window` ⇒ `[A, B]`；`s_energy_extent` 同 `window`（只多一层语义）。
+  `window_best` ⇒ `[A, B]`。
+- 标注表是**追加式**（改标/清除都写新行），导出取 `updated_at` 最新一条；`decision='cleared'` 不导出。

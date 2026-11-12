@@ -50,7 +50,8 @@ from ..config import (
     DEMO_DATA_DIR,
     AppConfig,
 )
-from ..core.annotation import AnnotationStore, build_rows, write_table
+from ..core.annotation import (DECISION_CLEARED, AnnotationStore, canonical_record_id,
+                              infer_lineage_dir, infer_period, write_table)
 from ..core.catalog import best_grade, load_nograde_tsv
 from ..core.catalog import scan_workspace
 from ..core.engines import all_engines, discover_external, get_engine
@@ -136,7 +137,7 @@ class MainWindow(QMainWindow):
         # ---- 标注模式 ----
         self.anno_store = AnnotationStore(self.cfg.db_path)
         self._anno_undo: dict[str, list[dict]] = {}     # record_id → 撤销栈
-        self._anno_ids: set[str] = {a.record_id for a in self.anno_store.all()}
+        self._anno_ids: set[str] = set(self.anno_store.latest_by_record())
         self._mode = MODE_MEASURE
         self._last_key_event = None                     # 同一按键事件的传播副本护栏
         self._measure_thread: MeasureThread | None = None
@@ -454,9 +455,14 @@ class MainWindow(QMainWindow):
         act_single.setToolTip("只读打开单条 SAC（自动找同名的 .e/.n/.z），可直接标注")
         act_single.triggered.connect(self.open_single_sac)
         m_file.addAction(act_single)
-        act_export_anno = QAction("导出标注表…", self)
+        act_export_anno = QAction("导出标注 CSV…（全部）", self)
         act_export_anno.triggered.connect(self.export_annotation_table)
         m_file.addAction(act_export_anno)
+        act_export_anno_dir = QAction("导出标注 CSV…（当前目录）", self)
+        act_export_anno_dir.setToolTip("只导当前记录所在目录（同一台站×期次）的标注")
+        act_export_anno_dir.triggered.connect(
+            lambda: self.export_annotation_table(scoped=True))
+        m_file.addAction(act_export_anno_dir)
         m_file.addSeparator()
         act_save_cfg = QAction("保存当前设置", self)
         act_save_cfg.triggered.connect(lambda: self._save_config(silent=False))
@@ -498,14 +504,24 @@ class MainWindow(QMainWindow):
         for keys, slot in (
             (("Space",), self._space_measure),
             (("1", "P"), lambda: self.set_decision(DECISION_PASS)),
-            (("2", "F"), lambda: self.set_decision(DECISION_FAIL)),
+            (("2",), lambda: self.set_decision(DECISION_FAIL)),
             (("3", "U"), lambda: self.set_decision(DECISION_FLAG)),
+            (("F",), self._on_f_key),
             (("W",), lambda: self.wave_panel.focus_window()),
             (("R",), lambda: self.wave_panel.reset_zoom()),
         ):
             for key in keys:
                 sc = QShortcut(QKeySequence(key), self)
                 sc.activated.connect(slot)
+
+    def _on_f_key(self) -> None:
+        """``F``：标注模式 = 在快波起跳 / 慢波起跳之间切换；测量模式 = 不合格。"""
+        if self._annotate_mode():
+            which = self.annotate_panel.toggle_point()
+            self.status_left.setText(
+                f"当前待标点：{'快波起跳 A' if which == 'A' else '慢波起跳 B'}")
+        else:
+            self.set_decision(DECISION_FAIL)
 
     def _install_key_filter(self) -> None:
         """装 app 级事件过滤器（方向键 / Ctrl+Z）。整个进程只装一次。"""
@@ -1084,7 +1100,8 @@ class MainWindow(QMainWindow):
     def _load_annotation_for_current(self) -> None:
         """切记录时自动载入该记录已有标注。"""
         rec = self.current
-        ann = self.anno_store.get(rec.id) if rec is not None else None
+        ann = (self.anno_store.latest_for(self._anno_key(rec))
+               if rec is not None else None)
         dur = None
         if self.current_wf is not None:
             try:
@@ -1108,7 +1125,7 @@ class MainWindow(QMainWindow):
         stack.append({
             "tag": tag,
             "draft": self.annotate_panel.snapshot(),
-            "stored": self.anno_store.get(rec.id),
+            "stored": self.anno_store.latest_for(self._anno_key(rec)),
         })
         if len(stack) > 200:
             stack.pop(0)
@@ -1117,10 +1134,9 @@ class MainWindow(QMainWindow):
     def _same_annotation(a, b) -> bool:
         if a is None or b is None:
             return a is None and b is None
-        return (a.label_type == b.label_type and a.point_a == b.point_a
-                and a.point_b == b.point_b and a.win_start == b.win_start
-                and a.win_end == b.win_end
-                and bool(a.null_flag) == bool(b.null_flag)
+        return (a.label_type == b.label_type and a.t_fast == b.t_fast
+                and a.t_slow == b.t_slow
+                and a.decision == b.decision
                 and a.confidence == b.confidence
                 and (a.note or "") == (b.note or ""))
 
@@ -1132,16 +1148,66 @@ class MainWindow(QMainWindow):
             return
         self._push_undo("save")
         ann = self.annotate_panel.current_annotation(rec.id, annotator=self.cfg.reviewer)
+        self._fill_annotation_record(ann, rec)
         try:
-            saved = self.anno_store.upsert(ann)
+            self.anno_store.add(ann)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "保存标注失败", str(exc))
             return
-        self._anno_ids.add(rec.id)
+        key = self._anno_key(rec)
+        self._anno_ids.add(key)
         self.annotate_panel.mark_saved(True)
-        self._update_row_annotation(rec.id)
+        self._update_row_annotation(rec)
+        win = ("" if ann.win_start is None
+               else f" · 派生窗 {ann.win_start:.2f}–{ann.win_end:.2f} s")
         self.status_left.setText(
-            f"已保存标注 {rec.id} · {saved.label_type} · 标注人 {saved.annotator}")
+            f"已保存标注 {ann.record_id} · {ann.label_type}{win} · 标注人 {ann.annotator}")
+
+    def _anno_key(self, rec) -> str:
+        """标注行与查询用的 ``record_id``（长血缘目录名，如 ``real_std_m95|p1+2|BAS|…``）。"""
+        sac = ""
+        paths = getattr(rec, "paths", None) or {}
+        for comp in ("e", "n", "z"):
+            raw = paths.get(comp) or paths.get(comp.upper())
+            if raw:
+                sac = str(raw)
+                break
+        base = getattr(rec, "basename", "") or getattr(rec, "event", "") or ""
+        lineage = (infer_lineage_dir(sac) if sac
+                   else (getattr(rec, "lineage", "") or "single"))
+        period = ((infer_period(sac) if sac else "")
+                  or getattr(rec, "period", "") or "")
+        return canonical_record_id(lineage, period,
+                                   getattr(rec, "station", "") or "", base)
+
+    def _fill_annotation_record(self, ann, rec) -> None:
+        """把记录侧字段（血缘/期次/台站/事件/SAC 路径/S 拾取）补进标注行。
+
+        时间一律相对文件起点；lineage 用**长目录名**（``real_std_m95``），
+        扫子目录时也能填，不再出现 ``na|na|...``。
+        """
+        sac = ""
+        paths = getattr(rec, "paths", None) or {}
+        for comp in ("e", "n", "z"):
+            raw = paths.get(comp) or paths.get(comp.upper())
+            if raw:
+                sac = str(raw)
+                break
+        base = getattr(rec, "basename", "") or getattr(rec, "event", "") or ""
+        station = getattr(rec, "station", "") or ""
+        lineage = infer_lineage_dir(sac) if sac else "single"
+        period = infer_period(sac) if sac else ""
+        if not period:
+            period = getattr(rec, "period", "") or ""
+        ann.sac_path = sac
+        ann.lineage = lineage
+        ann.period = period or "na"
+        ann.station = station
+        ann.basename = base
+        ann.event = getattr(rec, "event", "") or base
+        ann.s_pick = (None if getattr(rec, "s_pick", None) is None
+                      else float(rec.s_pick))
+        ann.record_id = canonical_record_id(lineage, period, station, base)
 
     def _clear_annotation(self) -> None:
         rec = self.current
@@ -1149,13 +1215,13 @@ class MainWindow(QMainWindow):
             return
         self._push_undo("clear")
         try:
-            self.anno_store.delete(rec.id)
+            self.anno_store.clear(self._anno_key(rec), annotator=self.cfg.reviewer)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "清除标注失败", str(exc))
             return
-        self._anno_ids.discard(rec.id)
+        self._anno_ids.discard(self._anno_key(rec))
         self.annotate_panel.load_annotation(None)
-        self._update_row_annotation(rec.id)
+        self._update_row_annotation(rec)
         self.status_left.setText(f"已清除标注 {rec.id}")
 
     def _undo_annotation(self) -> None:
@@ -1168,25 +1234,30 @@ class MainWindow(QMainWindow):
             return
         snap = stack.pop()
         stored = snap.get("stored")
-        cur = self.anno_store.get(rec.id)
+        key = self._anno_key(rec)
+        cur = self.anno_store.latest_for(key)
         if not self._same_annotation(stored, cur):
             try:
                 if stored is None:
-                    self.anno_store.delete(rec.id)
+                    self.anno_store.clear(key, annotator=self.cfg.reviewer)
                 else:
-                    self.anno_store.upsert(stored)
+                    stored.id = None
+                    stored.updated_at = ""
+                    self.anno_store.add(stored)
             except Exception:  # noqa: BLE001
                 LOG.exception("撤销标注（回滚库）失败")
         if stored is None:
-            self._anno_ids.discard(rec.id)
+            self._anno_ids.discard(key)
         else:
-            self._anno_ids.add(rec.id)
+            self._anno_ids.add(key)
         self.annotate_panel.restore(snap.get("draft") or {})
         self.annotate_panel.mark_saved(stored is not None)
-        self._update_row_annotation(rec.id)
+        self._update_row_annotation(rec)
         self.status_left.setText("已撤销一步标注操作")
 
-    def _update_row_annotation(self, record_id: str) -> None:
+    def _update_row_annotation(self, rec) -> None:
+        """刷新该记录行「标注」列的 ✓/—（键用长血缘 record_id，行用短 id 定位）。"""
+        record_id = rec.id
         row = None
         for i, rid in enumerate(getattr(self, "_row_ids", []) or []):
             if rid == record_id:
@@ -1198,7 +1269,7 @@ class MainWindow(QMainWindow):
         if item is None:
             item = QTableWidgetItem("")
             self.table.setItem(row, 9, item)
-        item.setText("✓" if record_id in self._anno_ids else "—")
+        item.setText("✓" if self._anno_key(rec) in self._anno_ids else "—")
         item.setTextAlignment(Qt.AlignCenter)
 
     # ---- 打开单条 SAC（只读） ----
@@ -1283,9 +1354,10 @@ class MainWindow(QMainWindow):
             self.select_record(rec)
 
     # ---- 导出标注表 ----
-    def export_annotation_table(self) -> None:
-        """菜单：导出标注表（CSV / TSV）。"""
-        default = str(Path(self.cfg.db_path).with_name("annotation_export.csv"))
+    def export_annotation_table(self, scoped: bool = False) -> None:
+        """菜单：导出标注表（CSV / TSV）；``scoped=True`` 只导当前记录所在目录。"""
+        name = "annotations_dir.csv" if scoped else "annotations.csv"
+        default = str(Path(self.cfg.db_path).with_name(name))
         path, filt = QFileDialog.getSaveFileName(
             self, "导出标注表", default, "CSV (*.csv);;TSV (*.tsv)")
         if not path:
@@ -1293,18 +1365,39 @@ class MainWindow(QMainWindow):
         low = (filt or "").lower()
         fmt = "tsv" if (".tsv" in low or path.lower().endswith(".tsv")) else "csv"
         try:
-            n = self.export_annotation_rows(path, fmt=fmt)
+            if scoped:
+                n = self.export_annotation_dir(path, fmt=fmt)
+            else:
+                n = self.export_annotation_rows(path, fmt=fmt)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "导出失败", str(exc))
             return
         QMessageBox.information(self, "导出完成", f"已导出 {n} 条标注 → {path}")
 
-    def export_annotation_rows(self, path: str | Path, fmt: str = "csv") -> int:
-        """导出标注表（无弹窗核心实现）；返回写出的行数。"""
-        anns = self.anno_store.all()
-        rows = build_rows(self.rec_by_id, anns,
-                           margin_s=self.annotate_panel.margin_s())
+    def export_annotation_dir(self, path: str | Path, fmt: str = "csv") -> int:
+        """只导「当前记录所在目录」下的标注（同台站 × 同血缘 × 同期次）。"""
+        rec = self.current
+        if rec is None:
+            return 0
+        sac = ""
+        for comp, raw in (getattr(rec, "paths", None) or {}).items():
+            if comp.lower() == "e" and raw:
+                sac = str(raw)
+                break
+        if not sac:
+            return 0
+        prefix = str(Path(sac).parent)
+        rows = [r for r in self.anno_store.export_rows()
+                if str(r.get("sac_path") or "").startswith(prefix)]
         return write_table(rows, path, fmt=fmt)
+
+    def export_annotation_rows(self, path: str | Path, fmt: str = "csv",
+                               record_id: str | None = None) -> int:
+        """导出标注表（无弹窗核心实现）；返回写出的行数。
+
+        表头 = ``annotations`` 表列（v2 契约 §2），只导未清除的最新标注。
+        """
+        return self.anno_store.export_csv(path, record_id=record_id, fmt=fmt)
 
     # ==================================================================
     # 频带 / 内核

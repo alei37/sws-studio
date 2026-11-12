@@ -1,4 +1,7 @@
-# SWS Studio v0.8 — 标注模式（CNN 选窗标注）契约
+# SWS Studio 标注模式契约
+
+> ⚠️ **现行版本 = v2**（见文末 §6，2026-11-12 训练侧定稿）。
+> §1–§3 是 v0.8 的 v1 草案（23 列平表），**已作废**，仅留作历史；代码已按 v2 实现并兼容旧库。
 
 > 用途：给「自动选窗 CNN」训练数据做**人工标注**。
 > 目标会话：另一 DSH 会话（CNN 选窗试验，session-0d83cf2f-0a6c-4c23-bb57-9e3a…）。
@@ -230,3 +233,63 @@ lineage/period 重算，保证与 GUI 扫描 id 可 join；记录不在索引里
    MFAST 自己探索的窗区内 φ 离散中位只有 2°、起点位置基本无关。
    ⇒ **本工具的标注若目标是「训练 CNN 预测测量窗」，先做 20–30 条试标再决定是否铺开**
    （可作评测集 / 质量分级 / 与 `.clustxy` 对照，但别指望它把 φ 精度再抬一档）。
+
+---
+
+## 6. 契约 v2（2026-11-12 21:0x 训练侧定稿，**覆盖 §1–§3 的标签类型/表结构/导出列**）
+
+v1（23 列平表 + 三种 label_type）已作废，代码仍兼容读旧库（`annotations` → `annotations_v1` 留档）。
+
+### 6.1 标签类型（`label_type`，只有两个）
+
+| 值 | 含义 | 存点 |
+|---|---|---|
+| `fast_slow_onset`（默认） | 快波起跳 / 慢波起跳 | `t_fast` / `t_slow`（秒，相对**文件起点**） |
+| `window_best` | 肉眼上看不出分裂、只标一个最佳测量窗 | 直接 `win_start` / `win_end`（`t_fast`/`t_slow` 可空） |
+
+派生窗（人眼只标起跳，窗由规则给）：
+`fast_slow_onset` ⇒ `win = [t_fast − margin, t_slow + margin]`（默认 margin 0.10 s，下限夹到 0）；
+`window_best` ⇒ `win = [t_fast, t_slow]`（用户直填，不加减 margin）。
+保存时把当时 margin 算出的窗写进 `win_start/win_end` 两列；训练侧若要换 margin，
+用 `t_fast/t_slow` 重算即可（这两列永远保留原始起跳）。
+
+### 6.2 表结构（DDL 原样，`~/.config/swsstudio/review.sqlite`）
+
+```sql
+CREATE TABLE annotations (
+    id INTEGER PRIMARY KEY, record_id TEXT NOT NULL, lineage TEXT, period TEXT,
+    station TEXT, event TEXT, basename TEXT, sac_path TEXT, s_pick REAL,
+    label_type TEXT, t_fast REAL, t_slow REAL, win_start REAL, win_end REAL,
+    decision TEXT, confidence REAL, annotator TEXT, note TEXT,
+    created_at TEXT, updated_at TEXT);
+```
+
+口径：
+- **时间一律相对文件起点**（与工具栏 `窗起/窗止` spin 同口径，不存相对 `s_pick` 的偏移）。
+- `record_id = <lineage>|<period>|<station>|<basename>`，lineage 用**带 `_std_m95` 的目录名**
+  （如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`）；单条 SAC 打开时为 `single|<period>|STA|...`。
+- `lineage`/`period` 列单独存一份（训练脚本按期次分层抽样不必解析 id）。
+- `s_pick` = PhaseNet 拾取（相对文件起点，秒），与 GUI 一致。
+- `decision` ∈ `ok` / `null` / `unsure`；`cleared` 是**删除留痕行**，导出时**跳过**。
+- `confidence` 实数：高=0.9、中=0.6、低=0.3。
+- **追加式**：同一记录改标/撤销都写新行，**保留全部历史**；训练取 `updated_at` 最大的一条
+  （`AnnotationStore.latest_by_record()` 已实现；`decision='cleared'` 表示已清除、不回传）。
+- 不写 `measurements` 表（那是引擎测量结果，语义不同）。
+
+### 6.3 导出
+
+菜单「文件 → 导出标注 CSV…（全部）」/「（当前目录）」，CSV `UTF-8-SIG`、逗号分隔，
+表头**就是**上面 20 列（顺序一致）：`id,record_id,lineage,period,station,event,basename,sac_path,
+s_pick,label_type,t_fast,t_slow,win_start,win_end,decision,confidence,annotator,note,created_at,updated_at`。
+一行 = 一条记录的最新标注；`.tsv` 同内容制表符分隔。
+
+### 6.4 与训练侧约定的差异对照
+
+| 训练侧想要 | 本实现 | 说明 |
+|---|---|---|
+| `t_fast`/`t_slow` 相对文件起点 | ✅ 同 | 与 spin 一致，无偏移换算 |
+| `win_*` = 起跳 ± margin | ✅ 保存时算好 | 换 margin 请用 `t_fast/t_slow` 重算 |
+| `record_id` 带 `real_std_m95` 前缀 | ✅ | 由 SAC 路径 `*_std_m95` 段推断 |
+| 同一记录多次标注保留全部行 | ✅ 追加式 | 取 `updated_at` 最大 |
+| `decision` 而非 `null_flag` | ✅ | `ok/null/unsure`，`cleared` 不导出 |
+| UTF-8 逗号 CSV，表头=列名 | ✅ `utf-8-sig` | Excel 打开中文不乱码 |
