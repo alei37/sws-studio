@@ -1,0 +1,471 @@
+"""标注面板（标注模式）。
+
+契约见 `docs/ANNOTATION_CONTRACT.md`：
+
+- §1 三种标签口径（window / fast_slow_onset / s_energy_extent）；
+- §3 标注面板控件清单（标签类型、A/B 两点、margin、confidence、note、
+  null 标记、保存/清除/撤销按钮、相对 S 拾取显示）。
+
+本面板只维护"草稿"状态，不直接写库：
+
+- 任何草稿改动先发 `willChange(tag)`（MainWindow 据此压撤销栈快照），
+  再更新草稿并发 `draftChanged`（MainWindow 据此重画波形上的标注点）。
+- 落库由 MainWindow 调 `current_annotation()` + `AnnotationStore.upsert()`。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QVBoxLayout, QWidget)
+
+from ...core.annotation import (CONFIDENCE_LEVELS, DEFAULT_MARGIN_S,
+                                LABEL_FAST_SLOW, LABEL_S_ENERGY, LABEL_TYPES,
+                                LABEL_TYPE_LABELS, LABEL_WINDOW, Annotation)
+
+# 各标签类型下 A/B 点的含义（提示文字）
+_TYPE_HINTS = {
+    LABEL_WINDOW: "A = 窗起，B = 窗止（派生窗 = A–B）",
+    LABEL_FAST_SLOW: "A = 快波起跳，B = 慢波起跳（派生窗 = A−margin … B+margin）",
+    LABEL_S_ENERGY: "A = 能量起始，B = 能量结束（派生窗 = A–B）",
+}
+
+
+def _index_of(items: tuple[str, ...], value: str, default: int = 0) -> int:
+    try:
+        return items.index(value)
+    except ValueError:
+        return default
+
+
+class AnnotatePanel(QWidget):
+    """标注面板：两点标注 + 派生窗参数 + 元数据 + 保存/清除/撤销。"""
+
+    #: 草稿变化（需要重画图形 / 刷新相对 S 显示）
+    draftChanged = Signal()
+    #: 改动之前发出，参数是来源 tag（MainWindow 存撤销快照）
+    willChange = Signal(str)
+    #: 点「保存标注」
+    saveRequested = Signal()
+    #: 点「清除标注」
+    clearRequested = Signal()
+    #: 点「撤销」
+    undoRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._loading = False          # 载入/恢复时抑制改动信号
+        self._saved = False            # 草稿是否已落库
+        self._duration: float | None = None
+        self._s_pick: float | None = None
+
+        # 草稿
+        self._label_type: str = LABEL_WINDOW
+        self._point_a: float | None = None
+        self._point_b: float | None = None
+        self._margin: float = DEFAULT_MARGIN_S
+        self._confidence: str = "medium"
+        self._note: str = ""
+        self._null: bool = False
+        self._current: str = "A"       # 当前点：A 或 B
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(6)
+
+        # ---- 标签类型 + 当前点 ----
+        row1 = QHBoxLayout()
+        row1.addWidget(QLabel("标签类型"))
+        self.type_combo = QComboBox()
+        for t in LABEL_TYPES:
+            self.type_combo.addItem(LABEL_TYPE_LABELS.get(t, t), t)
+        self.type_combo.setCurrentIndex(_index_of(LABEL_TYPES, LABEL_WINDOW))
+        row1.addWidget(self.type_combo, 1)
+        row1.addWidget(QLabel("当前点"))
+        self.point_combo = QComboBox()
+        self.point_combo.addItem("A", "A")
+        self.point_combo.addItem("B", "B")
+        row1.addWidget(self.point_combo)
+        lay.addLayout(row1)
+
+        self.type_hint = QLabel(_TYPE_HINTS.get(LABEL_WINDOW, ""))
+        self.type_hint.setObjectName("dim")
+        self.type_hint.setWordWrap(True)
+        lay.addWidget(self.type_hint)
+
+        # ---- A / B 数值 ----
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("A (s)"))
+        self.spin_a = QDoubleSpinBox()
+        self.spin_a.setDecimals(2)
+        self.spin_a.setSingleStep(0.01)
+        self.spin_a.setRange(0.0, 86400.0)
+        self.spin_a.setValue(0.0)
+        row2.addWidget(self.spin_a, 1)
+        row2.addWidget(QLabel("B (s)"))
+        self.spin_b = QDoubleSpinBox()
+        self.spin_b.setDecimals(2)
+        self.spin_b.setSingleStep(0.01)
+        self.spin_b.setRange(0.0, 86400.0)
+        self.spin_b.setValue(0.0)
+        row2.addWidget(self.spin_b, 1)
+        lay.addLayout(row2)
+
+        self.rel_label = QLabel("A = 未设置")
+        self.rel_label.setObjectName("dim")
+        self.rel_label.setWordWrap(True)
+        lay.addWidget(self.rel_label)
+
+        # ---- margin / confidence ----
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel("margin (s)"))
+        self.margin_spin = QDoubleSpinBox()
+        self.margin_spin.setDecimals(2)
+        self.margin_spin.setSingleStep(0.01)
+        self.margin_spin.setRange(0.0, 1.0)
+        self.margin_spin.setValue(DEFAULT_MARGIN_S)
+        row3.addWidget(self.margin_spin)
+        row3.addWidget(QLabel("confidence"))
+        self.conf_combo = QComboBox()
+        for c in CONFIDENCE_LEVELS:
+            self.conf_combo.addItem(c, c)
+        self.conf_combo.setCurrentIndex(_index_of(CONFIDENCE_LEVELS, "medium"))
+        row3.addWidget(self.conf_combo)
+        lay.addLayout(row3)
+
+        self.margin_hint = QLabel("margin 仅 fast_slow_onset 参与派生窗计算")
+        self.margin_hint.setObjectName("dim")
+        lay.addWidget(self.margin_hint)
+
+        # ---- note / null ----
+        row4 = QGridLayout()
+        row4.addWidget(QLabel("备注"), 0, 0)
+        self.note_edit = QLineEdit()
+        self.note_edit.setPlaceholderText("note（导出到 note 列）")
+        row4.addWidget(self.note_edit, 0, 1)
+        lay.addLayout(row4)
+
+        self.null_check = QCheckBox("标记为 null / 不可用")
+        lay.addWidget(self.null_check)
+
+        # ---- 按钮 ----
+        row5 = QHBoxLayout()
+        self.save_btn = QPushButton("保存标注")
+        self.save_btn.setObjectName("primary")
+        self.clear_btn = QPushButton("清除标注")
+        self.undo_btn = QPushButton("撤销")
+        row5.addWidget(self.save_btn)
+        row5.addWidget(self.clear_btn)
+        row5.addWidget(self.undo_btn)
+        lay.addLayout(row5)
+
+        self.status_label = QLabel("未标注")
+        self.status_label.setObjectName("dim")
+        self.status_label.setWordWrap(True)
+        lay.addWidget(self.status_label)
+        lay.addStretch(1)
+
+        # ---- 信号 ----
+        self.type_combo.currentIndexChanged.connect(self._on_type_changed)
+        self.point_combo.currentIndexChanged.connect(self._on_current_point_changed)
+        self.spin_a.valueChanged.connect(self._on_spin_a)
+        self.spin_b.valueChanged.connect(self._on_spin_b)
+        self.margin_spin.valueChanged.connect(self._on_margin)
+        self.conf_combo.currentIndexChanged.connect(self._on_conf)
+        # textChanged（不是 textEdited）：程序化 setText 也要同步到草稿；
+        # 撤销栈靠 willChange("note") 的同类合并（同 tag 保留最早快照）避免逐字刷屏
+        self.note_edit.textChanged.connect(self._on_note)
+        self.null_check.toggled.connect(self._on_null)
+        self.save_btn.clicked.connect(self.saveRequested.emit)
+        self.clear_btn.clicked.connect(self.clearRequested.emit)
+        self.undo_btn.clicked.connect(self.undoRequested.emit)
+
+        self._update_type_hint()
+        self._update_rel_label()
+        self._update_status()
+
+    # ------------------------------------------------------------------
+    # 外部接口
+    # ------------------------------------------------------------------
+    def set_context(self, duration: float | None = None,
+                    s_pick: float | None = None) -> None:
+        """设置当前记录的上下文（时长用于限制 spin 范围，S 拾取用于相对显示）。"""
+        self._duration = None if duration is None else float(duration)
+        self._s_pick = None if s_pick is None else float(s_pick)
+        hi = self._duration if (self._duration and self._duration > 0) else 86400.0
+        for spin in (self.spin_a, self.spin_b):
+            spin.setRange(0.0, float(hi))
+        self._update_rel_label()
+        self._update_status()
+
+    def load_annotation(self, ann: Annotation | None) -> None:
+        """载入已有标注（None = 清空草稿）。不产生撤销记录。"""
+        self._loading = True
+        try:
+            if ann is None:
+                self._label_type = LABEL_WINDOW
+                self._point_a = None
+                self._point_b = None
+                self._confidence = "medium"
+                self._note = ""
+                self._null = False
+            else:
+                self._label_type = ann.label_type or LABEL_WINDOW
+                self._point_a = ann.point_a
+                self._point_b = ann.point_b
+                self._confidence = ann.confidence or "medium"
+                self._note = ann.note or ""
+                self._null = bool(ann.null_flag)
+            self._sync_widgets()
+        finally:
+            self._loading = False
+        self._saved = ann is not None
+        self._update_type_hint()
+        self._update_rel_label()
+        self._update_status()
+        self.draftChanged.emit()
+
+    def current_annotation(self, record_id: str, annotator: str = "ljl") -> Annotation:
+        """把草稿打包成 core 层的 Annotation（不落库）。"""
+        return Annotation(
+            record_id=record_id,
+            label_type=self._label_type,
+            point_a=self._point_a,
+            point_b=self._point_b,
+            win_start=None,
+            win_end=None,
+            null_flag=bool(self._null),
+            confidence=self._confidence,
+            note=self._note,
+            annotator=annotator,
+        )
+
+    def snapshot(self) -> dict[str, Any]:
+        """草稿快照（撤销栈用）。"""
+        return {
+            "label_type": self._label_type,
+            "point_a": self._point_a,
+            "point_b": self._point_b,
+            "margin": self._margin,
+            "confidence": self._confidence,
+            "note": self._note,
+            "null_flag": self._null,
+            "current": self._current,
+        }
+
+    def restore(self, snap: dict[str, Any]) -> None:
+        """从快照恢复草稿（撤销用）。"""
+        self._loading = True
+        try:
+            self._label_type = snap.get("label_type", LABEL_WINDOW)
+            self._point_a = snap.get("point_a")
+            self._point_b = snap.get("point_b")
+            self._margin = float(snap.get("margin", DEFAULT_MARGIN_S))
+            self._confidence = snap.get("confidence", "medium")
+            self._note = snap.get("note", "")
+            self._null = bool(snap.get("null_flag", False))
+            self._current = snap.get("current", "A")
+            self._sync_widgets()
+        finally:
+            self._loading = False
+        self._update_type_hint()
+        self._update_rel_label()
+        self._update_status()
+        self.draftChanged.emit()
+
+    # ------------------------------------------------------------------
+    def label_type(self) -> str:
+        return self._label_type
+
+    def current_point(self) -> str:
+        return self._current
+
+    def set_current_point(self, which: str) -> None:
+        which = "A" if str(which).upper().startswith("A") else "B"
+        if which == self._current:
+            return
+        self._current = which
+        self._loading = True
+        try:
+            self.point_combo.setCurrentIndex(0 if which == "A" else 1)
+        finally:
+            self._loading = False
+
+    def point(self, which: str) -> float | None:
+        which = "A" if str(which).upper().startswith("A") else "B"
+        return self._point_a if which == "A" else self._point_b
+
+    def set_point(self, which: str, value: float) -> None:
+        """把 A/B 点设到 value（秒，相对记录起点）。"""
+        which = "A" if str(which).upper().startswith("A") else "B"
+        self.willChange.emit("click")
+        self._loading = True
+        try:
+            if which == "A":
+                self.spin_a.setValue(float(value))
+                self._point_a = float(self.spin_a.value())
+            else:
+                self.spin_b.setValue(float(value))
+                self._point_b = float(self.spin_b.value())
+        finally:
+            self._loading = False
+        self._current = which
+        self._saved = False
+        self._update_rel_label()
+        self._update_status()
+        self.draftChanged.emit()
+
+    def nudge(self, which: str, delta: float) -> None:
+        """微调当前点 ±delta 秒。"""
+        which = "A" if str(which).upper().startswith("A") else "B"
+        base = self.point(which)
+        if base is None:
+            base = float(self.spin_a.value() if which == "A" else self.spin_b.value())
+        self.willChange.emit("nudge")
+        self._loading = True
+        try:
+            if which == "A":
+                self.spin_a.setValue(float(base) + float(delta))
+                self._point_a = float(self.spin_a.value())
+            else:
+                self.spin_b.setValue(float(base) + float(delta))
+                self._point_b = float(self.spin_b.value())
+        finally:
+            self._loading = False
+        self._current = which
+        self._saved = False
+        self._update_rel_label()
+        self._update_status()
+        self.draftChanged.emit()
+
+    def margin_s(self) -> float:
+        return float(self._margin)
+
+    def derived_window(self) -> tuple[float | None, float | None]:
+        """按标签类型算派生窗（与 core 层 Annotation.derived_window 同口径）。"""
+        ann = self.current_annotation("")
+        try:
+            return ann.derived_window(self._margin)
+        except Exception:  # noqa: BLE001
+            return (None, None)
+
+    def mark_saved(self, saved: bool = True) -> None:
+        self._saved = bool(saved)
+        self._update_status()
+
+    def is_saved(self) -> bool:
+        return self._saved
+
+    # ------------------------------------------------------------------
+    # 内部
+    # ------------------------------------------------------------------
+    def _sync_widgets(self) -> None:
+        self.type_combo.setCurrentIndex(_index_of(LABEL_TYPES, self._label_type))
+        self.point_combo.setCurrentIndex(0 if self._current == "A" else 1)
+        self.spin_a.setValue(float(self._point_a) if self._point_a is not None else 0.0)
+        self.spin_b.setValue(float(self._point_b) if self._point_b is not None else 0.0)
+        self.margin_spin.setValue(float(self._margin))
+        self.conf_combo.setCurrentIndex(_index_of(CONFIDENCE_LEVELS, self._confidence))
+        self.note_edit.setText(self._note)
+        self.null_check.setChecked(bool(self._null))
+
+    def _on_type_changed(self, idx: int) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("type")
+        self._label_type = self.type_combo.itemData(idx) or LABEL_WINDOW
+        self._update_type_hint()
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_current_point_changed(self, idx: int) -> None:
+        if self._loading:
+            return
+        self._current = self.point_combo.itemData(idx) or "A"
+
+    def _on_spin_a(self, value: float) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("spin_a")
+        self._point_a = float(value)
+        self._saved = False
+        self._update_rel_label()
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_spin_b(self, value: float) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("spin_b")
+        self._point_b = float(value)
+        self._saved = False
+        self._update_rel_label()
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_margin(self, value: float) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("margin")
+        self._margin = float(value)
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_conf(self, idx: int) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("conf")
+        self._confidence = self.conf_combo.itemData(idx) or "medium"
+        self._saved = False
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_note(self, text: str) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("note")
+        self._note = text
+        self._saved = False
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_null(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("null")
+        self._null = bool(checked)
+        self._saved = False
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _update_type_hint(self) -> None:
+        self.type_hint.setText(_TYPE_HINTS.get(self._label_type, ""))
+        # margin 只在 fast_slow_onset 参与派生窗计算
+        self.margin_spin.setEnabled(self._label_type == LABEL_FAST_SLOW)
+
+    def _update_rel_label(self) -> None:
+        parts = []
+        for tag, val in (("A", self._point_a), ("B", self._point_b)):
+            if val is None:
+                parts.append(f"{tag} = 未设置")
+            elif self._s_pick is None:
+                parts.append(f"{tag} = {val:.2f} s（相对记录起点）")
+            else:
+                d = val - self._s_pick
+                sign = "+" if d >= 0 else "-"
+                parts.append(f"{tag} = t_pick {sign} {abs(d):.2f} s")
+        self.rel_label.setText("　".join(parts))
+
+    def _update_status(self) -> None:
+        if self._point_a is None and self._point_b is None:
+            self.status_label.setText("未标注")
+            return
+        d0, d1 = self.derived_window()
+        flag = "已保存" if self._saved else "未保存"
+        if d0 is None or d1 is None:
+            self.status_label.setText(f"已设点（派生窗不完整）· {flag}")
+        else:
+            self.status_label.setText(
+                f"派生窗 {d0:.2f}–{d1:.2f} s（长 {d1 - d0:.2f} s）· {flag}")

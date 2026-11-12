@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -31,6 +32,11 @@ def main(argv: list[str]) -> int:
         if a.startswith("--shot="):
             shot = a.split("=", 1)[1]
     cfg = AppConfig.load()
+    # ⚠ 隔离配置文件与数据库：本脚本会把 cfg 交给 MainWindow，关闭时 GUI 会自动
+    # 保存设置。若不隔离，就会把脚本用的临时设置写进用户自己的 config.json
+    # （踩过一次：用户配置的 default_window_pre 被改成 0.0，导致 realcheck 比对失败）。
+    tmp = Path(tempfile.mkdtemp(prefix="sws_queuecheck_"))
+    cfg.set_path(tmp / "config.json")
     roots = [r for r in cfg.data_roots if r]
     print(f"扫描数据根：{roots}")
     records, stats = scan_workspace(roots, mfast_root=cfg.mfast_root or None)
@@ -78,7 +84,7 @@ def _screenshot(queue_path: Path, out: str) -> None:
     from swsstudio.ui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication(sys.argv)
-    win = MainWindow(config=AppConfig.load(), dataset="config")
+    win = MainWindow(config=cfg, dataset="config")
     win.show()
     t0 = time.time()
     while time.time() - t0 < 600:

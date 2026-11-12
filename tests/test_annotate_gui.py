@@ -1,0 +1,394 @@
+"""标注模式 UI 的测试（契约 docs/ANNOTATION_CONTRACT.md §3 / §4）。
+
+覆盖：
+- 模式切换（测量模式行为必须与 v0.7 完全一样）；
+- 波形单击设点（Shift=强制 B、Ctrl=强制 A）、←/→ 微调、Ctrl+←/→ 切记录；
+- A/B 数值、相对 S 拾取显示、margin 派生窗、confidence / note / null；
+- 保存 / 清除 / 撤销（每条记录一个撤销栈）；
+- 切记录自动载入已有标注；
+- 导出标注表（CSV/TSV）与打开单条 SAC。
+"""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QKeyEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from swsstudio.config import AppConfig, DEMO_DATA_DIR  # noqa: E402
+from swsstudio.core.annotation import (LABEL_FAST_SLOW, LABEL_WINDOW,  # noqa: E402
+                                        AnnotationStore)
+from swsstudio.ui.main_window import (MODE_ANNOTATE, MODE_MEASURE,  # noqa: E402
+                                       MainWindow)
+
+
+@pytest.fixture()
+def win(qtbot, tmp_path: Path):
+    cfg = AppConfig(
+        db_path=str(tmp_path / "review.sqlite"),
+        cache_dir=str(tmp_path / "cache"),
+        data_roots=[str(DEMO_DATA_DIR)],
+        mfast_root=str(tmp_path / "no_mfast"),
+    )
+    cfg.ensure_dirs()
+    w = MainWindow(config=cfg)
+    qtbot.addWidget(w)
+    w.show()
+    qtbot.waitUntil(lambda: w.table.rowCount() == 18, timeout=8000)
+    return w
+
+
+# ---------------------------------------------------------------- 工具
+def _key(win, key, mods=Qt.KeyboardModifier.NoModifier) -> None:
+    """合成按键事件并交给 app 级事件过滤器（等价于用户按键）。"""
+    ev = QKeyEvent(QEvent.Type.KeyPress, key, mods)
+    QApplication.sendEvent(win, ev)
+
+
+def _focus_outside_text(win) -> None:
+    """把焦点挪到标注面板（方向键别被输入框吃掉）。"""
+    win.annotate_panel.setFocus()
+    QApplication.processEvents()
+
+
+def _enter_annotate(win) -> None:
+    win.mode_combo.setCurrentIndex(1)
+    assert win._mode == MODE_ANNOTATE
+
+
+def _combo_index(combo, value: str) -> int:
+    for i in range(combo.count()):
+        if combo.itemData(i) == value:
+            return i
+    raise AssertionError(f"下拉里没有 {value!r}")
+
+
+# ---------------------------------------------------------------- 模式
+def test_mode_combo_has_measure_and_annotate(win):
+    labels = [win.mode_combo.itemText(i) for i in range(win.mode_combo.count())]
+    assert "测量" in labels and "标注" in labels
+    assert win.mode_combo.itemData(0) == MODE_MEASURE
+    assert win.mode_combo.itemData(1) == MODE_ANNOTATE
+    assert win._mode == MODE_MEASURE          # 默认测量模式
+    assert win.annotate_panel.isHidden()      # 标注面板默认隐藏
+
+
+def test_measure_mode_arrow_switches_record(win):
+    """测量模式：←/→ 切记录（v0.7 行为不变）。"""
+    first = win.current.id
+    _key(win, Qt.Key.Key_Right)
+    assert win.current is not None and win.current.id != first
+    second = win.current.id
+    _key(win, Qt.Key.Key_Left)
+    assert win.current is not None and win.current.id == first
+    assert second != first
+
+
+def test_space_measure_only_in_measure_mode(win):
+    """Space 只在测量模式触发测量。"""
+    calls: list[int] = []
+    win.run_measure = lambda *a, **k: calls.append(1)   # type: ignore[assignment]
+    _enter_annotate(win)
+    win._space_measure()
+    assert calls == []
+    win.mode_combo.setCurrentIndex(0)
+    win._space_measure()
+    assert calls == [1]
+
+
+# ---------------------------------------------------------------- 点位
+def test_click_sets_current_point(win):
+    _enter_annotate(win)
+    win.annotate_panel.set_current_point("A")
+    win.wave_panel.last_click_modifiers = 0
+    win.wave_panel.clickedAt.emit(12.34)
+    assert win.annotate_panel.point("A") == pytest.approx(12.34, abs=1e-6)
+    assert win.annotate_panel.point("B") is None
+    # 图形上画出 A 点
+    a, b = win.wave_panel.get_annotation()
+    assert a == pytest.approx(12.34, abs=1e-6)
+    assert b is None
+
+
+def test_shift_click_forces_b_ctrl_click_forces_a(win):
+    _enter_annotate(win)
+    win.annotate_panel.set_current_point("A")
+    win.wave_panel.last_click_modifiers = int(Qt.KeyboardModifier.ShiftModifier.value)
+    win.wave_panel.clickedAt.emit(5.0)
+    assert win.annotate_panel.point("B") == pytest.approx(5.0, abs=1e-6)
+    assert win.annotate_panel.point("A") is None
+
+    win.wave_panel.last_click_modifiers = int(Qt.KeyboardModifier.ControlModifier.value)
+    win.wave_panel.clickedAt.emit(3.0)
+    assert win.annotate_panel.point("A") == pytest.approx(3.0, abs=1e-6)
+
+
+def test_double_click_still_sets_window_in_annotate_mode(win):
+    """双击设窗的老逻辑没坏（标注模式也照样能用）。"""
+    _enter_annotate(win)
+    t = float(win.current_s_pick) + 1.5
+    win._on_double_click_set(t, "start")
+    start, end = win.wave_panel.get_window()
+    assert start == pytest.approx(t, abs=1e-6)
+    assert end > start
+
+
+# ---------------------------------------------------------------- 键盘
+def test_arrows_nudge_current_point_in_annotate_mode(win):
+    _enter_annotate(win)
+    _focus_outside_text(win)
+    assert not win._focus_is_text_editor()
+    win.annotate_panel.set_current_point("A")
+    win.annotate_panel.set_point("A", 10.0)
+    rec = win.current
+
+    _key(win, Qt.Key.Key_Right)
+    assert win.annotate_panel.point("A") == pytest.approx(10.01, abs=1e-6)
+    _key(win, Qt.Key.Key_Left)
+    assert win.annotate_panel.point("A") == pytest.approx(10.00, abs=1e-6)
+    _key(win, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert win.annotate_panel.point("A") == pytest.approx(10.10, abs=1e-6)
+    # 微调不切记录
+    assert win.current is rec
+
+
+def test_ctrl_arrow_switches_record_in_annotate_mode(win):
+    _enter_annotate(win)
+    _focus_outside_text(win)
+    rec = win.current
+    _key(win, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    assert win.current is not None and win.current.id != rec.id
+
+
+def test_ctrl_z_undoes_in_annotate_mode(win):
+    _enter_annotate(win)
+    _focus_outside_text(win)
+    win.annotate_panel.set_point("A", 4.0)
+    win.annotate_panel.set_point("B", 8.0)
+    win.annotate_panel.set_point("B", 9.0)
+    assert win.annotate_panel.point("B") == pytest.approx(9.0)
+    _key(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert win.annotate_panel.point("B") == pytest.approx(8.0, abs=1e-6)
+
+
+# ---------------------------------------------------------------- 数值 / 面板
+def test_spin_syncs_to_point_and_graphics(win):
+    _enter_annotate(win)
+    win.annotate_panel.spin_a.setValue(2.5)
+    win.annotate_panel.spin_b.setValue(6.5)
+    assert win.annotate_panel.point("A") == pytest.approx(2.5)
+    assert win.annotate_panel.point("B") == pytest.approx(6.5)
+    a, b = win.wave_panel.get_annotation()
+    assert a == pytest.approx(2.5) and b == pytest.approx(6.5)
+
+
+def test_relative_to_s_pick_display(win):
+    _enter_annotate(win)
+    s = win.current_s_pick
+    if s is None:
+        pytest.skip("这条记录没有 S 拾取")
+    win.annotate_panel.set_point("A", float(s) + 0.23)
+    txt = win.annotate_panel.rel_label.text()
+    assert "t_pick" in txt and "0.23" in txt
+
+
+def test_margin_only_for_fast_slow_onset(win):
+    _enter_annotate(win)
+    panel = win.annotate_panel
+    panel.type_combo.setCurrentIndex(_combo_index(panel.type_combo, LABEL_FAST_SLOW))
+    assert panel.label_type() == LABEL_FAST_SLOW
+    assert panel.margin_spin.isEnabled()
+    assert panel.margin_s() == pytest.approx(0.10)     # 默认 0.10 s
+    panel.set_point("A", 10.0)
+    panel.set_point("B", 12.0)
+    d0, d1 = panel.derived_window()
+    assert d0 == pytest.approx(9.90, abs=1e-6)
+    assert d1 == pytest.approx(12.10, abs=1e-6)
+
+    panel.type_combo.setCurrentIndex(_combo_index(panel.type_combo, LABEL_WINDOW))
+    assert not panel.margin_spin.isEnabled()
+    d0, d1 = panel.derived_window()
+    assert d0 == pytest.approx(10.0, abs=1e-6)
+    assert d1 == pytest.approx(12.0, abs=1e-6)
+
+
+def test_confidence_note_null_controls(win):
+    _enter_annotate(win)
+    panel = win.annotate_panel
+    confs = [panel.conf_combo.itemData(i) for i in range(panel.conf_combo.count())]
+    assert confs == ["high", "medium", "low"]
+    panel.conf_combo.setCurrentIndex(_combo_index(panel.conf_combo, "high"))
+    panel.note_edit.setText("手动标注：窗口偏晚")
+    panel.null_check.setChecked(True)
+    ann = panel.current_annotation("x|y|STA|base", annotator="tester")
+    assert ann.confidence == "high"
+    assert ann.note == "手动标注：窗口偏晚"
+    assert ann.null_flag is True
+
+
+# ---------------------------------------------------------------- 保存 / 撤销
+def test_save_annotation_to_store(win):
+    _enter_annotate(win)
+    rec = win.current
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+
+    store = AnnotationStore(win.cfg.db_path)
+    try:
+        ann = store.get(rec.id)
+        assert ann is not None
+        assert ann.label_type == LABEL_WINDOW
+        assert ann.point_a == pytest.approx(1.0)
+        assert ann.point_b == pytest.approx(2.0)
+        assert ann.annotator == win.cfg.reviewer
+    finally:
+        store.close()
+    # 表格最后一行标上「✓」
+    row = win._row_ids.index(rec.id)
+    assert win.table.item(row, 9).text() == "✓"
+
+
+def test_clear_annotation(win):
+    _enter_annotate(win)
+    rec = win.current
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    win._clear_annotation()
+    store = AnnotationStore(win.cfg.db_path)
+    try:
+        assert store.get(rec.id) is None
+    finally:
+        store.close()
+    row = win._row_ids.index(rec.id)
+    assert win.table.item(row, 9).text() == "—"
+
+
+def test_undo_restores_draft(win):
+    _enter_annotate(win)
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    win.annotate_panel.set_point("B", 9.0)
+    win._undo_annotation()
+    assert win.annotate_panel.point("B") == pytest.approx(2.0, abs=1e-6)
+
+
+def test_undo_removes_saved_annotation(win):
+    _enter_annotate(win)
+    rec = win.current
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    win._undo_annotation()
+    store = AnnotationStore(win.cfg.db_path)
+    try:
+        assert store.get(rec.id) is None
+    finally:
+        store.close()
+
+
+def test_existing_annotation_loaded_on_record_switch(win):
+    _enter_annotate(win)
+    rec0 = win.current
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+
+    # 切到另一条
+    win.table.selectRow(1)
+    assert win.current is not None and win.current.id != rec0.id
+    assert win.annotate_panel.point("A") is None
+    # 切回来 → 自动载入
+    win.table.selectRow(win._row_ids.index(rec0.id))
+    assert win.current is not None and win.current.id == rec0.id
+    assert win.annotate_panel.point("A") == pytest.approx(1.0)
+    assert win.annotate_panel.point("B") == pytest.approx(2.0)
+
+
+# ---------------------------------------------------------------- 导出
+def test_export_annotation_table_csv(win, tmp_path: Path):
+    _enter_annotate(win)
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    out = tmp_path / "anno.csv"
+    n = win.export_annotation_rows(out, fmt="csv")
+    assert n == 1
+    text = out.read_text(encoding="utf-8-sig")
+    rows = list(csv.DictReader(text.splitlines()))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["record_id"].count("|") == 3
+    assert row["label_type"] == LABEL_WINDOW
+    assert float(row["win_start"]) == pytest.approx(1.0)
+    assert float(row["win_end"]) == pytest.approx(2.0)
+    assert float(row["window_len_s"]) == pytest.approx(1.0)
+    assert row["annotator"] == win.cfg.reviewer
+    assert row["margin_s"] != ""
+
+
+def test_export_annotation_table_tsv(win, tmp_path: Path):
+    _enter_annotate(win)
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    out = tmp_path / "anno.tsv"
+    assert win.export_annotation_rows(out, fmt="tsv") == 1
+    text = out.read_text(encoding="utf-8")
+    header = text.splitlines()[0]
+    assert "\t" in header
+    assert header.split("\t")[0] == "record_id"
+
+
+def test_export_only_annotated_records(win, tmp_path: Path):
+    _enter_annotate(win)
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    out = tmp_path / "anno.csv"
+    assert win.export_annotation_rows(out, fmt="csv") == 1
+
+
+# ---------------------------------------------------------------- 单条 SAC
+def test_open_single_sac(win):
+    files = sorted(Path(DEMO_DATA_DIR).glob("*.e"))
+    assert files, "demo 数据里没有 SAC"
+    rec = win.load_single_sac(files[0])
+    assert rec is not None
+    assert rec.id.startswith("single|na|")
+    assert rec.id.count("|") == 3
+    assert rec.id in win.rec_by_id
+    assert rec.id in win._row_ids
+    # 同级三分量都挂上了
+    assert set(rec.paths) <= {"e", "n", "z"}
+    assert "e" in rec.paths
+    # 已经在库里了 → 再打开同一条不会重复加行
+    n_rows = win.table.rowCount()
+    win.load_single_sac(files[0])
+    assert win.table.rowCount() == n_rows
+
+
+def test_single_sac_annotation_exports_with_same_id(win, tmp_path):
+    """单条 SAC 标注后能导出，且导出的 record_id 与库里一致（不被 core 重算掉）。"""
+    files = sorted(Path(DEMO_DATA_DIR).glob("*.e"))
+    rec = win.load_single_sac(files[0])
+    assert rec is not None
+    _enter_annotate(win)
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win.annotate_panel.save_btn.click()
+    out = tmp_path / "single.csv"
+    n = win.export_annotation_rows(str(out), "csv")
+    assert n == 1
+    text = out.read_text(encoding="utf-8-sig")
+    assert rec.id in text
+    assert text.splitlines()[1].split(",")[0] == rec.id

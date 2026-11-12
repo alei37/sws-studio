@@ -13,7 +13,8 @@ from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ...core.models import Waveform
-from ..theme import BG1, COLOR_E, COLOR_N, COLOR_Z, FG_DIM, GRID, ACCENT
+from ..theme import (ACCENT, BG1, COLOR_E, COLOR_FAST, COLOR_N, COLOR_SLOW,
+                     COLOR_Z, FG_DIM, GRID, WARN)
 
 pg.setConfigOptions(antialias=True, background=BG1, foreground=FG_DIM)
 
@@ -21,12 +22,18 @@ pg.setConfigOptions(antialias=True, background=BG1, foreground=FG_DIM)
 class WaveformPanel(QWidget):
     windowChanged = Signal(float, float)      # start, end (秒)
     doubleClickSet = Signal(float, str)       # 时间(秒), "start"/"end"
+    clickedAt = Signal(float)                 # 左键单击 → 时间(秒)（标注模式用）
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._wf: Waveform | None = None
         self._guard = False
         self._s_pick: float | None = None
+        # 最近一次单击的修饰键（Qt.KeyboardModifier 组合，int）：
+        # 标注模式据此判定 Shift=强制设 B 点、Ctrl=强制设 A 点。
+        self.last_click_modifiers: int = 0
+        self._anno_a: float | None = None
+        self._anno_b: float | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -72,11 +79,48 @@ class WaveformPanel(QWidget):
 
         self.glw.ci.layout.setSpacing(4)
 
+        # 标注点：A/B 竖线（三个分量都画，E 分量带 "A"/"B" 标签）
+        #         + 派生窗（半透明矩形，只画在 E 分量上）。
+        self._anno_lines: dict[str, list[pg.InfiniteLine]] = {"a": [], "b": []}
+        for i, comp in enumerate(("e", "n", "z")):
+            p = self.plots[comp]
+            for key, color, text in (("a", COLOR_FAST, "A"), ("b", COLOR_SLOW, "B")):
+                pen = pg.mkPen(color, width=1.6)
+                opts = {"position": 0.92, "color": color, "movable": False}
+                if i == 0:
+                    line = pg.InfiniteLine(angle=90, movable=False, pen=pen,
+                                          label=text, labelOpts=opts)
+                else:
+                    line = pg.InfiniteLine(angle=90, movable=False, pen=pen)
+                line.setZValue(18)
+                p.addItem(line)
+                line.setVisible(False)
+                self._anno_lines[key].append(line)
+        self._anno_region = pg.LinearRegionItem(values=(0.0, 1.0), movable=False,
+                                               brush=pg.mkBrush(255, 193, 7, 36),
+                                               pen=pg.mkPen(WARN, width=1,
+                                                            style=Qt.DashLine))
+        self._anno_region.setZValue(6)
+        self._anno_region.setVisible(False)
+        self.plots["e"].addItem(self._anno_region)
+
         # 双击设窗：左键双击 = 把窗起点/终点挪到点击处（离得近的那个边）；
         #            Shift+双击 = 强制设窗终点；Ctrl+双击 = 强制设窗起点。
         self.glw.scene().sigMouseClicked.connect(self._on_scene_clicked)
+        # 单击：标注模式下把当前点设到点击处（只加信号，不影响双击设窗）。
+        self.glw.scene().sigMouseClicked.connect(self._on_scene_clicked_single)
 
     # ------------------------------------------------------------------
+    def _scene_time(self, ev) -> float | None:
+        """场景坐标 → 时间(秒)；点不在任何子图内返回 None。"""
+        pos = ev.scenePos()
+        for comp, p in self.plots.items():
+            vb = p.vb
+            if not vb.sceneBoundingRect().contains(pos):
+                continue
+            return float(vb.mapSceneToView(pos).x())
+        return None
+
     def _on_scene_clicked(self, ev) -> None:
         """场景级双击 → 换算成时间 → 发 doubleClickSet。"""
         if self._wf is None:
@@ -86,22 +130,37 @@ class WaveformPanel(QWidget):
                 return
         except Exception:  # noqa: BLE001
             return
-        pos = ev.scenePos()
-        for comp, p in self.plots.items():
-            vb = p.vb
-            if not vb.sceneBoundingRect().contains(pos):
-                continue
-            x = float(vb.mapSceneToView(pos).x())
-            mods = ev.modifiers()
-            if mods & Qt.KeyboardModifier.ShiftModifier:
-                which = "end"
-            elif mods & Qt.KeyboardModifier.ControlModifier:
-                which = "start"
-            else:
-                start, end = self.get_window()
-                which = "start" if abs(x - start) <= abs(x - end) else "end"
-            self.doubleClickSet.emit(x, which)
+        x = self._scene_time(ev)
+        if x is None:
             return
+        mods = ev.modifiers()
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            which = "end"
+        elif mods & Qt.KeyboardModifier.ControlModifier:
+            which = "start"
+        else:
+            start, end = self.get_window()
+            which = "start" if abs(x - start) <= abs(x - end) else "end"
+        self.doubleClickSet.emit(x, which)
+
+    def _on_scene_clicked_single(self, ev) -> None:
+        """场景级左键单击 → 换算成时间 → 发 clickedAt（标注模式用）。"""
+        if self._wf is None:
+            return
+        try:
+            if ev.double() or ev.button() != Qt.MouseButton.LeftButton:
+                return
+        except Exception:  # noqa: BLE001
+            return
+        x = self._scene_time(ev)
+        if x is None:
+            return
+        try:
+            mods = ev.modifiers()
+            self.last_click_modifiers = int(getattr(mods, "value", mods))
+        except Exception:  # noqa: BLE001
+            self.last_click_modifiers = 0
+        self.clickedAt.emit(x)
 
     # ------------------------------------------------------------------
     def set_waveform(self, wf: Waveform, s_pick: float | None = None,
@@ -142,6 +201,45 @@ class WaveformPanel(QWidget):
         start, end = self.region.getRegion()
         return float(start), float(end)
 
+    # ------------------------------------------------------------------
+    # 标注模式：A/B 点 + 派生窗
+    # ------------------------------------------------------------------
+    def set_annotation(self, point_a: float | None, point_b: float | None,
+                       derived: tuple[float | None, float | None] | None = None) -> None:
+        """画标注点 A/B（竖线 + "A"/"B" 标签）与派生窗（半透明矩形）。
+
+        point_a/point_b: 相对记录起点的秒；None = 不画该点。
+        derived: 派生窗 (起, 止)；None 或含 None = 不画。
+        """
+        self._anno_a = None if point_a is None else float(point_a)
+        self._anno_b = None if point_b is None else float(point_b)
+        for key, val in (("a", self._anno_a), ("b", self._anno_b)):
+            for line in self._anno_lines[key]:
+                if val is None:
+                    line.setVisible(False)
+                else:
+                    line.setPos(val)
+                    line.setVisible(True)
+        if derived is None:
+            self._anno_region.setVisible(False)
+        else:
+            d0, d1 = derived
+            if d0 is None or d1 is None:
+                self._anno_region.setVisible(False)
+            else:
+                d0, d1 = float(d0), float(d1)
+                if d1 < d0:
+                    d0, d1 = d1, d0
+                self._anno_region.setRegion((d0, d1))
+                self._anno_region.setVisible(True)
+
+    def clear_annotation(self) -> None:
+        """清掉标注点与派生窗。"""
+        self.set_annotation(None, None, None)
+
+    def get_annotation(self) -> tuple[float | None, float | None]:
+        return self._anno_a, self._anno_b
+
     def focus_window(self) -> None:
         """把视图缩放到测量窗附近。"""
         start, end = self.get_window()
@@ -159,6 +257,7 @@ class WaveformPanel(QWidget):
         self._wf = None
         for comp in self.curves:
             self.curves[comp].setData([], [])
+        self.clear_annotation()
 
     def _on_region_changed(self) -> None:
         if self._guard:

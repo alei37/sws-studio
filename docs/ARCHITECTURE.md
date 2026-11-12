@@ -253,3 +253,23 @@ class MyEngine(Engine):
 
 **PySide6 6.9.2 坑**：`QComboBox.findData((lo, hi))` 对**模块级常量 tuple** 返回 -1
 （字面量 tuple 正常）⇒ 频带下拉改用「遍历 `itemData` 比对」的下标法。
+
+### 3.8 标注模式（v0.8）
+
+- **核心层** `core/annotation.py`（独立于 Qt）：`Annotation` dataclass（record_id / label_type /
+  point_a / point_b / win_start / win_end / null_flag / confidence / note / annotator /
+  created_at / updated_at）+ `derived_window(margin_s)`；`AnnotationStore`（同库 `annotations` 表，
+  record_id 唯一，`upsert/get/all/delete`）；`build_rows(records, annotations, margin_s=0.10)`
+  + `EXPORT_COLUMNS`（23 列）+ `write_table(rows, path, fmt)`（csv/tsv，CSV 用 utf-8-sig）。
+  口径与字段定义见 [ANNOTATION_CONTRACT.md](ANNOTATION_CONTRACT.md)。
+- **UI 层**：`ui/widgets/annotate_panel.py`（纯展示 + 信号 `draftChanged / willChange /
+  saveRequested / clearRequested / undoRequested`）；`WaveformPanel` 增 `clickedAt(float)`、
+  `set_annotation/clear_annotation/get_annotation`、`_scene_time(ev)`；
+  `MainWindow` 增 `mode_combo`、`anno_store`、`_anno_undo`、`_install_key_filter`（app 级
+  `eventFilter`，因为 `QShortcut` 区分不出修饰键）、`_on_wave_clicked`、`_nudge_current_point`、
+  `_save_annotation/_clear_annotation/_undo_annotation`、`load_single_sac/open_single_sac`、
+  `export_annotation_rows/export_annotation_table`。
+- **数据流**：波形点击 → 面板点值 → `current_annotation()` → SQLite → 导出器 →
+  `build_rows` 拼 23 列（其中 `record_id` 由 core 按 SAC 路径回填 `<lineage>|<period>|<台站>|<basename>`，
+  保证与扫描出的 id 可 join）。
+- **测试**：`tests/test_annotation.py`（19）+ `tests/test_annotate_gui.py`（23）⇒ 全套 98 项。

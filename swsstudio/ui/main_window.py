@@ -19,10 +19,11 @@ import json
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -49,6 +50,7 @@ from ..config import (
     DEMO_DATA_DIR,
     AppConfig,
 )
+from ..core.annotation import AnnotationStore, build_rows, write_table
 from ..core.catalog import best_grade, load_nograde_tsv
 from ..core.catalog import scan_workspace
 from ..core.engines import all_engines, discover_external, get_engine
@@ -61,13 +63,58 @@ from ..core.preprocess import preprocess_components
 from ..core.queue import (REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue,
                            lineage_rank, load_queue)
 from ..core.review_store import ReviewStore
-from ..core.sacio import load_record
+from ..core.sacio import guess_s_pick, load_record, read_header_fast
 from . import theme as T
+from .widgets.annotate_panel import AnnotatePanel
 from .widgets.result_panel import ResultPanel
 from .widgets.waveform_panel import WaveformPanel
 from .workers import MeasureThread, ScanThread
 
 LOG = logging.getLogger(__name__)
+
+MODE_MEASURE = "measure"
+MODE_ANNOTATE = "annotate"
+
+# 修饰键位掩码（PySide6 6.9 的 Qt 枚举不是 IntEnum ⇒ 取 .value 当整数用）
+SHIFT_MOD = int(Qt.KeyboardModifier.ShiftModifier.value)
+CTRL_MOD = int(Qt.KeyboardModifier.ControlModifier.value)
+
+# 连续同类改动在撤销栈里合并成一步（spin/note/conf/type/margin/null/nudge）
+_ANNO_COALESCE_TAGS = frozenset({"type", "spin_a", "spin_b", "margin",
+                                  "conf", "note", "null", "nudge"})
+
+
+class _KeyFilter(QObject):
+    """app 级事件过滤器：把方向键 / Ctrl+Z 交给 MainWindow 处理。
+
+    为什么不用 QShortcut：装 "Left" 快捷键时，Ctrl+Left / Shift+Left **也会**
+    触发它（QShortcut 分不清修饰键），没法做"标注模式微调 / 测量模式切记录"。
+    app 级过滤器能拿到 `event.modifiers()`，且在快捷键之前拿到事件。
+    """
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._win_ref = None
+
+    def set_window(self, win) -> None:
+        import weakref
+        self._win_ref = weakref.ref(win) if win is not None else None
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        ref = self._win_ref
+        win = ref() if ref is not None else None
+        if win is None:
+            return False
+        try:
+            return bool(win._handle_key_event(obj, event))
+        except Exception:  # noqa: BLE001
+            LOG.exception("按键处理失败")
+            return False
+
+
+_KEY_FILTER: _KeyFilter | None = None
+_KEY_FILTER_APP = None
+
 
 
 class MainWindow(QMainWindow):
@@ -85,6 +132,13 @@ class MainWindow(QMainWindow):
         self.demo_truth: dict[str, dict] = self._load_demo_truth()
         self.current: Record | None = None
         self.current_wf = None
+        self.current_s_pick: float | None = None
+        # ---- 标注模式 ----
+        self.anno_store = AnnotationStore(self.cfg.db_path)
+        self._anno_undo: dict[str, list[dict]] = {}     # record_id → 撤销栈
+        self._anno_ids: set[str] = {a.record_id for a in self.anno_store.all()}
+        self._mode = MODE_MEASURE
+        self._last_key_event = None                     # 同一按键事件的传播副本护栏
         self._measure_thread: MeasureThread | None = None
         self._auto_pending = False          # 上一次测量期间还有待测请求（换记录/改窗）
         self._scan_thread: ScanThread | None = None
@@ -101,6 +155,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_menus()
         self._install_shortcuts()
+        self._install_key_filter()
         self._refresh_engines()
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
@@ -165,6 +220,18 @@ class MainWindow(QMainWindow):
         self.tlag_spin.setValue(self.cfg.tlag_max)
         self.tlag_spin.setSuffix(" s")
         bar1.addWidget(self.tlag_spin)
+
+        bar1.addSpacing(10)
+        bar1.addWidget(QLabel("模式"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("测量", MODE_MEASURE)
+        self.mode_combo.addItem("标注", MODE_ANNOTATE)
+        self.mode_combo.setToolTip(
+            "测量：原 v0.7 行为（双击设窗、Space 测量、←/→ 切记录）\n"
+            "标注：单击设标注点（A/B），Shift=强制 B，Ctrl=强制 A；\n"
+            "      ←/→ 微调当前点 ±0.01 s（Shift ±0.1 s），Ctrl+←/→ 切记录，Ctrl+Z 撤销")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        bar1.addWidget(self.mode_combo)
 
         bar1.addStretch(1)
         self.auto_ev_check = QCheckBox("选中即自动 EV（快内核）")
@@ -305,9 +372,9 @@ class MainWindow(QMainWindow):
         opts.addStretch(1)
         lay.addLayout(opts)
 
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
-            ["台站", "事件", "期", "血缘", "S(s)", "MFAST", "φ(°)", "δt(ms)", "判定"])
+            ["台站", "事件", "期", "血缘", "S(s)", "MFAST", "φ(°)", "δt(ms)", "判定", "标注"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -349,9 +416,19 @@ class MainWindow(QMainWindow):
         self.wave_panel = WaveformPanel()
         self.wave_panel.windowChanged.connect(self._on_window_dragged)
         self.wave_panel.doubleClickSet.connect(self._on_double_click_set)
+        self.wave_panel.clickedAt.connect(self._on_wave_clicked)
         v_split.addWidget(self.wave_panel)
         self.result_panel = ResultPanel()
         v_split.addWidget(self.result_panel)
+        # 标注面板（标注模式才显示）
+        self.annotate_panel = AnnotatePanel()
+        self.annotate_panel.setVisible(False)
+        self.annotate_panel.draftChanged.connect(self._on_anno_draft_changed)
+        self.annotate_panel.willChange.connect(self._on_anno_will_change)
+        self.annotate_panel.saveRequested.connect(self._save_annotation)
+        self.annotate_panel.clearRequested.connect(self._clear_annotation)
+        self.annotate_panel.undoRequested.connect(self._undo_annotation)
+        v_split.addWidget(self.annotate_panel)
         v_split.setSizes([430, 430])
         lay.addWidget(v_split, 1)
 
@@ -372,6 +449,15 @@ class MainWindow(QMainWindow):
         act_export_view = QAction("导出当前视图 CSV…", self)
         act_export_view.triggered.connect(self.export_view_csv)
         m_file.addAction(act_export_view)
+        m_file.addSeparator()
+        act_single = QAction("打开单条 SAC…", self)
+        act_single.setToolTip("只读打开单条 SAC（自动找同名的 .e/.n/.z），可直接标注")
+        act_single.triggered.connect(self.open_single_sac)
+        m_file.addAction(act_single)
+        act_export_anno = QAction("导出标注表…", self)
+        act_export_anno.triggered.connect(self.export_annotation_table)
+        m_file.addAction(act_export_anno)
+        m_file.addSeparator()
         act_save_cfg = QAction("保存当前设置", self)
         act_save_cfg.triggered.connect(lambda: self._save_config(silent=False))
         m_file.addAction(act_save_cfg)
@@ -406,19 +492,33 @@ class MainWindow(QMainWindow):
         m_help.addAction(act_about)
 
     def _install_shortcuts(self) -> None:
+        # 注意：方向键（←/→）**不在这里**装 QShortcut —— QShortcut 分不清修饰键
+        # （装 "Left" 时 Ctrl+Left / Shift+Left 也会触发它），没法做"标注模式微调 /
+        # 测量模式切记录"。方向键统一由 app 级事件过滤器 _handle_key_event 处理。
         for keys, slot in (
-            (("Space",), lambda: self.run_measure()),
+            (("Space",), self._space_measure),
             (("1", "P"), lambda: self.set_decision(DECISION_PASS)),
             (("2", "F"), lambda: self.set_decision(DECISION_FAIL)),
             (("3", "U"), lambda: self.set_decision(DECISION_FLAG)),
-            (("Left",), lambda: self.move_record(-1)),
-            (("Right",), lambda: self.move_record(1)),
             (("W",), lambda: self.wave_panel.focus_window()),
             (("R",), lambda: self.wave_panel.reset_zoom()),
         ):
             for key in keys:
                 sc = QShortcut(QKeySequence(key), self)
                 sc.activated.connect(slot)
+
+    def _install_key_filter(self) -> None:
+        """装 app 级事件过滤器（方向键 / Ctrl+Z）。整个进程只装一次。"""
+        global _KEY_FILTER, _KEY_FILTER_APP
+        app = QApplication.instance()
+        if app is None:
+            return
+        if _KEY_FILTER is None or _KEY_FILTER_APP is not app:
+            _KEY_FILTER = _KeyFilter(app)
+            _KEY_FILTER_APP = app
+        # 幂等：同一个过滤器重复安装不会叠加（关窗时摘掉过，这里补回来）
+        app.installEventFilter(_KEY_FILTER)
+        _KEY_FILTER.set_window(self)
 
     # ==================================================================
     # 数据加载
@@ -544,12 +644,16 @@ class MainWindow(QMainWindow):
             "" if not best else f"{float(best.get('phi_deg', 0)):.1f}",
             "" if not best else f"{float(best.get('dt_s', 0)) * 1000:.0f}",
             DECISION_LABELS.get(decision, decision),
+            "✓" if rec.id in getattr(self, "_anno_ids", ()) else "—",
         ]
         for col, v in enumerate(vals):
             item = QTableWidgetItem(str(v))
             if col == 8:
                 item.setForeground(QColor(self._decision_color(decision)))
                 item.setTextAlignment(Qt.AlignCenter)
+            if col == 9:
+                item.setTextAlignment(Qt.AlignCenter)
+                item.setForeground(QColor(T.OK if v == "✓" else T.FG_DIM))
             if col == 5 and not best:
                 # 历史 MFAST 没出测量 ⇒ 列内给短码 + tooltip 说清原因
                 info = self._nograde.get((rec.lineage or "", rec.station, rec.basename))
@@ -751,6 +855,8 @@ class MainWindow(QMainWindow):
             self.current_wf = None
             self.wave_panel.clear()
             self.result_panel.clear()
+            self.annotate_panel.set_context(None, None)
+            self.annotate_panel.load_annotation(None)
             self.header_label.setText(f"{rec.station} {rec.event} — 读取失败")
             self.measure_hint.setText(f"读取波形失败：{exc}")
             return
@@ -765,8 +871,11 @@ class MainWindow(QMainWindow):
             default_win = (max(0.0, dur * 0.2), min(dur, dur * 0.2 + 2.5))
         self._current_win = default_win
         self._redraw_waveforms(wf, s_pick, default_win)
-        self.measure_hint.setText(
-            "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
+        if not self._annotate_mode():
+            self.measure_hint.setText(
+                "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
+        # 标注：切记录时自动载入该记录已有标注
+        self._load_annotation_for_current()
 
         meta = rec.meta or {}
         ms = f"{rec.station}  {self._event_label(rec)}"
@@ -854,6 +963,348 @@ class MainWindow(QMainWindow):
         if end <= start:
             end = start + 0.1
         self.wave_panel.set_window(start, end)
+
+    # ==================================================================
+    # 标注模式（契约 docs/ANNOTATION_CONTRACT.md §3）
+    # ==================================================================
+    def _annotate_mode(self) -> bool:
+        return self._mode == MODE_ANNOTATE
+
+    def _space_measure(self) -> None:
+        """Space：只有测量模式才触发测量（标注模式不测量）。"""
+        if self._annotate_mode():
+            self.status_left.setText("标注模式：Space 不触发测量")
+            return
+        self.run_measure()
+
+    @staticmethod
+    def _focus_is_text_editor() -> bool:
+        """当前焦点是不是文本框（输入框 / spinbox 的行编辑）。"""
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        if isinstance(fw, QLineEdit):
+            return True
+        return fw.metaObject().className() in ("QTextEdit", "QPlainTextEdit")
+
+    def _handle_key_event(self, obj, event) -> bool:
+        """app 级事件过滤器：方向键 + Ctrl+Z。
+
+        测量模式：←/→ 切记录（与 v0.7 完全一致 —— 原来的 QShortcut 对任何修饰键都触发）。
+        标注模式：←/→ 微调当前点 ±0.01 s（Shift ±0.1 s）；Ctrl+←/→ 仍切记录；
+                  Ctrl+Z 撤销（焦点在文本框时交给文本框自己的撤销）。
+        """
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        if not (isinstance(obj, QWidget) and obj.window() is self):
+            return False
+        if event is self._last_key_event:
+            return True        # 同一按键事件向父控件传播的副本 —— 忽略
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self._last_key_event = event
+            step = -1 if key == Qt.Key.Key_Left else 1
+            if self._annotate_mode() and not ctrl:
+                if self._focus_is_text_editor():
+                    return False       # 输入框自己处理光标移动 / spin 步进
+                self._nudge_current_point((0.1 if shift else 0.01) * step)
+            else:
+                self.move_record(step)
+            return True
+        if key == Qt.Key.Key_Z and ctrl:
+            if not self._annotate_mode():
+                return False
+            if self._focus_is_text_editor():
+                return False           # 文本框原生撤销优先
+            self._last_key_event = event
+            self._undo_annotation()
+            return True
+        return False
+
+    # ---- 模式切换 ----
+    def _on_mode_changed(self, idx: int) -> None:
+        mode = self.mode_combo.itemData(idx) or MODE_MEASURE
+        self._mode = mode
+        anno = mode == MODE_ANNOTATE
+        self.annotate_panel.setVisible(anno)
+        self.result_panel.setVisible(not anno)
+        if anno:
+            self._load_annotation_for_current()
+            self.measure_hint.setText(
+                "标注模式：单击波形设当前点（A/B）；Shift+单击强制 B，Ctrl+单击强制 A；"
+                "←/→ 微调 ±0.01 s（Shift ±0.1 s）；Ctrl+←/→ 切记录；Ctrl+Z 撤销。")
+        else:
+            self.wave_panel.clear_annotation()
+            self.measure_hint.setText(
+                "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
+
+    # ---- 标注点 ----
+    def _on_wave_clicked(self, t: float) -> None:
+        """标注模式：左键单击把当前点设到点击处；Shift=强制 B，Ctrl=强制 A。"""
+        if not self._annotate_mode():
+            return
+        if self.current_wf is None:
+            return
+        dur = float(self.current_wf.t[-1])
+        t = max(0.0, min(float(t), dur))
+        mods = self.wave_panel.last_click_modifiers
+        if mods & SHIFT_MOD:
+            which = "B"
+        elif mods & CTRL_MOD:
+            which = "A"
+        else:
+            which = self.annotate_panel.current_point()
+        self.annotate_panel.set_point(which, t)
+        self.status_left.setText(f"标注点 {which} = {t:.2f} s（相对记录起点）")
+
+    def _nudge_current_point(self, delta: float) -> None:
+        """微调当前标注点 ±delta 秒。"""
+        if not self._annotate_mode() or self.current is None:
+            return
+        which = self.annotate_panel.current_point()
+        self.annotate_panel.nudge(which, delta)
+        val = self.annotate_panel.point(which)
+        self.status_left.setText(
+            f"标注点 {which} → {val:.2f} s（相对记录起点）" if val is not None else "标注点未设置")
+
+    def _on_anno_draft_changed(self) -> None:
+        self._update_annotation_graphics()
+
+    def _update_annotation_graphics(self) -> None:
+        if not self._annotate_mode():
+            self.wave_panel.clear_annotation()
+            return
+        panel = self.annotate_panel
+        self.wave_panel.set_annotation(panel.point("A"), panel.point("B"),
+                                       panel.derived_window())
+
+    def _load_annotation_for_current(self) -> None:
+        """切记录时自动载入该记录已有标注。"""
+        rec = self.current
+        ann = self.anno_store.get(rec.id) if rec is not None else None
+        dur = None
+        if self.current_wf is not None:
+            try:
+                dur = float(self.current_wf.t[-1])
+            except Exception:  # noqa: BLE001
+                dur = None
+        self.annotate_panel.set_context(dur, self.current_s_pick)
+        self.annotate_panel.load_annotation(ann)
+
+    # ---- 撤销栈 ----
+    def _on_anno_will_change(self, tag: str) -> None:
+        self._push_undo(tag)
+
+    def _push_undo(self, tag: str) -> None:
+        rec = self.current
+        if rec is None:
+            return
+        stack = self._anno_undo.setdefault(rec.id, [])
+        if stack and stack[-1]["tag"] == tag and tag in _ANNO_COALESCE_TAGS:
+            return           # 同类连续改动合并成一步（保留最早的快照）
+        stack.append({
+            "tag": tag,
+            "draft": self.annotate_panel.snapshot(),
+            "stored": self.anno_store.get(rec.id),
+        })
+        if len(stack) > 200:
+            stack.pop(0)
+
+    @staticmethod
+    def _same_annotation(a, b) -> bool:
+        if a is None or b is None:
+            return a is None and b is None
+        return (a.label_type == b.label_type and a.point_a == b.point_a
+                and a.point_b == b.point_b and a.win_start == b.win_start
+                and a.win_end == b.win_end
+                and bool(a.null_flag) == bool(b.null_flag)
+                and a.confidence == b.confidence
+                and (a.note or "") == (b.note or ""))
+
+    # ---- 保存 / 清除 / 撤销 ----
+    def _save_annotation(self) -> None:
+        rec = self.current
+        if rec is None:
+            self.status_left.setText("先选一条记录再保存标注")
+            return
+        self._push_undo("save")
+        ann = self.annotate_panel.current_annotation(rec.id, annotator=self.cfg.reviewer)
+        try:
+            saved = self.anno_store.upsert(ann)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "保存标注失败", str(exc))
+            return
+        self._anno_ids.add(rec.id)
+        self.annotate_panel.mark_saved(True)
+        self._update_row_annotation(rec.id)
+        self.status_left.setText(
+            f"已保存标注 {rec.id} · {saved.label_type} · 标注人 {saved.annotator}")
+
+    def _clear_annotation(self) -> None:
+        rec = self.current
+        if rec is None:
+            return
+        self._push_undo("clear")
+        try:
+            self.anno_store.delete(rec.id)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "清除标注失败", str(exc))
+            return
+        self._anno_ids.discard(rec.id)
+        self.annotate_panel.load_annotation(None)
+        self._update_row_annotation(rec.id)
+        self.status_left.setText(f"已清除标注 {rec.id}")
+
+    def _undo_annotation(self) -> None:
+        rec = self.current
+        if rec is None:
+            return
+        stack = self._anno_undo.get(rec.id) or []
+        if not stack:
+            self.status_left.setText("没有可撤销的标注操作")
+            return
+        snap = stack.pop()
+        stored = snap.get("stored")
+        cur = self.anno_store.get(rec.id)
+        if not self._same_annotation(stored, cur):
+            try:
+                if stored is None:
+                    self.anno_store.delete(rec.id)
+                else:
+                    self.anno_store.upsert(stored)
+            except Exception:  # noqa: BLE001
+                LOG.exception("撤销标注（回滚库）失败")
+        if stored is None:
+            self._anno_ids.discard(rec.id)
+        else:
+            self._anno_ids.add(rec.id)
+        self.annotate_panel.restore(snap.get("draft") or {})
+        self.annotate_panel.mark_saved(stored is not None)
+        self._update_row_annotation(rec.id)
+        self.status_left.setText("已撤销一步标注操作")
+
+    def _update_row_annotation(self, record_id: str) -> None:
+        row = None
+        for i, rid in enumerate(getattr(self, "_row_ids", []) or []):
+            if rid == record_id:
+                row = i
+                break
+        if row is None:
+            return
+        item = self.table.item(row, 9)
+        if item is None:
+            item = QTableWidgetItem("")
+            self.table.setItem(row, 9, item)
+        item.setText("✓" if record_id in self._anno_ids else "—")
+        item.setTextAlignment(Qt.AlignCenter)
+
+    # ---- 打开单条 SAC（只读） ----
+    def open_single_sac(self) -> None:
+        """菜单：打开单条 SAC（只读）。"""
+        roots = list(getattr(self.cfg, "data_roots", []) or [])
+        start = str(roots[0]) if roots else "/mnt/wdblue3t/cut_m95"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开单条 SAC", start, "SAC (*.e *.n *.z);;All files (*)")
+        if not path:
+            return
+        rec = self.load_single_sac(path)
+        if rec is not None:
+            self.status_left.setText(f"已打开单条 SAC：{rec.id}")
+
+    def load_single_sac(self, path: str | Path) -> Record | None:
+        """把单条 SAC 变成一条 Record 塞进 rec_by_id / 表格（只读）。
+
+        record_id = single|<na>|<STA>|<basename>
+        同级同名 .e/.n/.z 一起挂上；S 拾取取头段 t5 → t0 → t6。
+        """
+        p = Path(path)
+        if not p.exists():
+            self.status_left.setText(f"文件不存在：{p}")
+            return None
+        base = p.with_suffix("") if p.suffix.lower() in (".e", ".n", ".z") else p
+        paths: dict[str, Path] = {}
+        for c in ("e", "n", "z"):
+            cand = base.with_suffix("." + c)
+            if cand.exists():
+                paths[c] = cand
+        if not paths:
+            paths = {p.suffix.lower().lstrip(".") or "e": p}
+        hdr: dict = {}
+        try:
+            hdr = read_header_fast(next(iter(paths.values())))
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("读 SAC 头段失败 %s: %s", p, exc)
+        parts = base.name.split(".")
+        if len(parts) >= 2:
+            station = parts[-1]
+            event = ".".join(parts[:-1])
+        else:
+            station = (str(hdr.get("kstnm") or "na")).strip() or "na"
+            event = base.name
+        s_pick = None
+        try:
+            s_pick = guess_s_pick(hdr)
+        except Exception:  # noqa: BLE001
+            s_pick = None
+        meta = {k: hdr.get(k) for k in ("delta", "npts", "b", "e", "t0", "t5", "t6",
+                                        "stla", "stlo", "stel", "knetwk", "kstnm")
+                if hdr.get(k) is not None}
+        rec = Record(
+            id=f"single|na|{station}|{base.name}",
+            station=station,
+            basename=base.name,
+            paths=paths,
+            event=event,
+            lineage="single",
+            period="na",
+            s_pick=s_pick,
+            meta=meta,
+            source=str(p),
+        )
+        if rec.id not in self.rec_by_id:
+            self.rec_by_id[rec.id] = rec
+            self.records.append(rec)
+            self._append_row(rec)
+            self._apply_filter()
+        self._select_record_by_id(rec.id)
+        return rec
+
+    def _select_record_by_id(self, record_id: str) -> None:
+        try:
+            row = self._row_ids.index(record_id)
+        except ValueError:
+            return
+        self.table.selectRow(row)
+        rec = self.rec_by_id.get(record_id)
+        if rec is not None and rec is not self.current:
+            self.select_record(rec)
+
+    # ---- 导出标注表 ----
+    def export_annotation_table(self) -> None:
+        """菜单：导出标注表（CSV / TSV）。"""
+        default = str(Path(self.cfg.db_path).with_name("annotation_export.csv"))
+        path, filt = QFileDialog.getSaveFileName(
+            self, "导出标注表", default, "CSV (*.csv);;TSV (*.tsv)")
+        if not path:
+            return
+        low = (filt or "").lower()
+        fmt = "tsv" if (".tsv" in low or path.lower().endswith(".tsv")) else "csv"
+        try:
+            n = self.export_annotation_rows(path, fmt=fmt)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        QMessageBox.information(self, "导出完成", f"已导出 {n} 条标注 → {path}")
+
+    def export_annotation_rows(self, path: str | Path, fmt: str = "csv") -> int:
+        """导出标注表（无弹窗核心实现）；返回写出的行数。"""
+        anns = self.anno_store.all()
+        rows = build_rows(self.rec_by_id, anns,
+                           margin_s=self.annotate_panel.margin_s())
+        return write_table(rows, path, fmt=fmt)
 
     # ==================================================================
     # 频带 / 内核
@@ -1390,6 +1841,19 @@ class MainWindow(QMainWindow):
             pass
         try:
             self.store.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.anno_store.close()
+        except Exception:  # noqa: BLE001
+            pass
+        # 摘掉 app 级键盘过滤器（否则会一直持有已关闭窗口）
+        try:
+            if _KEY_FILTER is not None:
+                _KEY_FILTER.set_window(None)
+                app = QApplication.instance()
+                if app is not None and _KEY_FILTER_APP is app:
+                    app.removeEventFilter(_KEY_FILTER)
         except Exception:  # noqa: BLE001
             pass
         super().closeEvent(event)

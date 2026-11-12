@@ -106,7 +106,17 @@ def main(argv: list[str] | None = None) -> int:
     win.engine_combo.setCurrentIndex(sel)
     print(f"[realcheck] 内核: {win.engine_combo.currentText()}")
 
-    hist = rec.mfast[0] if rec.mfast else None
+    # ⚠ 同一条记录可能有**两套历史值**：生产 AB 表（mfast_ab_measurements.tsv）与
+    # 全评级表（mfast_all_grades.tsv，按 (台,事件) 去重 + 同级取 lambdamax 最大）。
+    # 实测 3859 条双来源记录里 15.4 % 两值差 >10°（p90 23°、max 90°）⇒ 不能盲取 [0]。
+    # 这里取 lambdamax 最大的那条（与全评级表口径一致），并打印全部候选。
+    hist_all = list(rec.mfast or [])
+    hist = max(hist_all, key=lambda h: h.get("lambdamax") or 0.0) if hist_all else None
+    if len(hist_all) > 1:
+        print(f"[realcheck] 历史 MFAST 候选 {len(hist_all)} 条：")
+        for h in hist_all:
+            print(f"    φ={h['phi_deg']:+.1f}° dt={h['dt_s']:.3f}s {h.get('grade','')} "
+                  f"lam={h.get('lambdamax', 0):.2f}")
     print(f"[realcheck] 历史 MFAST: {hist}")
 
     win.run_measure()
@@ -134,12 +144,23 @@ def main(argv: list[str] | None = None) -> int:
                         and best.artifacts.get("e_rec") is not None)
     print(f"[realcheck] artifacts: {'ok' if artifacts_ok else '缺失'}")
 
-    if hist:
-        dphi = abs(((best.phi_deg - hist["phi_deg"]) + 90) % 180 - 90)
-        ddt = abs(best.dt_s - hist["dt_s"])
-        print(f"[realcheck] vs 历史: |dphi|={dphi:.2f}°  |ddt|={ddt * 1000:.1f} ms")
-        if dphi > 2.0 or ddt > 0.010:
-            print("[realcheck] 警告：与历史 tsv 不一致（详见上面数值）")
+    if hist_all:
+        # 复现性判据：本次生产链测量是否复现了**任意一条**历史值。
+        # （同记录两套历史值可差 26°，用固定取法会误报；见上方候选表。）
+        def _dphi(h):
+            return abs(((best.phi_deg - h["phi_deg"]) + 90) % 180 - 90)
+
+        hits = [h for h in hist_all if _dphi(h) <= 2.0 and abs(best.dt_s - h["dt_s"]) <= 0.010]
+        best_h = min(hist_all, key=lambda h: (_dphi(h), abs(best.dt_s - h["dt_s"])))
+        dphi = _dphi(best_h)
+        ddt = abs(best.dt_s - best_h["dt_s"])
+        print(f"[realcheck] vs 最接近的历史值 "
+              f"(φ={best_h['phi_deg']:+.1f}° dt={best_h['dt_s']:.3f}s): "
+              f"|dphi|={dphi:.2f}°  |ddt|={ddt * 1000:.1f} ms")
+        if not hits:
+            print("[realcheck] 警告：本次测量没有复现任何一条历史值")
+        else:
+            print(f"[realcheck] 复现历史值 {len(hits)}/{len(hist_all)} 条（判据 |dphi|≤2° 且 |ddt|≤10 ms）")
 
     Path(args.shot).parent.mkdir(parents=True, exist_ok=True)
     win.grab().save(args.shot)
