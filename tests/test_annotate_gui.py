@@ -493,3 +493,42 @@ def test_right_panel_can_shrink_to_narrow(win):
     total = sum(h.sizes())
     h.setSizes([total - 260, 260])
     assert h.sizes()[1] <= 300, h.sizes()
+
+
+# ---------------------------------------------------------------- 历史 MFAST 回放（v0.11.4）
+def test_history_mfast_shown_without_running_engine(win, tmp_path: Path):
+    """有历史 .res 时：选中记录就摆出结果 + 自选窗，且**不**自动跑 EV。"""
+    from test_history import _res_line, _write_res
+
+    root = tmp_path / "mfast_in"
+    win.cfg.mfast_root = str(root)
+    win.cfg.default_window_pre, win.cfg.default_window_post = 0.5, 0.9
+    rec = win.records[0]
+    _write_res(root, rec.station, f"{rec.event}.1-8.fb1.11月.res", [
+        _res_line(rec.event, wbeg=rec.s_pick - 1.4, wend=rec.s_pick - 0.2,
+                  phi=42.0, tlag=0.07, band_lo=1.0, band_hi=8.0),
+    ])
+    win.select_record(rec)
+    assert win._history_record_id == rec.id
+    rows = win._latest_by_record[rec.id]
+    assert rows and rows[0].mode == "history"
+    assert win.result_panel.table.rowCount() >= 1
+    assert "历史" in win.result_panel.source_label.text()
+    assert win.wave_panel._mfast_windows, "历史 MFAST 自选窗应画在波形上"
+
+
+def test_history_mfast_skips_auto_ev(win, tmp_path: Path):
+    """有历史结果时不再自动跑 EV（否则会把 MFAST 结果顶掉）。"""
+    from test_history import _res_line, _write_res
+
+    root = tmp_path / "mfast_in"
+    win.cfg.mfast_root = str(root)
+    rec = win.records[0]
+    _write_res(root, rec.station, f"{rec.event}.1-8.fb1.11月.res", [
+        _res_line(rec.event, wbeg=rec.s_pick - 1.0, wend=rec.s_pick + 0.4,
+                  phi=10.0, tlag=0.05, band_lo=1.0, band_hi=8.0),
+    ])
+    win.select_record(rec)
+    win.auto_ev_check.setChecked(True)
+    win._auto_measure()
+    assert win._measure_thread is None, "有历史结果时不该启动 EV 线程"

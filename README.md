@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 109 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 126 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -212,7 +212,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 109 passed
+.venv/bin/python -m pytest -q                 # 126 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -356,7 +356,22 @@ GUI 跑完 MFAST 后会把**每个滤波带的自选窗**画成**橙色虚线带
 ⚠ EV 与 MFAST **不可互相当真值**：同一条记录实测 φ 差可达 90°/180°（窗与滤波带不同、SC91 单窗 vs
 多带聚类），EV 只用来快速判断「这段波形有没有分裂」。
 
-### 3.8 主题（浅色默认 / 深色可选）
+### 3.8 审核 MFAST 结果（不用重跑）
+
+生产跑过的记录，MFAST 的窗、滤波带、φ、δt、评级都留在
+`/mnt/wdblue3t/mfast_in/<血缘>/<STA>/*.res` 里。GUI 选中记录时会**直接把这些读出来**画在界面上：
+
+- 波形上橙色虚线带 = MFAST 当时用的窗；
+- 页签上方「当前显示：MFAST 生产链 · 历史 .res · 评级 ACl · φ=19.0° · δt=55 ms」；
+- 「测量」页签逐带列出（可有多条滤波带，A 级排最前）；
+- 质点运动 / 快慢波用它的 φ/δt 现算（纯线性代数，**不跑程序**，每条 2–4 ms）。
+
+⇒ 审核是**瞬时**的，可以连续刷记录。要验证可重复性/换参数，按 `Ctrl+M` 用当前窗重跑一次
+（3–10 s），结果会作为新的一行并列显示。
+
+有历史结果时**不会**再自动跑 EV 预览（否则会把 MFAST 结果顶掉）；想看 EV 就手动测量时选 EV。
+
+### 3.9 主题（浅色默认 / 深色可选）
 
 默认**浅色（白底）**；菜单「**视图 → 主题 → 浅色（白底）/ 深色**」即时切换（不用重启），
 设置写进 `~/.config/swsstudio/config.json` 的 `theme`，下次启动沿用。

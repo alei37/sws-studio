@@ -253,3 +253,10 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 目的：EV 是选中记录时自动跑的快速预览（~0.01 s），**不是** MFAST；MFAST 需 `Ctrl+M`
   或点「测量」（3–10 s/条）。
 - 菜单「视图 → 用 MFAST 重测当前记录（Ctrl+M）」；测量中再按会排队（结束后补测）。
+
+### 2.15 历史 MFAST 回放（v0.11.4）
+
+- 选中记录 → 若 `mfast_root/<血缘>/<STA>/<event>*.res` 存在，立即读盘显示（2–4 ms/条）：
+  自选窗（橙色虚线带）+ 测量表逐带行 + 用其 φ/δt 现算的快慢波/质点运动。
+- 「当前显示」标签标注 `历史 .res`，与 `Ctrl+M` 重算的行区分开。
+- 有历史结果时不自动跑 EV；`Ctrl+M` 仍在（重算并并列一行）。

@@ -64,6 +64,8 @@ from ..core.preprocess import preprocess_components
 from ..core.queue import (REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue,
                            lineage_rank, load_queue)
 from ..core.review_store import ReviewStore
+from ..core.history import build_measurements as build_history, find_rows as find_history_rows
+from ..core.history import summarize as summarize_history
 from ..core.sacio import guess_s_pick, load_record, read_header_fast
 from . import theme as T
 from .widgets.annotate_panel import AnnotatePanel
@@ -149,7 +151,8 @@ class MainWindow(QMainWindow):
         self._mode = MODE_MEASURE
         self._last_key_event = None                     # 同一按键事件的传播副本护栏
         self._measure_thread: MeasureThread | None = None
-        self._auto_pending = False          # 上一次测量期间还有待测请求（换记录/改窗）
+        self._auto_pending = False
+        self._history_record_id: str | None = None   # 当前显示的是历史 .res 结果          # 上一次测量期间还有待测请求（换记录/改窗）
         self._scan_thread: ScanThread | None = None
         self._pending_scan: tuple[list[str], str | None, str] | None = None
         self._latest_by_record: dict[str, list] = {}
@@ -953,6 +956,8 @@ class MainWindow(QMainWindow):
         self._load_annotation_for_current()
         # 切记录先清掉上一条的 MFAST 自选窗
         self.wave_panel.clear_mfast_windows()
+        # 历史 MFAST（盘上 .res）——审核用：瞬时、不重跑
+        self._show_history_mfast(rec, wf)
 
         meta = rec.meta or {}
         ms = f"{rec.station}  {self._event_label(rec)}"
@@ -1520,6 +1525,35 @@ class MainWindow(QMainWindow):
         if not self.auto_ev_check.isChecked() and getattr(self, "_auto_timer", None):
             self._auto_timer.stop()
 
+    def _show_history_mfast(self, rec: Record, wf) -> int:
+        """把盘上 ``.res`` 里的历史 MFAST 结果直接摆到界面上（不重跑）。
+
+        返回摆出来的条数（0 = 没有历史结果，退回自动 EV 预览）。
+        """
+        self._history_record_id = None
+        root = getattr(self.cfg, "mfast_root", None)
+        if not root:
+            return 0
+        try:
+            rows = find_history_rows(root, rec.lineage, rec.station, rec.event)
+            if not rows:
+                return 0
+            hist = build_history(wf, rows)
+        except Exception:  # noqa: BLE001 — 历史结果读失败不该挡住看图
+            LOG.exception("读取历史 MFAST 结果失败：%s", rec.event)
+            return 0
+        if not hist:
+            return 0
+        base = [m for m in self._latest_by_record.get(rec.id, []) if m.mode != "history"]
+        self._latest_by_record[rec.id] = hist + base
+        self._history_record_id = rec.id
+        self._show_measurements(self._latest_by_record[rec.id])
+        self.status_left.setText(summarize_history(rows))
+        self.measure_hint.setText(
+            "已显示历史 MFAST 结果（读自盘上 .res，未重跑）：橙色虚线带 = MFAST 自选窗；"
+            "Ctrl+M 可用当前窗重算一次作对照。")
+        return len(hist)
+
     def _auto_measure(self, force: bool = False) -> None:
         """选中记录/换频带后自动跑一次**快速 EV**，让用户立刻看到波形与质点运动。
 
@@ -1529,6 +1563,10 @@ class MainWindow(QMainWindow):
         if self.current is None or self.current_wf is None:
             return
         if not self.auto_ev_check.isChecked():
+            return
+        # 已经有历史 MFAST 结果时不自动跑 EV —— 否则「快速预览」会把 MFAST 结果顶掉，
+        # 审核时反而看不到真结果（要 EV 预览就手动按「测量」并选 EV）
+        if self._history_record_id == self.current.id:
             return
         self.run_measure(engine_id="ev_fast")
 

@@ -1,0 +1,134 @@
+"""历史 MFAST 回放测试：从盘上 ``.res`` 直接读出窗/φ/δt（不重跑 MFAST）。"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from swsstudio.core.history import (build_measurements, find_rows, lineage_dir_name,
+                                    station_dir, summarize)
+from swsstudio.core.models import Waveform, iso_now
+
+NCOL = 40
+
+
+def _res_line(record: str, *, wbeg: float, wend: float, phi: float, tlag: float,
+              band_lo: float, band_hi: float, grade: str = "ACl", snr: float = 6.5) -> str:
+    parts = [""] * NCOL
+    parts[0] = record
+    parts[15] = f"{wbeg:.4f}"
+    parts[16] = f"{wend:.4f}"
+    parts[19] = f"{snr:.2f}"
+    parts[20] = f"{tlag:.4f}"
+    parts[21] = "0.0060"
+    parts[22] = f"{phi:.2f}"
+    parts[23] = "8.00"
+    parts[30] = grade
+    parts[31] = f"{band_lo:.1f}"
+    parts[32] = f"{band_hi:.1f}"
+    parts[39] = f"{wbeg:.4f}"
+    return ",".join(parts)
+
+
+def _write_res(root: Path, station: str, name: str, lines: list[str]) -> Path:
+    d = root / "real" / station
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / name
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return f
+
+
+def _waveform(fs: float = 100.0, dur: float = 20.0) -> Waveform:
+    t = np.arange(int(fs * dur)) / fs
+    sig = np.exp(-((t - 9.0) ** 2) / 0.02) * np.sin(2 * np.pi * 4 * (t - 9.0)) * 500
+    e = sig * np.cos(np.deg2rad(20.0))
+    n = sig * np.sin(np.deg2rad(20.0))
+    z = 0.2 * sig
+    return Waveform(fs=fs, e=e, n=n, z=z, t0=0.0, sac_meta={})
+
+
+def test_lineage_and_station_dir(tmp_path: Path):
+    assert lineage_dir_name("real_std_m95") == "real"
+    assert lineage_dir_name("nlloc_std_m95") == "nlloc"
+    assert lineage_dir_name("velest") == "velest"
+    assert lineage_dir_name(None) == "real"
+    assert station_dir(tmp_path, "real_std_m95", "BAS") == tmp_path / "real" / "BAS"
+
+
+def test_find_rows_parses_res(tmp_path: Path):
+    rec = "2023.334.16.24.BAS"
+    _write_res(tmp_path, "BAS", f"{rec}.2-3.fb1.11月.res", [
+        _res_line(rec, wbeg=8.00, wend=9.48, phi=19.0, tlag=0.055,
+                  band_lo=2.0, band_hi=3.0),
+    ])
+    rows = find_rows(tmp_path, "real", "BAS", rec)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["phi"] == pytest.approx(19.0)
+    assert r["tlag"] == pytest.approx(0.055)
+    assert (r["wbeg"], r["wend"]) == pytest.approx((8.00, 9.48))
+    assert (r["band_lo"], r["band_hi"]) == pytest.approx((2.0, 3.0))
+    assert r["grade"] == "ACl"
+    assert r["lineage"] == "real"
+
+
+def test_find_rows_falls_back_to_other_lineage(tmp_path: Path):
+    rec = "2024.100.01.02.LMG"
+    _write_res(tmp_path, "LMG", f"{rec}.1-8.fb1.04月.res", [
+        _res_line(rec, wbeg=3.0, wend=4.4, phi=77.0, tlag=0.12, band_lo=1.0, band_hi=8.0,
+                  grade="BCl"),
+    ])
+    # 请求 nlloc 血缘，但只有 real 目录有结果 ⇒ 回退到别的血缘
+    rows = find_rows(tmp_path, "nlloc_std_m95", "LMG", rec)
+    assert [r["grade"] for r in rows] == ["BCl"]
+    assert rows[0]["lineage"] == "real"
+
+
+def test_find_rows_empty_when_absent(tmp_path: Path):
+    assert find_rows(tmp_path, "real", "ZZZ", "2025.001.00.00.ZZZ") == []
+
+
+def test_build_measurements_makes_artifacts(tmp_path: Path):
+    rec = "2023.334.16.24.BAS"
+    _write_res(tmp_path, "BAS", f"{rec}.2-3.fb1.11月.res", [
+        _res_line(rec, wbeg=8.0, wend=9.5, phi=19.0, tlag=0.055, band_lo=2.0, band_hi=3.0),
+        _res_line(rec, wbeg=8.1, wend=9.6, phi=21.0, tlag=0.050, band_lo=2.0, band_hi=6.0,
+                  grade="CCl", snr=3.2),
+    ])
+    wf = _waveform()
+    ms = build_measurements(wf, find_rows(tmp_path, "real", "BAS", rec))
+    assert len(ms) == 2
+    assert ms[0].grade == "ACl"          # A 级排前面
+    m = ms[0]
+    assert m.mode == "history" and m.status == "ok"
+    assert m.window == pytest.approx((8.0, 9.5))
+    assert m.phi_deg == pytest.approx(19.0) and m.dt_s == pytest.approx(0.055)
+    art = m.artifacts
+    for key in ("t", "fast", "slow", "slow_aligned", "e_rec", "n_rec", "mfast_windows"):
+        assert key in art, key
+    assert len(art["fast"]) == len(art["t"]) > 100
+    win = art["mfast_windows"][0]
+    assert (win["wbeg"], win["wend"]) == pytest.approx((8.0, 9.5))
+    assert win["band_lo"] == pytest.approx(2.0)
+    assert m.runtime_s == 0.0        # 回放不计耗时（没有真正计算）
+
+
+def test_build_measurements_skips_rows_without_grade(tmp_path: Path):
+    rec = "2023.001.00.00.TST"
+    _write_res(tmp_path, "TST", f"{rec}.2-3.fb1.01月.res", [
+        _res_line(rec, wbeg=5.0, wend=6.4, phi=10.0, tlag=0.03, band_lo=2.0, band_hi=3.0,
+                  grade=""),
+    ])
+    wf = _waveform()
+    assert build_measurements(wf, find_rows(tmp_path, "real", "TST", rec)) == []
+
+
+def test_summarize_mentions_best_grade(tmp_path: Path):
+    rec = "2023.334.16.24.BAS"
+    _write_res(tmp_path, "BAS", f"{rec}.2-3.fb1.11月.res", [
+        _res_line(rec, wbeg=8.0, wend=9.5, phi=19.0, tlag=0.055, band_lo=2.0, band_hi=3.0),
+    ])
+    txt = summarize(find_rows(tmp_path, "real", "BAS", rec))
+    assert "历史 MFAST" in txt and "ACl" in txt and "19.0" in txt and "55" in txt
+    assert summarize([]) == ""

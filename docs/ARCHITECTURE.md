@@ -313,3 +313,14 @@ MFAST **不使用**我们传给 `MeasureRequest.window` 的窗（引擎只把 S 
   `MainWindow._show_mfast_windows()` 负责喂数据并在提示条写「带号 + 窗 + φ/δt」；
   切记录时 `clear_mfast_windows()`。
 - 历史 tsv（`mfast_ab_measurements.tsv` / `mfast_all_grades.tsv`）没有窗信息 ⇒ 不画。
+
+### 3.11 历史 MFAST 回放（v0.11.4）
+
+- `core/history.py`（不依赖 Qt）：`find_rows(mfast_root, lineage, station, event)` 在
+  `<root>/<血缘>/<STA>/<event>*.res` 里解析 40 列记录（`wbeg=15 wend=16 snr=19 tlag=20
+  fast=22 Dfast=23 grade=30 band_lo=31 band_hi=32 ttime=39`），本血缘找不到时回退扫
+  real/nlloc/velest；`build_measurements(wf, rows)` 用 `_align` 现算 artifacts 并写
+  `mfast_windows`，产出 `Measurement(engine="mfast", variant="历史 .res", mode="history")`。
+- UI：`MainWindow._show_history_mfast(rec, wf)` 在 `select_record()` 里调用，
+  写入 `_latest_by_record` 头部并置 `_history_record_id`；`_auto_measure()` 见到它就不跑 EV。
+- 性能：解析 + 生成 artifacts ≈ 2–4 ms/条（`.res` 已在页缓存时）。
