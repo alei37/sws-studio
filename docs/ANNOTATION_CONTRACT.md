@@ -278,6 +278,19 @@ CREATE TABLE annotations (
   （`AnnotationStore.latest_by_record()` 已实现；`decision='cleared'` 表示已清除、不回传）。
 - 不写 `measurements` 表（那是引擎测量结果，语义不同）。
 
+### 6.2b 记录级质量标签（v2.2，2026-11-12 第 4 条需求）
+
+`annotations` 表再增两列（同一行存放，导出时每条记录一行）：
+
+- `quality_label` ∈ `good` / `weak` / `null` / `unusable`（空 = 未判）
+- `split_confidence` INTEGER 1–5（空 = 未判）
+
+与点标注解耦：只判质量不标点时 `t_fast/t_slow/win_*` 全空，但该行**照样导出**。
+判据（训练侧口径，写进 SPEC §4）：`good` 两道能看清快/慢波分离；`weak` 勉强/慢波弱；
+`null` 只有一组到时（指波形，不是 MFAST 的 `N` 前缀）；`unusable` 削顶/缺分量/S 不在窗内/事件错/噪声淹没。
+
+导出列表名：`quality_label`、`split_confidence`、`comment`（= 库里 `note`），共 22 列。
+
 ### 6.3 导出
 
 菜单「文件 → 导出标注 CSV…（全部）」/「（当前目录）」，CSV `UTF-8-SIG`、逗号分隔，

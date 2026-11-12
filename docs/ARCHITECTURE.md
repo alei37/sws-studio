@@ -282,4 +282,6 @@ class MyEngine(Engine):
   依据 2026-11-12 窗长正交试验：窗长是**主导误差项**（0.5 s vs 1.5 s 的 |Δφ| 中位 44°，噪声地板 20°），
   最优固定窗 1.25 s；MFAST 自己探索的窗几何是 S−1.1 … S+0.69（中位长 1.64 s）。改这两个值会同时影响
   测量与标注默认窗，改完请跑 `scripts/realcheck.py`。
-- **测试**：`tests/test_annotation.py`（22）+ `tests/test_annotate_gui.py`（26）⇒ 全套 104 项。
+- **记录级质量**（v2.2）：`quality_label`（good/weak/null/unusable）+ `split_confidence`（1–5）
+  两列，与点标注独立；导出列名 `quality_label/split_confidence/comment`（库里是 `note`）。
+- **测试**：`tests/test_annotation.py`（26）+ `tests/test_annotate_gui.py`（27）⇒ 全套 109 项。

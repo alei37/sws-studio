@@ -217,4 +217,6 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 派生窗在面板底部实时显示：`onset_fast_slow` ⇒ `[A−margin, B+margin]`；
   `energy_span` / `window_best` ⇒ `[A, B]`（margin spin 置灰）。
 - 默认测量窗 = **S−0.5 … S+0.9（1.4 s）**；无 S 拾取的记录会提示直接标 `no_s`，不硬凑窗。
+- 面板另有**记录级质量**下拉（未判/good/weak/null/unusable）+ **分裂置信度** 1–5（0=未填），
+  与点标注独立，可只判质量。
 - 标注表是**追加式**（改标/清除都写新行），导出取 `updated_at` 最新一条；`decision='cleared'` 不导出。

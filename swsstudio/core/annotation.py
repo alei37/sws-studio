@@ -73,6 +73,20 @@ DECISION_LABELS: dict[str, str] = dict(DECISIONS)
 #: 兼容别名（v2 早期叫法）
 LABEL_FAST_SLOW = LABEL_ONSET
 
+#: 记录级质量标签（第 4 条需求：人眼判别「这条记录到底能不能测出分裂」）
+QUALITY_GOOD = "good"
+QUALITY_WEAK = "weak"
+QUALITY_NULL = "null"
+QUALITY_UNUSABLE = "unusable"
+QUALITY_LABELS: tuple[tuple[str, str], ...] = (
+    (QUALITY_GOOD, "可测 good：水平两道能看到快、慢波两个分离到时"),
+    (QUALITY_WEAK, "勉强 weak：能看出但慢波弱/在噪声里"),
+    (QUALITY_NULL, "无分裂 null：只有一组到时（指波形，不是 MFAST 的 N 前缀）"),
+    (QUALITY_UNUSABLE, "不可用 unusable：削顶/缺分量/S 不在窗内/事件错/噪声淹没"),
+)
+QUALITY_VALUES: tuple[str, ...] = tuple(v for v, _ in QUALITY_LABELS)
+QUALITY_EMPTY = ""      # 未判（可空）
+
 DEFAULT_MARGIN_S = 0.10
 
 #: 建表/导出/训练的权威列序
@@ -93,8 +107,10 @@ EXPORT_COLUMNS: list[str] = [
     "win_end",
     "decision",
     "confidence",
+    "quality_label",
+    "split_confidence",
     "annotator",
-    "note",
+    "comment",
     "created_at",
     "updated_at",
 ]
@@ -117,6 +133,8 @@ CREATE TABLE IF NOT EXISTS annotations (
     win_end     REAL,
     decision    TEXT,
     confidence  REAL,
+    quality_label     TEXT,
+    split_confidence  INTEGER,
     annotator   TEXT,
     note        TEXT,
     created_at  TEXT,
@@ -163,6 +181,8 @@ class Annotation:
     win_end: Optional[float] = None
     decision: str = DECISION_OK
     confidence: Optional[float] = DEFAULT_CONFIDENCE
+    quality_label: str = QUALITY_EMPTY          # good/weak/null/unusable/空
+    split_confidence: Optional[int] = None      # 1–5 整数档，可空
     annotator: str = ""
     note: str = ""
     created_at: str = field(default_factory=_now_iso)
@@ -187,6 +207,14 @@ class Annotation:
         self.label_type = _LEGACY_LABEL_TYPES.get(self.label_type, self.label_type)
         if self.label_type not in LABEL_TYPES:
             self.label_type = LABEL_ONSET
+        q = (self.quality_label or "").strip()
+        self.quality_label = q if q in QUALITY_VALUES else QUALITY_EMPTY
+        if self.split_confidence is not None:
+            try:
+                n = int(round(float(self.split_confidence)))
+            except (TypeError, ValueError):
+                n = None
+            self.split_confidence = n if (n is not None and 1 <= n <= 5) else None
         return self
 
     def derived_window(self, margin_s: float = DEFAULT_MARGIN_S
@@ -231,8 +259,10 @@ class Annotation:
             "win_end": self.win_end,
             "decision": self.decision,
             "confidence": self.confidence,
+            "quality_label": self.quality_label,
+            "split_confidence": self.split_confidence,
             "annotator": self.annotator,
-            "note": self.note,
+            "comment": self.note,          # 导出列名 = 训练侧约定（库里列名是 note）
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -255,6 +285,10 @@ def annotation_from_row(row: Mapping) -> Annotation:
         win_end=_f(row["win_end"]),
         decision=(row["decision"] or DECISION_OK),
         confidence=_f(row["confidence"]),
+        quality_label=(row["quality_label"] or "") if "quality_label" in row.keys() else "",
+        split_confidence=(int(row["split_confidence"])
+                          if ("split_confidence" in row.keys()
+                              and row["split_confidence"] not in (None, "")) else None),
         annotator=(row["annotator"] or ""),
         note=(row["note"] or ""),
         created_at=(row["created_at"] or ""),
@@ -279,6 +313,7 @@ class AnnotationStore:
 
     # ---- schema
     def _migrate(self) -> None:
+        # v2.1：记录级质量标签两列
         existed = self.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='annotations'"
         ).fetchone() is not None
@@ -293,10 +328,18 @@ class AnnotationStore:
         if existed:
             cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(annotations)")}
             for col in EXPORT_COLUMNS:
-                if col not in cols:
-                    self.conn.execute(
-                        f"ALTER TABLE annotations ADD COLUMN {col} "
-                        f"{'REAL' if col in _REAL_COLUMNS else 'TEXT'}")
+                if col in cols:
+                    continue
+                if col == "comment":
+                    continue          # 导出别名，库里列名是 note
+                if col == "split_confidence":
+                    sqltype = "INTEGER"
+                elif col in _REAL_COLUMNS:
+                    sqltype = "REAL"
+                else:
+                    sqltype = "TEXT"
+                self.conn.execute(
+                    f"ALTER TABLE annotations ADD COLUMN {col} {sqltype}")
         self.conn.commit()
 
     # ---- 写
@@ -308,10 +351,13 @@ class AnnotationStore:
             ann.created_at = now
         ann.updated_at = now
         row = ann.to_row()
-        cols = [c for c in EXPORT_COLUMNS if c != "id"]
+        # 导出列名 comment ↔ 库里列名 note
+        cols = ["note" if c == "comment" else c
+                for c in EXPORT_COLUMNS if c != "id"]
         sql = (f"INSERT INTO annotations ({', '.join(cols)}) "
                f"VALUES ({', '.join('?' for _ in cols)})")
-        cur = self.conn.execute(sql, [row[c] for c in cols])
+        values = [row["comment"] if c == "note" else row[c] for c in cols]
+        cur = self.conn.execute(sql, values)
         self.conn.commit()
         ann.id = int(cur.lastrowid)
         return ann.id

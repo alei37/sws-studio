@@ -447,3 +447,27 @@ def test_default_window_is_about_1_4s(win):
         pytest.skip("demo 首条无 S 拾取")
     a, b = win.wave_panel.get_window()
     assert b - a == pytest.approx(1.4, abs=0.05)
+
+
+# ---------------------------------------------------------------- 记录级质量（第 4 条需求）
+def test_quality_combo_and_split_conf_roundtrip(win, tmp_path: Path):
+    _enter_annotate(win)
+    panel = win.annotate_panel
+    vals = [panel.quality_combo.itemData(i) for i in range(panel.quality_combo.count())]
+    assert vals == ["", "good", "weak", "null", "unusable"]
+    panel.quality_combo.setCurrentIndex(vals.index("weak"))
+    panel.split_conf_spin.setValue(3)
+    win._save_annotation()
+
+    out = tmp_path / "q.csv"
+    assert win.export_annotation_rows(out, fmt="csv") == 1
+    import csv as _csv
+    with out.open(encoding="utf-8-sig", newline="") as fh:
+        row = next(_csv.DictReader(fh))
+    assert row["quality_label"] == "weak"
+    assert row["split_confidence"] == "3"
+    # 切记录再切回 → 质量档位回填
+    win.table.selectRow(1)
+    win.table.selectRow(0)
+    assert win.annotate_panel.quality_combo.currentData() == "weak"
+    assert win.annotate_panel.split_conf_spin.value() == 3

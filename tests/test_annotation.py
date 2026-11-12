@@ -45,8 +45,9 @@ def test_export_columns_match_v2_table():
     assert EXPORT_COLUMNS == [
         "id", "record_id", "lineage", "period", "station", "event",
         "basename", "sac_path", "s_pick", "label_type", "t_fast", "t_slow",
-        "win_start", "win_end", "decision", "confidence", "annotator",
-        "note", "created_at", "updated_at",
+        "win_start", "win_end", "decision", "confidence",
+        "quality_label", "split_confidence", "annotator", "comment",
+        "created_at", "updated_at",
     ]
 
 
@@ -117,7 +118,8 @@ def test_store_clear_appends_cleared_row(tmp_path: Path):
 def test_store_schema_has_contract_columns(tmp_path: Path):
     st = _store(tmp_path)
     cols = [r["name"] for r in st.conn.execute("PRAGMA table_info(annotations)")]
-    assert cols == EXPORT_COLUMNS
+    # 库里列名是 note，导出列名叫 comment（训练侧约定），其余一一对应
+    assert cols == [("note" if c == "comment" else c) for c in EXPORT_COLUMNS]
     st.close()
 
 
@@ -161,7 +163,7 @@ def test_export_only_latest_and_skips_cleared(tmp_path: Path):
     st.clear("b")
     rows = st.export_rows()
     assert len(rows) == 1
-    assert rows[0]["note"] == "v2"
+    assert rows[0]["comment"] == "v2"
     st.close()
 
 
@@ -180,7 +182,7 @@ def test_export_csv_roundtrip_utf8_sig(tmp_path: Path):
         rows = list(csv.DictReader(fh))
     assert rows[0]["lineage"] == LINEAGE_DIR
     assert rows[0]["period"] == "p1+2"
-    assert rows[0]["note"] == "中文备注"
+    assert rows[0]["comment"] == "中文备注"
     assert float(rows[0]["confidence"]) == pytest.approx(0.9)
     st.close()
 
@@ -259,3 +261,43 @@ def test_decision_no_s_exported_without_window():
     assert ann.win_start is None and ann.win_end is None
     row = ann.to_row()
     assert row["decision"] == "no_s" and row["win_start"] is None
+
+
+# ---------------------------------------------------------------- 记录级质量标签（第 4 条需求）
+def test_quality_constants():
+    from swsstudio.core.annotation import QUALITY_VALUES, QUALITY_LABELS
+    assert QUALITY_VALUES == ("good", "weak", "null", "unusable")
+    assert len(QUALITY_LABELS) == 4
+
+
+def test_quality_roundtrip_and_export_names(tmp_path: Path):
+    st = _store(tmp_path)
+    st.add(Annotation(record_id="q1", quality_label="good", split_confidence=4,
+                      note="两道能看清"))
+    st.add(Annotation(record_id="q2", quality_label="unusable", split_confidence=None))
+    rows = {r["record_id"]: r for r in st.export_rows()}
+    assert rows["q1"]["quality_label"] == "good"
+    assert rows["q1"]["split_confidence"] == 4
+    assert rows["q1"]["comment"] == "两道能看清"      # note ↔ comment 映射
+    assert rows["q2"]["quality_label"] == "unusable"
+    assert rows["q2"]["split_confidence"] is None
+    # 重新读回
+    again = st.latest_for("q1")
+    assert again.quality_label == "good" and again.split_confidence == 4
+    st.close()
+
+
+def test_quality_normalize_rejects_bad_values():
+    ann = Annotation(record_id="r", quality_label="excellent", split_confidence=9).normalize()
+    assert ann.quality_label == "" and ann.split_confidence is None
+    ann2 = Annotation(record_id="r", quality_label="weak", split_confidence=3.4).normalize()
+    assert ann2.quality_label == "weak" and ann2.split_confidence == 3
+
+
+def test_quality_only_annotation_needs_no_points(tmp_path: Path):
+    st = _store(tmp_path)
+    st.add(Annotation(record_id="q", quality_label="null").fill_window())
+    row = st.export_rows()[0]
+    assert row["t_fast"] is None and row["win_start"] is None
+    assert row["quality_label"] == "null"
+    st.close()

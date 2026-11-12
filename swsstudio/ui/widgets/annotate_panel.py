@@ -16,16 +16,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QVBoxLayout, QWidget)
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from ...core.annotation import (CONFIDENCE_LEVELS, DECISION_LABELS, DECISION_OK,
                                 DECISIONS, DEFAULT_CONFIDENCE, DEFAULT_MARGIN_S,
                                 LABEL_ENERGY, LABEL_ONSET, LABEL_POINT_LABELS,
                                 LABEL_TYPES, LABEL_TYPE_LABELS,
-                                LABEL_WINDOW, Annotation)
+                                LABEL_WINDOW, QUALITY_LABELS, Annotation)
 
 # 各标签类型下 A/B 点的含义（提示文字）
 _TYPE_HINTS = {
@@ -70,7 +70,9 @@ class AnnotatePanel(QWidget):
         self._margin: float = DEFAULT_MARGIN_S
         self._confidence: float = DEFAULT_CONFIDENCE   # 0–1 实数（训练侧直接可用）
         self._note: str = ""
-        self._decision: str = DECISION_OK              # ok / null / unsure
+        self._decision: str = DECISION_OK
+        self._quality: str = ""
+        self._split_conf: Optional[int] = None              # ok / null / unsure
         self._current: str = "A"       # 当前点：A（快波起跳）或 B（慢波起跳）
 
         lay = QVBoxLayout(self)
@@ -151,6 +153,31 @@ class AnnotatePanel(QWidget):
         row4.addWidget(self.note_edit, 0, 1)
         lay.addLayout(row4)
 
+        # ---- 记录级质量（第 4 条需求：能不能测出分裂）----
+        rowq = QGridLayout()
+        rowq.addWidget(QLabel("记录级质量"), 0, 0)
+        self.quality_combo = QComboBox()
+        self.quality_combo.addItem("未判", "")
+        for value, desc in QUALITY_LABELS:
+            self.quality_combo.addItem(f"{value} — {desc.split('：')[0]}", value)
+            self.quality_combo.setItemData(
+                self.quality_combo.count() - 1, desc, Qt.ToolTipRole)
+        rowq.addWidget(self.quality_combo, 0, 1)
+        rowq.addWidget(QLabel("分裂置信度"), 0, 2)
+        self.split_conf_spin = QSpinBox()
+        self.split_conf_spin.setRange(0, 5)
+        self.split_conf_spin.setSpecialValueText("未填")
+        self.split_conf_spin.setToolTip("1–5 整数档，0 = 未填（可空）")
+        rowq.addWidget(self.split_conf_spin, 0, 3)
+        lay.addLayout(rowq)
+
+        self.quality_hint = QLabel(
+            "good=两道能看清快/慢波分离；weak=勉强/慢波在噪声里；"
+            "null=只有一组到时（看波形，不是 MFAST 的 N）；unusable=削顶/缺分量/S 不在窗内/事件错")
+        self.quality_hint.setObjectName("dim")
+        self.quality_hint.setWordWrap(True)
+        lay.addWidget(self.quality_hint)
+
         row4b = QHBoxLayout()
         row4b.addWidget(QLabel("判定"))
         self.decision_combo = QComboBox()
@@ -187,6 +214,8 @@ class AnnotatePanel(QWidget):
         # 撤销栈靠 willChange("note") 的同类合并（同 tag 保留最早快照）避免逐字刷屏
         self.note_edit.textChanged.connect(self._on_note)
         self.decision_combo.currentIndexChanged.connect(self._on_decision)
+        self.quality_combo.currentIndexChanged.connect(self._on_quality)
+        self.split_conf_spin.valueChanged.connect(self._on_split_conf)
         self.save_btn.clicked.connect(self.saveRequested.emit)
         self.clear_btn.clicked.connect(self.clearRequested.emit)
         self.undo_btn.clicked.connect(self.undoRequested.emit)
@@ -220,6 +249,8 @@ class AnnotatePanel(QWidget):
                 self._confidence = DEFAULT_CONFIDENCE
                 self._note = ""
                 self._decision = DECISION_OK
+                self._quality = ""
+                self._split_conf = None
             else:
                 self._label_type = ann.label_type or LABEL_ONSET
                 self._point_a = ann.t_fast
@@ -228,6 +259,8 @@ class AnnotatePanel(QWidget):
                                     else float(ann.confidence))
                 self._note = ann.note or ""
                 self._decision = ann.decision or DECISION_OK
+                self._quality = ann.quality_label or ""
+                self._split_conf = ann.split_confidence
             self._sync_widgets()
         finally:
             self._loading = False
@@ -246,6 +279,8 @@ class AnnotatePanel(QWidget):
             t_slow=self._point_b,
             decision=self._decision,
             confidence=float(self._confidence),
+            quality_label=self._quality,
+            split_confidence=self._split_conf,
             note=self._note,
             annotator=annotator,
         )
@@ -261,6 +296,8 @@ class AnnotatePanel(QWidget):
             "confidence": self._confidence,
             "note": self._note,
             "decision": self._decision,
+            "quality": self._quality,
+            "split_conf": self._split_conf,
             "current": self._current,
         }
 
@@ -275,6 +312,8 @@ class AnnotatePanel(QWidget):
             self._confidence = float(snap.get("confidence", DEFAULT_CONFIDENCE))
             self._note = snap.get("note", "")
             self._decision = snap.get("decision", DECISION_OK)
+            self._quality = snap.get("quality", "")
+            self._split_conf = snap.get("split_conf")
             self._current = snap.get("current", "A")
             self._sync_widgets()
         finally:
@@ -407,6 +446,9 @@ class AnnotatePanel(QWidget):
         self.conf_combo.setCurrentIndex(self._conf_index(self._confidence))
         self.note_edit.setText(self._note)
         self.decision_combo.setCurrentIndex(self._decision_index(self._decision))
+        qi = self.quality_combo.findData(self._quality or "")
+        self.quality_combo.setCurrentIndex(qi if qi >= 0 else 0)
+        self.split_conf_spin.setValue(int(self._split_conf or 0))
 
     def _on_type_changed(self, idx: int) -> None:
         if self._loading:
@@ -478,6 +520,24 @@ class AnnotatePanel(QWidget):
             return
         self.willChange.emit("decision")
         self._decision = self.decision_combo.itemData(idx) or DECISION_OK
+        self._saved = False
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_quality(self, idx: int) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("quality")
+        self._quality = self.quality_combo.itemData(idx) or ""
+        self._saved = False
+        self._update_status()
+        self.draftChanged.emit()
+
+    def _on_split_conf(self, value: int) -> None:
+        if self._loading:
+            return
+        self.willChange.emit("split_conf")
+        self._split_conf = int(value) if value > 0 else None
         self._saved = False
         self._update_status()
         self.draftChanged.emit()

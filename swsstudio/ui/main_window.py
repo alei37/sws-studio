@@ -1165,8 +1165,10 @@ class MainWindow(QMainWindow):
         self._update_row_annotation(rec)
         win = ("" if ann.win_start is None
                else f" · 派生窗 {ann.win_start:.2f}–{ann.win_end:.2f} s")
+        quality = f" · 质量 {ann.quality_label}" if ann.quality_label else ""
         self.status_left.setText(
-            f"已保存标注 {ann.record_id} · {ann.label_type}{win} · 标注人 {ann.annotator}")
+            f"已保存标注 {ann.record_id} · {ann.label_type}{win}{quality} · "
+            f"标注人 {ann.annotator}")
 
     def _anno_key(self, rec) -> str:
         """标注行与查询用的 ``record_id``（长血缘目录名，如 ``real_std_m95|p1+2|BAS|…``）。"""
