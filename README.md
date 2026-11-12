@@ -204,7 +204,7 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 
 - Silver, P.G. & Chan, W.W. (1991). Shear wave splitting and subcontinental mantle deformation. *JGR*.
 - Savage, M.K., Wessel, A., Teanby, N.A. & Hurst, A.W. (2010). Automatic measurement of shear wave
-  splitting and applications to the MFAST software package. *JGR* 115, B12310.
+  splitting and applications to time varying anisotropy at Mt. Ruapehu volcano, New Zealand. *JGR* 115(B12), B12321, doi:10.1029/2010JB007722.
 - 本项目测量口径与背景：`/home/ljl/dsh/dsh_workflow/docs/stage/4_mfast.md`、
   `docs/stage/azimuth_sws_cross_benchmark.md`（6 程序对比）。
 
