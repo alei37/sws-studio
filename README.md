@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7 共 55 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7 共 56 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -208,7 +208,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 55 passed
+.venv/bin/python -m pytest -q                 # 56 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -285,6 +285,7 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 | v0.2 | selfcheck 报「demo 记录数: 0」 | 扫描线程未完成就打印行数 | 先等 `current is not None` |
 | **v0.5.1** | 去重后统计条仍写「共 8341 条」，被误判为没去重 | 统计条只报总数 | 统计条改为「共 N 条 · 显示 M 条（血缘去重后 G 个事件）」，过滤/去重后实时刷新 |
 | **v0.5** | **「快慢波 / 质点运动 / 目标函数」三页全空** | 测量进行中换记录时 `run_measure()` 直接丢弃请求，新记录永远没有测量；MFAST 失败还会覆盖掉之前成功的 EV 结果 | 忙时置 `_auto_pending`，线程结束由 `_maybe_auto_measure()` 补测；测量按 `(engine,variant,mode,grade)` 合并保留；页签加空白原因提示 |
+| **v0.7.1** | 过滤/去重后右侧面板仍停在**已被隐藏**的记录上（标题里的「历史 MFAST」与表格可见行的评级对不上） | 过滤只改行的隐藏状态，没有同步当前选择 | 新增 `_ensure_current_visible()`：当前行被隐藏时自动切到第一条可见记录 |
 | **v0.7** | 自检脚本跑完后，用户的 `~/.config/swsstudio/config.json` 被写成临时路径（db_path 指向 `/tmp/...`、data_roots 变成单条 lineage） | `AppConfig.save()` 永远写默认路径 | 配置文件**跟数据库同目录**（`AppConfig.config_path`），临时库 ⇒ 临时配置；已恢复被覆盖的用户配置 |
 
 **怎么判断自己是否中招**：状态栏若停在上一条记录的进度（如「快速 EV: 完成 (95%)」）而右侧三页空白，

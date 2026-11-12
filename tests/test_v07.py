@@ -112,3 +112,39 @@ def test_temp_config_saves_next_to_its_db(tmp_path: Path):
     # 显式 load 也把落盘位置记下来
     again = AppConfig.load(p)
     assert again.config_path == p
+
+
+def test_current_record_follows_filter(win, qtbot):
+    """回归：当前记录被过滤/去重隐藏后，右侧面板要自动跟到第一条可见记录。
+
+    否则标题里的「历史 MFAST」会停在一条看不见的记录上（同事件另一条血缘），
+    与表格里可见行的评级对不上。
+    """
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    # 找两行不同台站的记录
+    r0, r1 = None, None
+    for rid in win._row_ids:
+        sta = win.rec_by_id[rid].station
+        if r0 is None:
+            r0 = (rid, sta)
+        elif sta != r0[1]:
+            r1 = (rid, sta)
+            break
+    assert r0 and r1, "demo 数据里应有两个不同台站的记录"
+    win.table.selectRow(win._row_ids.index(r0[0]))
+    win._apply_filter()
+    assert win.current is not None and win.current.id == r0[0]
+
+    # 只留另一个台站 ⇒ 当前记录被隐藏
+    win.filter_edit.setText(r1[1])
+    win._apply_filter()
+    assert win.current is not None
+    assert win.current.id != r0[0]
+    row = win._row_ids.index(win.current.id)
+    assert not win.table.isRowHidden(row)
+
+    # 兜底：直接藏掉当前行后调用也能切走
+    win.table.setRowHidden(win._row_ids.index(win.current.id), True)
+    win._ensure_current_visible()
+    row = win._row_ids.index(win.current.id)
+    assert not win.table.isRowHidden(row)

@@ -669,7 +669,34 @@ class MainWindow(QMainWindow):
             hay = " ".join([rec.station, self._event_label(rec), rec.period or "", rec.lineage or "",
                             DECISION_LABELS.get(review.decision if review else DECISION_PENDING, "")]).lower()
             self.table.setRowHidden(row, text not in hay)
+        self._ensure_current_visible()
         self._refresh_stats()      # 显示条数会随过滤/去重变化
+
+    def _ensure_current_visible(self) -> None:
+        """过滤/去重后，若当前记录已被隐藏 ⇒ 自动切到第一条可见记录。
+
+        否则右侧面板还停在一条看不见的记录上（标题里的「历史 MFAST」会与
+        表格里同事件的行对不上 —— 血缘去重后只剩 real，而 current 仍指向
+        被隐藏的 nlloc/velest 行）。
+        """
+        sm = self.table.selectionModel()
+        rows = sm.selectedRows() if sm else []
+        cur_row = rows[0].row() if rows else -1
+        if cur_row >= 0 and not self.table.isRowHidden(cur_row):
+            return
+        visible = [r for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)]
+        if not visible:
+            return
+        row = visible[0]
+        if row >= len(self._row_ids):
+            return
+        rid = self._row_ids[row]
+        rec = self.rec_by_id.get(rid)
+        if rec is None or rec is self.current:
+            return
+        self.table.selectRow(row)          # → itemSelectionChanged → _on_selection → select_record
+        if rec is not self.current:        # 信号没触发时的兜底
+            self.select_record(rec)
 
     # ==================================================================
     # 选择 / 波形 / 窗
