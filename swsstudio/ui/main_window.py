@@ -525,6 +525,11 @@ class MainWindow(QMainWindow):
             m_theme.addAction(act)
             self._theme_actions[mode] = act
 
+        act_mfast = QAction("用 MFAST 重测当前记录（Ctrl+M）", self)
+        act_mfast.setToolTip("EV 自动预览只是快核；要 MFAST 结果按这个（约 3–10 s/条）")
+        act_mfast.triggered.connect(self._measure_with_mfast)
+        m_view.addAction(act_mfast)
+
         m_help = menubar.addMenu("帮助")
         act_about = QAction("关于 / 快捷键", self)
         act_about.triggered.connect(self.show_about)
@@ -542,10 +547,26 @@ class MainWindow(QMainWindow):
             (("F",), self._on_f_key),
             (("W",), lambda: self.wave_panel.focus_window()),
             (("R",), lambda: self.wave_panel.reset_zoom()),
+            (("Ctrl+M",), self._measure_with_mfast),
         ):
             for key in keys:
                 sc = QShortcut(QKeySequence(key), self)
                 sc.activated.connect(slot)
+
+    def _measure_with_mfast(self) -> None:
+        """Ctrl+M：用 MFAST 生产链重测当前记录（EV 自动预览只是快核，口径不同）。"""
+        if getattr(self, "_measure_thread", None) is not None:
+            self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
+            self._auto_pending = True
+            return
+        if "mfast" not in self.engine_combo.itemData(0) and \
+                "mfast" not in [self.engine_combo.itemData(i)
+                                for i in range(self.engine_combo.count())]:
+            self.status_left.setText("当前没有可用的 MFAST 内核")
+            return
+        idx = [self.engine_combo.itemData(i) for i in range(self.engine_combo.count())].index("mfast")
+        self.engine_combo.setCurrentIndex(idx)
+        self.run_measure("mfast")
 
     def _on_f_key(self) -> None:
         """``F``：标注模式 = 在快波起跳 / 慢波起跳之间切换；测量模式 = 不合格。"""

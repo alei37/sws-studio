@@ -245,3 +245,11 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 两行工具栏的下拉框用 `AdjustToMinimumContentsLengthWithIcon`（约 10–12 字符）+ 最小宽，
   **不再按最长条目撑宽**；按钮文案保持短（`测量`，Space 提示在 tooltip）。
 - 结果：窗口最小宽度 ≈ **974 px**（此前 1245 px）；左侧表格仍可横向滚动。
+
+### 2.14 测量来源提示（v0.11.3）
+
+- 右侧页签上方固定一行「当前显示：<内核> · <variant> · 评级 · φ · δt · 耗时」：
+  `EV 快核（预览）` / `MFAST 生产链` / 其他插件 id。
+- 目的：EV 是选中记录时自动跑的快速预览（~0.01 s），**不是** MFAST；MFAST 需 `Ctrl+M`
+  或点「测量」（3–10 s/条）。
+- 菜单「视图 → 用 MFAST 重测当前记录（Ctrl+M）」；测量中再按会排队（结束后补测）。

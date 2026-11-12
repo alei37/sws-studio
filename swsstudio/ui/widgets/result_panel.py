@@ -75,6 +75,11 @@ class ResultPanel(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        # 当前显示的测量来源（EV 预览 vs MFAST 生产链）——避免把 EV 快核当成 MFAST 结果
+        self.source_label = HintLabel("")
+        self.source_label.setObjectName("dim")
+        layout.addWidget(self.source_label)
+
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
 
@@ -170,7 +175,7 @@ class ResultPanel(QWidget):
         self.slow_aligned_curve.setPen(pg.mkPen(T.ACCENT, width=1.6))
         self.surf_marker.setBrush(pg.mkBrush(T.FG))
         self.surf_marker.setPen(pg.mkPen(T.BG0, width=1))
-        for lab in (self.motion_hint, self.fs_hint, self.surf_hint):
+        for lab in (self.motion_hint, self.fs_hint, self.surf_hint, self.source_label):
             lab.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
 
     # ------------------------------------------------------------------
@@ -212,8 +217,30 @@ class ResultPanel(QWidget):
                     item.setForeground(pg.mkColor(T.OK if m.is_ok else T.WARN))
                 self.table.setItem(i, j, item)
 
+    def _describe(self, m: Measurement) -> str:
+        """一行说明「当前页签画的是谁的测量」。"""
+        if m is None:
+            return ""
+        kind = "EV 快核（预览）" if m.engine == "ev_fast" else (
+            "MFAST 生产链" if m.engine == "mfast" else m.engine)
+        parts = [f"当前显示：{kind}"]
+        if getattr(m, "variant", ""):
+            parts.append(m.variant)
+        if m.status != "ok":
+            parts.append(f"status={m.status}")
+        if m.grade:
+            parts.append(f"评级 {m.grade}")
+        if m.phi_deg is not None:
+            parts.append(f"φ={m.phi_deg:.1f}°")
+        if m.dt_s is not None:
+            parts.append(f"δt={m.dt_s * 1000:.0f} ms")
+        if m.runtime_s:
+            parts.append(f"{m.runtime_s:.2f} s")
+        return " · ".join(parts)
+
     def set_active(self, m: Measurement | None) -> None:
         self.clear_plots()
+        self.source_label.setText(self._describe(m) if m is not None else "")
         if m is None:
             return
         art = m.artifacts or {}
