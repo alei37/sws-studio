@@ -230,3 +230,10 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 选择写进 `~/.config/swsstudio/config.json` 的 `theme`，下次启动沿用；坏值回落浅色。
 - 语义色不随主题变：判定（合格绿 / 不合格红 / 待复核橙）、三分量（E 蓝 / N 橙 / Z 绿）、
   快慢波（fast 青 / slow 品红）在深浅两套色板里各有一组映射，保证在两种底色上都可读。
+
+### 2.12 MFAST 自选窗叠加（v0.11.1）
+
+- 测量完成且内核为 MFAST 时，波形 E 分量上出现**橙色虚线半透明带** = MFAST 该次实际使用的窗
+  （每个滤波带一条；顶部提示条「橙色虚线带 = MFAST 自选窗」）。
+- 底部提示条同时显示：「MFAST 自选窗（2–3 Hz）：8.00–9.48 s（φ=19.0° δt=55 ms）；共 1 个滤波带」。
+- 切记录/清空测量时移除；历史 tsv 无窗信息 ⇒ 不显示（提示条回落为默认提示）。

@@ -151,3 +151,28 @@ def test_mfast_measures_real_record(tmp_path: Path):
         for m in ok:
             assert 0 <= fold180(m.phi_deg) < 180
     assert any(m.artifacts for m in rows)
+
+
+def test_parse_res_extracts_self_chosen_window(tmp_path):
+    """`_parse_res` 必须取 MFAST 自己选的窗（wbeg/wend）与逐带 φ/δt。"""
+    from swsstudio.core.engines.mfast import _parse_res
+
+    header = ("event,stat,slat,slon,5cuspid,year,doy_det,evla,evlo,10dist(ev-stat),depthkm,"
+              "mag,baz,spol,15Dspol,wbeg,wend,dist_ruap_km,dist_ruap_deg,20SNR,tlag,Dtlag,"
+              "fast,Dfast,25anginc,anginc_corr,type_ini,timestamp,comment,30nyquist,"
+              "gradeABCNR,filt_lo,filt_HI,spol-fast,35bandang,pickgrade,lambdamax,ndf,"
+              "lambda2_min,40ttime,maxfreq")
+    data = ("2023.334.16.24.BAS.2-3.fb1,BAS,25.1,99.1,2023,2023,334.68,24.9,99.2,17.5,22,1.6,"
+            "160.4,144.7,1.09,7.995,9.4786,,,3.21,0.055,0.0788,19.0,24.75,34.2,anginc_corr,"
+            "ass_5_15,11月,comment,50,ACl,2,3,54.3,-20.4,UNDEFINE,23.58,16,0.1554,8.295,2.15")
+    (tmp_path / "x.2-3.fb1.res").write_text(header + "\n" + data + "\n", encoding="utf-8")
+    rows = _parse_res(tmp_path, "2023.334.16.24.BAS")
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["wbeg"] == pytest.approx(7.995)
+    assert r["wend"] == pytest.approx(9.4786, abs=1e-4)
+    assert r["phi"] == pytest.approx(19.0)
+    assert r["tlag"] == pytest.approx(0.055)
+    assert r["grade"] == "ACl"
+    assert (r["band_lo"], r["band_hi"]) == (2.0, 3.0)
+    assert r["ttime"] == pytest.approx(8.295)

@@ -109,6 +109,9 @@ class WaveformPanel(QWidget):
         self._anno_region.setVisible(False)
         self.plots["e"].addItem(self._anno_region)
 
+        # MFAST 自选窗（每个滤波带一条半透明带）：用来核对 MFAST 到底测了哪一段
+        self._mfast_windows: list = []
+
         # 双击设窗：左键双击 = 把窗起点/终点挪到点击处（离得近的那个边）；
         #            Shift+双击 = 强制设窗终点；Ctrl+双击 = 强制设窗起点。
         self.glw.scene().sigMouseClicked.connect(self._on_scene_clicked)
@@ -117,6 +120,35 @@ class WaveformPanel(QWidget):
         # 按当前主题上色（模块级颜色常量在 import 时是深色，apply_theme 之后才切）
         self.restyle()
 
+
+    # ------------------------------------------------------------------
+    def set_mfast_windows(self, windows) -> None:
+        """画 MFAST 自己选的窗（``[{wbeg, wend, band_lo, band_hi, phi, dt_s}]``）。"""
+        self.clear_mfast_windows()
+        for w in windows or []:
+            try:
+                beg, end = float(w["wbeg"]), float(w["wend"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not (end > beg):
+                continue
+            reg = pg.LinearRegionItem(values=(beg, end), movable=False,
+                                      brush=pg.mkBrush(*_rgb(T.WARN), 26),
+                                      pen=pg.mkPen(T.WARN, width=1, style=Qt.DotLine))
+            reg.setZValue(4)
+            self.plots["e"].addItem(reg)
+            self._mfast_windows.append(reg)
+        if self._mfast_windows:
+            self.plots["e"].setLabel("top", "橙色虚线带 = MFAST 自选窗", color=T.WARN, size="9pt")
+
+    def clear_mfast_windows(self) -> None:
+        for reg in self._mfast_windows:
+            try:
+                self.plots["e"].removeItem(reg)
+            except Exception:  # noqa: BLE001
+                pass
+        self._mfast_windows.clear()
+        self.plots["e"].setLabel("top", "")
 
     # ------------------------------------------------------------------
     def restyle(self) -> None:

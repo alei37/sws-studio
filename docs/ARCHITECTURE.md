@@ -298,3 +298,18 @@ class MyEngine(Engine):
   必须同时在 `restyle()` 里上色**，否则切主题后该元素保持建时的颜色。
 - `MainWindow.set_theme(mode)`：应用 + 写 `cfg.theme` + `_save_config()` + 勾选菜单项 +
   `restyle_theme()`。`AppConfig.theme` 默认 `"light"`，`app.py` 启动时按配置应用。
+
+### 3.10 MFAST 自选窗（v0.11.1）
+
+MFAST **不使用**我们传给 `MeasureRequest.window` 的窗（引擎只把 S 拾取写进 SAC 的 `t5/t0`），
+它自己按 `mfast_mfm -x 9 -f` 选滤波带、再在带内搜窗。为了能核对「它到底测了哪一段」：
+
+- `core/engines/mfast.py::_parse_res(workdir, base)` 解析 `*.res`（每次测量一行）：
+  `wbeg`(15) / `wend`(16) / `snr`(19) / `tlag`(20) / `fast`(22) / `grade`(30) /
+  `filt_lo`(31) / `filt_HI`(32) / `ttime`(39，S 拾取)；
+- `_to_measurements()` 把结果写进 `Measurement.artifacts["mfast_windows"]`
+  （每个滤波带一条：`wbeg/wend/band_lo/band_hi/phi/dt_s/grade`）；
+- `WaveformPanel.set_mfast_windows()` 画成橙色虚线 `LinearRegionItem`（E 分量），
+  `MainWindow._show_mfast_windows()` 负责喂数据并在提示条写「带号 + 窗 + φ/δt」；
+  切记录时 `clear_mfast_windows()`。
+- 历史 tsv（`mfast_ab_measurements.tsv` / `mfast_all_grades.tsv`）没有窗信息 ⇒ 不画。

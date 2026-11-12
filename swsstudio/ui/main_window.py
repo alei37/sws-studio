@@ -915,6 +915,8 @@ class MainWindow(QMainWindow):
                 "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
         # 标注：切记录时自动载入该记录已有标注
         self._load_annotation_for_current()
+        # 切记录先清掉上一条的 MFAST 自选窗
+        self.wave_panel.clear_mfast_windows()
 
         meta = rec.meta or {}
         ms = f"{rec.station}  {self._event_label(rec)}"
@@ -1613,6 +1615,25 @@ class MainWindow(QMainWindow):
         self.result_panel.set_measurements(rows)
         active = self._pick_active(rows)
         self.result_panel.set_active(active)
+        self._show_mfast_windows(active)
+
+    def _show_mfast_windows(self, meas) -> None:
+        """把 MFAST 自选窗画到波形上（历史 tsv 没有窗信息 ⇒ 清空）。"""
+        wins = []
+        if meas is not None and getattr(meas, "artifacts", None):
+            wins = meas.artifacts.get("mfast_windows") or []
+        # 同一条记录若已有多条测量，取第一条带窗的（通常是 MFAST）
+        if not wins and meas is None:
+            self.wave_panel.clear_mfast_windows()
+            return
+        self.wave_panel.set_mfast_windows(wins)
+        if wins:
+            w = wins[0]
+            band = f"{w.get('band_lo'):g}–{w.get('band_hi'):g} Hz" if w.get("band_lo") else "?"
+            self.measure_hint.setText(
+                f"MFAST 自选窗（{band}）：{w['wbeg']:.2f}–{w['wend']:.2f} s"
+                f"（φ={w.get('phi', float('nan')):.1f}° δt={w.get('dt_s', 0) * 1000:.0f} ms）"
+                f"；共 {len(wins)} 个滤波带")
 
     # ==================================================================
     # 判定

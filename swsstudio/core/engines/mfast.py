@@ -62,6 +62,40 @@ def _parse_summ(workdir: Path, base: str) -> list[dict]:
     return rows
 
 
+def _parse_res(workdir: Path, base: str) -> list[dict]:
+    """解析 MFAST 的 ``*.res``（每次测量一行）：自选窗 + 该窗测出的 φ/δt。
+
+    列位置（0-based，见 ``.res`` 第 1 行表头）：
+    15=wbeg 16=wend 19=SNR 20=tlag 21=Dtlag 22=fast 23=Dfast 30=grade
+    31=filt_lo 32=filt_HI 39=ttime(S 拾取)。MFAST **自己**搜窗，不用我们传的窗 —— 这两个值就是它实际用的窗。
+    """
+    rows: list[dict] = []
+    for path in sorted(glob.glob(str(Path(workdir) / "*.res"))):
+        try:
+            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            parts = [x.strip() for x in line.rstrip().split(",")]
+            if len(parts) < 40 or not parts[0]:
+                continue
+            if base and not parts[0].startswith(base):
+                continue
+            try:
+                rows.append(dict(
+                    record=parts[0],
+                    wbeg=float(parts[15]), wend=float(parts[16]),
+                    snr=float(parts[19]), tlag=float(parts[20]),
+                    phi=float(parts[22]) % 180.0,
+                    grade=parts[30].strip(),
+                    band_lo=float(parts[31]), band_hi=float(parts[32]),
+                    ttime=float(parts[39]) if parts[39] not in ("", "nan") else None,
+                ))
+            except (ValueError, IndexError):
+                continue
+    return rows
+
+
 def _run(cmd: list[str], cwd: Path, env: dict, timeout: float) -> tuple[int, str, float]:
     t0 = time.perf_counter()
     try:
@@ -223,6 +257,8 @@ class MFASTEngine(Engine):
             return [self._fail(req, base, "no_measure",
                                "summ 无本记录测量行；" + " | ".join(logs[-3:]),
                                runtime, t_start, wf)]
+        # MFAST 自己选的窗（每个滤波带一行）—— 用来在波形上核对它到底测了哪一段
+        self._res_rows = _parse_res(workdir, base)
         return self._to_measurements(req, wf, base, rows, runtime, t_start, logs)
 
     # ------------------------------------------------------------------
@@ -267,6 +303,14 @@ class MFASTEngine(Engine):
             dt = float(r["tlag"])
             art = self._viz_artifacts(wf, req, phi, dt) if not is_null else \
                 self._viz_artifacts(wf, req, None, None)
+            wins = getattr(self, "_res_rows", []) or []
+            if wins:
+                art["mfast_windows"] = [
+                    dict(wbeg=w["wbeg"], wend=w["wend"], band_lo=w["band_lo"],
+                         band_hi=w["band_hi"], phi=w["phi"], dt_s=w["tlag"],
+                         grade=w["grade"])
+                    for w in wins
+                ]
             out.append(Measurement(
                 engine=self.id, variant=self.variant, mode="auto",
                 status="null" if is_null else "ok",

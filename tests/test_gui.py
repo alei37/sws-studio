@@ -277,3 +277,22 @@ def test_grade_filter_combo_exists(win, qtbot):
     assert visible == []
     assert best_grade(win.rec_by_id[win._row_ids[0]]) == ""
     win.grade_combo.setCurrentIndex(win.grade_combo.findData("all"))
+
+
+def test_mfast_self_chosen_window_overlay(win, qtbot):
+    """MFAST 自选窗要能画到波形上，切记录时清空（用户要「核对 MFAST 测了哪一段」）。"""
+    from swsstudio.core.models import Measurement
+
+    m = Measurement(
+        engine="mfast", variant="gradepick_fb", status="ok", phi_deg=19.0, dt_s=0.055,
+        artifacts={"mfast_windows": [
+            dict(wbeg=7.995, wend=9.479, band_lo=2.0, band_hi=3.0, phi=19.0, dt_s=0.055),
+            dict(wbeg=8.10, wend=9.10, band_lo=1.0, band_hi=8.0, phi=21.0, dt_s=0.062),
+        ]})
+    win._show_measurements([m])
+    assert len(win.wave_panel._mfast_windows) == 2
+    assert "MFAST 自选窗" in win.measure_hint.text()
+
+    # 没有任何测量时清空
+    win._show_measurements([])
+    assert win.wave_panel._mfast_windows == []
