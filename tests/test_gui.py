@@ -259,3 +259,21 @@ def test_stats_label_reports_visible_count(win, qtbot):
     win.dedupe_check.setChecked(False)
     assert "显示" in win.stats_label.text()
     win.dedupe_check.setChecked(True)
+
+
+def test_grade_filter_combo_exists(win, qtbot):
+    """评级下拉框存在且默认「全部」；切到「仅 C+D」只留 C/D 评级的行。"""
+    from swsstudio.core.catalog import best_grade
+
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    assert win.grade_combo.currentData() == "all"
+    modes = {win.grade_combo.itemData(i) for i in range(win.grade_combo.count())}
+    assert {"all", "ab", "cd", "null", "nonab"} <= modes
+
+    # demo 数据没有历史 MFAST 评级 ⇒ 全部等级筛选都应显示 0 行
+    win.grade_combo.setCurrentIndex(win.grade_combo.findData("cd"))
+    qtbot.wait(50)
+    visible = [r for r in range(win.table.rowCount()) if not win.table.isRowHidden(r)]
+    assert visible == []
+    assert best_grade(win.rec_by_id[win._row_ids[0]]) == ""
+    win.grade_combo.setCurrentIndex(win.grade_combo.findData("all"))

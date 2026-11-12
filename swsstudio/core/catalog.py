@@ -141,8 +141,31 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None) -> 
     return records
 
 
+_GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
+
+
+def best_grade(rec) -> str:
+    """记录最好的一档 MFAST 评级字母（A/B/C/D/N）；没有历史测量返回 ""。
+
+    ⚠️ `N` 前缀 = null 测量（φ 与入射偏振夹角不在 20–70°）⇒ 平面上无可观测分裂，
+    做统计要剔除，但人眼核验时值得单独看。
+    """
+    best = None
+    for row in (rec.mfast or []):
+        g = str(row.get("grade", "")).strip().upper()
+        if not g:
+            continue
+        rank = _GRADE_ORDER.get(g[0], 5)
+        if best is None or rank < best[0]:
+            best = (rank, g[0])
+    return best[1] if best else ""
+
+
 def load_mfast_tsv(tsv: Path) -> dict[tuple[str, str, str], list[dict]]:
-    """读 mfast_ab_measurements.tsv → {(lineage, station, event): [测量...]}。"""
+    """读 MFAST 测量表 → {(lineage, station, event): [测量...]}。
+
+    兼容两种列名：`station/event`（mfast_ab_measurements.tsv）与 `sta/evt`（全评级表）。
+    """
     index: dict[tuple[str, str, str], list[dict]] = {}
     if not tsv.exists():
         return index
@@ -150,7 +173,9 @@ def load_mfast_tsv(tsv: Path) -> dict[tuple[str, str, str], list[dict]]:
         reader = csv.DictReader(fh, delimiter="\t")
         for row in reader:
             try:
-                key = (row.get("lineage", ""), row.get("station", ""), row.get("event", ""))
+                key = (row.get("lineage", ""),
+                       row.get("station") or row.get("sta") or "",
+                       row.get("event") or row.get("evt") or "")
                 item = {
                     "phi_deg": float(row["phi_deg"]),
                     "dt_s": float(row["dt_s"]) / 1000.0 if float(row.get("dt_s") or 0) > 5 else float(row.get("dt_s") or 0),
@@ -164,6 +189,8 @@ def load_mfast_tsv(tsv: Path) -> dict[tuple[str, str, str], list[dict]]:
                     "baz_deg": float(row.get("baz_deg") or 0),
                     "lambdamax": float(row.get("lambdamax") or 0),
                     "n_filters": int(float(row.get("n_filters") or 0)),
+                    "has_null": int(float(row.get("has_null") or 0)),
+                    "null_grade": row.get("null_grade", ""),
                     "source": "tsv",
                 }
             except (KeyError, TypeError, ValueError):
@@ -217,16 +244,28 @@ def _parse_summ(path: Path) -> list[dict]:
     return out
 
 
-def build_index(mfast_root: Optional[Path]) -> dict[tuple[str, str, str], list[dict]]:
-    if not mfast_root or not Path(mfast_root).exists():
-        return {}
-    tsv = Path(mfast_root) / "mfast_ab_measurements.tsv"
-    index = load_mfast_tsv(tsv)
+def build_index(mfast_root: Optional[Path],
+                all_grades_tsv: Optional[Path] = None) -> dict[tuple[str, str, str], list[dict]]:
+    """历史 MFAST 测量索引。
+
+    正常来源 = `mfast_ab_measurements.tsv`（AB 级、非 null）；
+    若另给 **全评级表**（A/B/C/D/N，见 scripts/mfast_all_grades_tsv.py），则合并进来
+    ⇒ GUI 能看到 C/D 评级与 null 测量，供人眼核算。
+    """
+    index: dict[tuple[str, str, str], list[dict]] = {}
+    if mfast_root and Path(mfast_root).exists():
+        index.update(load_mfast_tsv(Path(mfast_root) / "mfast_ab_measurements.tsv"))
+    if all_grades_tsv:
+        extra = load_mfast_tsv(Path(all_grades_tsv))
+        for k, rows in extra.items():
+            index.setdefault(k, []).extend(rows)
+        LOG.info("历史 MFAST：全评级表 %s → %s 条记录", all_grades_tsv, len(extra))
     if index:
         LOG.info("历史 MFAST：%s 条记录（tsv）", len(index))
         return index
-    index = scan_mfast_summ(Path(mfast_root))
-    LOG.info("历史 MFAST：%s 条记录（summ 兜底）", len(index))
+    if mfast_root and Path(mfast_root).exists():
+        index = scan_mfast_summ(Path(mfast_root))
+        LOG.info("历史 MFAST：%s 条记录（summ 兜底）", len(index))
     return index
 
 
@@ -256,6 +295,7 @@ def scan_workspace(
     roots: Iterable[str | Path],
     mfast_root: Optional[str | Path] = None,
     progress: Optional[Callable[[int, int], None]] = None,
+    all_grades_tsv: Optional[str | Path] = None,
 ) -> tuple[list[Record], dict]:
     """扫描多个数据根目录并关联历史 MFAST，返回 (records, stats)。"""
     records: list[Record] = []
@@ -277,14 +317,21 @@ def scan_workspace(
             seen.add(rec.id)
             records.append(rec)
     n_mfast = 0
-    if mfast_root:
-        index = build_index(Path(mfast_root))
+    if mfast_root or all_grades_tsv:
+        index = build_index(Path(mfast_root) if mfast_root else None,
+                            Path(all_grades_tsv) if all_grades_tsv else None)
         n_mfast = attach_mfast(records, index)
+    grades: dict[str, int] = {}
+    for rec in records:
+        g = best_grade(rec)
+        if g:
+            grades[g] = grades.get(g, 0) + 1
     stats = {
         "n_records": len(records),
         "n_with_mfast": n_mfast,
         "n_stations": len({r.station for r in records}),
         "errors": errors,
+        "grades": grades,
     }
     return records, stats
 

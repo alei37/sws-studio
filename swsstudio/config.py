@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.6.0"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -54,6 +54,9 @@ class EngineConfig:
 class AppConfig:
     data_roots: list[str] = field(default_factory=lambda: list(DEFAULT_DATA_ROOTS))
     mfast_root: str = "/mnt/wdblue3t/mfast_in"
+    # 全评级表（A/B/C/D/N）：mfast_ab_measurements.tsv 只有 AB 级，人眼核算 C/D 要用它
+    mfast_all_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
+                          "mfast_all_grades.tsv")
     demo_workspace: str = str(DEMO_DATA_DIR)
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)

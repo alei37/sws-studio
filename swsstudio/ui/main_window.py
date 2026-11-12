@@ -48,6 +48,7 @@ from ..config import (
     DEMO_DATA_DIR,
     AppConfig,
 )
+from ..core.catalog import best_grade
 from ..core.catalog import scan_workspace
 from ..core.engines import all_engines, discover_external, get_engine
 from ..core.engines.base import MeasureRequest
@@ -269,6 +270,20 @@ class MainWindow(QMainWindow):
             "只显示队列里 _queue=QUEUE 的优先记录（需先载入核验队列 TSV）")
         self.queue_priority_check.toggled.connect(lambda _: self._apply_filter())
         opts.addWidget(self.queue_priority_check)
+
+        # 评级筛选：A/B/C/D/N（MFAST 评级；C/D = 有解但质量不合格 ⇒ 值得人眼核算）
+        self.grade_combo = QComboBox()
+        self.grade_combo.addItem("评级：全部", "all")
+        self.grade_combo.addItem("评级：仅 A+B", "ab")
+        self.grade_combo.addItem("评级：仅 C+D（待人眼核算）", "cd")
+        self.grade_combo.addItem("评级：仅 N（null 测量）", "null")
+        self.grade_combo.addItem("评级：非 AB（C/D/N）", "nonab")
+        self.grade_combo.setToolTip(
+            "按历史 MFAST 的最好评级筛选：\n"
+            "C/D = 有分裂解但质量不合格 ⇒ 需人眼判断是否可用；\n"
+            "N = null 测量（φ 与入射偏振夹角不在 20–70°，平面上无可观测分裂）。")
+        self.grade_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
+        opts.addWidget(self.grade_combo)
         opts.addStretch(1)
         lay.addLayout(opts)
 
@@ -431,7 +446,8 @@ class MainWindow(QMainWindow):
             return
         self.status_left.setText(f"扫描中：{label} …")
         self.reload_btn.setEnabled(False)
-        th = ScanThread(roots, mfast_root, self)
+        th = ScanThread(roots, mfast_root, self,
+                        all_grades_tsv=getattr(self.cfg, "mfast_all_tsv", None))
         th.progress.connect(lambda n, total: self.status_left.setText(
             f"扫描中：{label} … 已收录 {n} 条 / 文件名 {total}"))
         th.ok.connect(lambda recs, stats: self._on_scanned(recs, stats, label))
@@ -549,6 +565,22 @@ class MainWindow(QMainWindow):
         kept.sort(key=lambda item: item[0])
         return kept
 
+    def _grade_ok(self, rec) -> bool:
+        """按「评级」下拉框过滤记录（评级取历史 MFAST 的最好一档 A/B/C/D/N）。"""
+        mode = self.grade_combo.currentData() if hasattr(self, "grade_combo") else "all"
+        if mode == "all" or rec is None:
+            return True
+        g = best_grade(rec)
+        if mode == "ab":
+            return g in ("A", "B")
+        if mode == "cd":
+            return g in ("C", "D")
+        if mode == "null":
+            return g == "N"
+        if mode == "nonab":
+            return g in ("C", "D", "N")
+        return True
+
     def _apply_filter(self) -> None:
         text = self.filter_edit.text().strip().lower()
         rows: list[tuple[int, str]] = []
@@ -556,6 +588,8 @@ class MainWindow(QMainWindow):
             if self._queue_only and rid not in self._queue_ids:
                 continue
             if self.queue_priority_check.isChecked() and rid not in self._queue_priority_ids:
+                continue
+            if not self._grade_ok(self.rec_by_id.get(rid)):
                 continue
             rows.append((row, rid))
         if self.dedupe_check.isChecked():
@@ -966,6 +1000,13 @@ class MainWindow(QMainWindow):
             text += f"（血缘去重后 {groups} 个事件）"
         text += (f" · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
                  f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
+        gc: dict[str, int] = {}
+        for rec in self.records:
+            g = best_grade(rec)
+            if g:
+                gc[g] = gc.get(g, 0) + 1
+        if gc:
+            text += " | 评级 " + " ".join(f"{g}{n}" for g, n in sorted(gc.items()))
         if self.queue_items:
             groups = len({it.group_key for it in self.queue_items})
             text += f" | 队列 {len(self.queue_items)} 条 / {groups} 个事件"

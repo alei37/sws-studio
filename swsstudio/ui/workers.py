@@ -45,10 +45,12 @@ class ScanThread(QThread):
     failed = Signal(str)
     progress = Signal(int, int)     # n_records, n_files
 
-    def __init__(self, roots: list[str], mfast_root: str | None, parent=None):
+    def __init__(self, roots: list[str], mfast_root: str | None, parent=None,
+                 all_grades_tsv: str | None = None):
         super().__init__(parent)
         self.roots = roots
         self.mfast_root = mfast_root
+        self.all_grades_tsv = all_grades_tsv
 
     def run(self) -> None:  # noqa: D401
         try:
@@ -56,6 +58,7 @@ class ScanThread(QThread):
             records, stats = scan_workspace(
                 self.roots, self.mfast_root,
                 progress=lambda n, total: self.progress.emit(n, total),
+                all_grades_tsv=self.all_grades_tsv,
             )
             self.ok.emit(records, stats)
         except Exception as exc:  # noqa: BLE001
