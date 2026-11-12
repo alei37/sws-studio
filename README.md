@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 126 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 132 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -212,7 +212,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 126 passed
+.venv/bin/python -m pytest -q                 # 132 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -388,6 +388,7 @@ pyqtgraph 画布（波形 / 质点运动 / 快慢波 / 目标函数）会跟着�
 | **v0.5.1** | 去重后统计条仍写「共 8341 条」，被误判为没去重 | 统计条只报总数 | 统计条改为「共 N 条 · 显示 M 条（血缘去重后 G 个事件）」，过滤/去重后实时刷新 |
 | **v0.5** | **「快慢波 / 质点运动 / 目标函数」三页全空** | 测量进行中换记录时 `run_measure()` 直接丢弃请求，新记录永远没有测量；MFAST 失败还会覆盖掉之前成功的 EV 结果 | 忙时置 `_auto_pending`，线程结束由 `_maybe_auto_measure()` 补测；测量按 `(engine,variant,mode,grade)` 合并保留；页签加空白原因提示 |
 | **v0.7.1** | 过滤/去重后右侧面板仍停在**已被隐藏**的记录上（标题里的「历史 MFAST」与表格可见行的评级对不上） | 过滤只改行的隐藏状态，没有同步当前选择 | 新增 `_ensure_current_visible()`：当前行被隐藏时自动切到第一条可见记录 |
+| **v0.11.5** | ① 空目录扫描后 `current` 仍指向旧数据集的记录（判定/测量会写错行）；② 窗起止 spin 里按 ←/→ 会切记录；③ `load_dataset(kind)` 忽略参数、总按下拉框扫；④ 队列无 `_queue` 列时「只看 QUEUE 优先」把表筛成 0 条；⑤ 保存设置时把当前窗写进默认窗（pre/post 写反 ⇒ pre 恒 0，用户配置被改成 0.0）；⑥ 8341 行下过滤框每字符 130–250 ms 卡顿 | ① 空结果清空 current/面板并提示；② 事件过滤器在输入框/spin 里放行方向键；③ `load_dataset` 按参数分派；④ 无优先标记时禁用该勾选并说明；⑤ 不再自动收集窗（改成菜单「把当前窗设为默认窗」显式动作），并修正 pre 方向（`s_pick − s0`）；⑥ 过滤去抖 180 ms + 预计算评级/原因/组数缓存 ⇒ 35–47 ms |
 | **v0.11.2** | 整个窗口「左右拉不动」，只能维持在 ~1250 px 宽；统计条一行 160+ 字符 | ① 统计条/状态栏是普通 `QLabel`，`minimumSizeHint` = 整行文字宽；② 两行工具栏的下拉框按最长条目撑最小宽（169/164/163 px），合计把窗口最小宽度顶到 1245 px | 统计条/状态栏改 `ElideLabel`（最小宽 0，全文进 tooltip）+ 统计文案压缩成紧凑格式（`无评级 SNR2272 崩16 拒30`）+ 下拉 `AdjustToMinimumContentsLength` 收窄 + 按钮文案缩短 ⇒ **窗口最小宽度 1245 → 974 px**，并有回归测试守护 |
 | **v0.10.1** | 右侧面板往左拖到一半就卡住，拉不窄 | 三个原因叠加：① 标题/真值/提示都是普通 QLabel，`minimumSizeHint` = 整行文字宽；② 可换行标签在窄宽下「换行更多 → 需要更多高度 → Qt 反加宽」，形成反馈环；③ 标注面板的「记录级质量」下拉项带整句判据，把 `QComboBox` 最小宽撑到 300+ px | 新增 `ElideLabel`（最小宽 0、不改写文本、完整文字进 tooltip）+ 下拉收短文案 + 面板行重排 + `splitter` 拉伸因子；右栏现在可压到 150 px（测量）/ 236 px（标注），并有回归测试守护 |
 | **v0.7** | 自检脚本跑完后，用户的 `~/.config/swsstudio/config.json` 被写成临时路径（db_path 指向 `/tmp/...`、data_roots 变成单条 lineage） | `AppConfig.save()` 永远写默认路径 | 配置文件**跟数据库同目录**（`AppConfig.config_path`），临时库 ⇒ 临时配置；已恢复被覆盖的用户配置 |

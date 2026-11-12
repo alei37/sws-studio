@@ -23,6 +23,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -345,7 +346,12 @@ class MainWindow(QMainWindow):
         top.addWidget(title)
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("过滤：台站 / 事件 / 期 / 判定")
-        self.filter_edit.textChanged.connect(self._apply_filter)
+        # 去抖：8341 行下每字符全量过滤要 130–250 ms，直连会打字卡顿
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(180)
+        self._filter_timer.timeout.connect(self._apply_filter)
+        self.filter_edit.textChanged.connect(lambda _t: self._filter_timer.start())
         top.addWidget(self.filter_edit, 1)
         lay.addLayout(top)
 
@@ -528,6 +534,11 @@ class MainWindow(QMainWindow):
             m_theme.addAction(act)
             self._theme_actions[mode] = act
 
+        act_setwin = QAction("把当前窗设为默认窗", self)
+        act_setwin.setToolTip("之后打开新记录都用这个相对 S 拾取的窗")
+        act_setwin.triggered.connect(self._remember_current_window)
+        m_view.addAction(act_setwin)
+
         act_mfast = QAction("用 MFAST 重测当前记录（Ctrl+M）", self)
         act_mfast.setToolTip("EV 自动预览只是快核；要 MFAST 结果按这个（约 3–10 s/条）")
         act_mfast.triggered.connect(self._measure_with_mfast)
@@ -555,6 +566,24 @@ class MainWindow(QMainWindow):
             for key in keys:
                 sc = QShortcut(QKeySequence(key), self)
                 sc.activated.connect(slot)
+
+    def _remember_current_window(self) -> None:
+        """显式把当前窗存成默认窗（相对 S 拾取）。"""
+        s_pick = getattr(self, "current_s_pick", None)
+        if s_pick is None:
+            self.status_left.setText("当前记录没有 S 拾取，无法把窗设为默认")
+            return
+        try:
+            s0, s1 = self.wave_panel.get_window()
+        except Exception:  # noqa: BLE001
+            return
+        # pre = 「S 之前多少秒」（正数），post = 「S 之后多少秒」——
+        # 写反过一次（s0 - s_pick 恒为负 ⇒ pre 变 0），配置里的默认窗就废了
+        self.cfg.default_window_pre = max(0.0, float(s_pick) - float(s0))
+        self.cfg.default_window_post = max(0.1, float(s1) - float(s_pick))
+        self._save_config(silent=True)
+        self.status_left.setText(
+            f"已把当前窗设为默认：S{s0 - s_pick:+.2f} … S{s1 - s_pick:+.2f} s")
 
     def _measure_with_mfast(self) -> None:
         """Ctrl+M：用 MFAST 生产链重测当前记录（EV 自动预览只是快核，口径不同）。"""
@@ -635,9 +664,18 @@ class MainWindow(QMainWindow):
     def reload_dataset(self) -> None:
         self.load_dataset(self.dataset_combo.currentData())
 
-    def load_dataset(self, kind: str) -> None:
-        roots, mfast_root, label = self.current_dataset_spec()
-        self._scan_roots(roots, mfast_root, label)
+    def load_dataset(self, kind: str | None = None) -> None:
+        """按 ``kind`` 扫描（``None`` = 用下拉框当前项）。
+
+        注意：不能只看下拉框 —— 调用方可能还没切下拉就直接传 "config"，
+        之前就是这样导致 ``load_dataset("config")`` 静默又扫了一遍 demo。
+        """
+        kind = kind or self.dataset_combo.currentData()
+        if kind == "demo":
+            self._scan_roots([str(DEMO_DATA_DIR)], None, "demo")
+            return
+        roots = [str(Path(p).expanduser()) for p in self.cfg.data_roots]
+        self._scan_roots(roots, str(self.cfg.mfast_root), "real")
 
     def _scan_roots(self, roots: list[str], mfast_root: str | None, label: str) -> None:
         if self._scan_thread is not None and self._scan_thread.isRunning():
@@ -677,15 +715,46 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             LOG.exception("写入 records 表失败")
         self.reviews = self.store.get_reviews()
+        self._rebuild_facets()
         self._populate_table()
         self._run_pending_scan()
+        if not self.records:
+            # 空目录：必须清掉 current —— 否则判定/测量会作用在上一个数据集的旧记录上
+            self.current = None
+            self.current_wf = None
+            self.current_s_pick = None
+            self.wave_panel.clear()
+            self.result_panel.clear()
+            self.annotate_panel.set_context(None, None)
+            self.annotate_panel.load_annotation(None)
+            self.header_label.setText("（没有记录）")
+            self.truth_label.setText("")
+            self.measure_hint.setText("该目录没有可用的三分量记录（需要同名 .e/.n/.z）。")
+            self.table.clearSelection()
         # 自动选中第一条，界面一打开就有波形/预览（测量在后台跑）
-        if self.table.rowCount() > 0 and self.current is None:
+        elif self.current is None:
             self.table.selectRow(0)
         self.status_left.setText(
             f"{label}：{stats.get('n_records', len(records))} 条记录 / "
             f"{stats.get('n_stations', 0)} 台 / 历史 MFAST 关联 {stats.get('n_with_mfast', 0)} 条")
         self._refresh_stats()
+
+    def _rebuild_facets(self) -> None:
+        """预计算评级/无评级原因/去重组数（8341 条时每次过滤都全表扫会很卡）。"""
+        grades: dict[str, int] = {}
+        reasons: dict[str, int] = {}
+        groups: set[tuple] = set()
+        for rec in self.records:
+            g = best_grade(rec)
+            if g:
+                grades[g] = grades.get(g, 0) + 1
+            r = self._nograde_reason(rec)
+            if r:
+                reasons[r] = reasons.get(r, 0) + 1
+            groups.add(self._group_key(rec))
+        self._facet_grades = grades
+        self._facet_reasons = reasons
+        self._facet_group_count = len(groups)
 
     @staticmethod
     def _event_label(rec) -> str:
@@ -847,7 +916,8 @@ class MainWindow(QMainWindow):
                             DECISION_LABELS.get(review.decision if review else DECISION_PENDING, "")]).lower()
             self.table.setRowHidden(row, text not in hay)
         self._ensure_current_visible()
-        self._refresh_stats()      # 显示条数会随过滤/去重变化
+        shown = sum(1 for r in range(self.table.rowCount()) if not self.table.isRowHidden(r))
+        self._refresh_stats(shown=shown)      # 显示条数会随过滤/去重变化
 
     def _ensure_current_visible(self) -> None:
         """过滤/去重后，若当前记录已被隐藏 ⇒ 自动切到第一条可见记录。
@@ -1065,9 +1135,10 @@ class MainWindow(QMainWindow):
         fw = QApplication.focusWidget()
         if fw is None:
             return False
-        if isinstance(fw, QLineEdit):
+        if isinstance(fw, (QLineEdit, QAbstractSpinBox)):
             return True
-        return fw.metaObject().className() in ("QTextEdit", "QPlainTextEdit")
+        cls = fw.metaObject().className()
+        return cls in ("QTextEdit", "QPlainTextEdit")
 
     def _handle_key_event(self, obj, event) -> bool:
         """app 级事件过滤器：方向键 + Ctrl+Z。
@@ -1094,6 +1165,8 @@ class MainWindow(QMainWindow):
                     return False       # 输入框自己处理光标移动 / spin 步进
                 self._nudge_current_point((0.1 if shift else 0.01) * step)
             else:
+                if self._focus_is_text_editor():
+                    return False       # 窗起止 spin / 备注框：方向键归它们自己
                 self.move_record(step)
             return True
         if key == Qt.Key.Key_Z and ctrl:
@@ -1761,9 +1834,10 @@ class MainWindow(QMainWindow):
     # ==================================================================
     # 统计 / 导出 / 关闭
     # ==================================================================
-    def _refresh_stats(self) -> None:
+    def _refresh_stats(self, shown: int | None = None) -> None:
         total = len(self.records)
-        shown = sum(1 for r in range(self.table.rowCount()) if not self.table.isRowHidden(r))
+        if shown is None:
+            shown = sum(1 for r in range(self.table.rowCount()) if not self.table.isRowHidden(r))
         counts = {d: 0 for d in (DECISION_PASS, DECISION_FAIL, DECISION_FLAG, DECISION_PENDING)}
         for rec in self.records:
             review = self.reviews.get(rec.id)
@@ -1771,15 +1845,10 @@ class MainWindow(QMainWindow):
         # 紧凑格式（完整版进 tooltip）：这一行原来有 160+ 字符，会把窗口最小宽度顶死
         text = f"共 {total} · 显示 {shown}"
         if self.dedupe_check.isChecked():
-            groups = len({self._group_key(rec) for rec in self.records})
-            text += f"（去重 {groups} 事件）"
+            text += f"（去重 {getattr(self, '_facet_group_count', 0)} 事件）"
         text += (f" · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
                  f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
-        gc: dict[str, int] = {}
-        for rec in self.records:
-            g = best_grade(rec)
-            if g:
-                gc[g] = gc.get(g, 0) + 1
+        gc = getattr(self, "_facet_grades", {})
         if gc:
             text += " | " + " ".join(f"{g}{n}" for g, n in sorted(gc.items()))
         if self.queue_items:
@@ -1787,11 +1856,7 @@ class MainWindow(QMainWindow):
             text += f" | 队列 {len(self.queue_items)}/{groups}"
         done = counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
         text += f" | 已判 {done}/{total}"
-        rc: dict[str, int] = {}
-        for rec in self.records:
-            r = self._nograde_reason(rec)
-            if r:
-                rc[r] = rc.get(r, 0) + 1
+        rc = getattr(self, "_facet_reasons", {})
         if rc:
             _short = {"snr_gate": "SNR", "grader_crash": "崩", "pre_reject": "拒"}
             text += " | 无评级 " + " ".join(
@@ -1811,16 +1876,10 @@ class MainWindow(QMainWindow):
         kind = self.dataset_combo.currentData()
         if kind in ("demo", "config"):
             self.cfg.last_dataset = kind
-        # 窗相对 S 拾取的位置：下次打开新记录时沿用同一相对窗
-        s_pick = getattr(self, "current_s_pick", None)
-        if s_pick is not None and self.current is not None:
-            try:
-                s0, s1 = self.wave_panel.get_window()
-            except Exception:  # noqa: BLE001
-                s0 = s1 = None
-            if s0 is not None:
-                self.cfg.default_window_pre = max(0.0, float(s0) - float(s_pick))
-                self.cfg.default_window_post = max(0.1, float(s1) - float(s_pick))
+        # 注意：**不要**在这里把「当前窗」写进 default_window_pre/post。
+        # 那会让默认窗随每次拖动/标注漂移（用户配置被改脏过一次：
+        # default_window_pre 变成 0.0、post 变成 1.24）。要改默认窗请用
+        # 菜单「视图 → 把当前窗设为默认窗」（显式动作）。
 
     def _save_config(self, silent: bool = True) -> Path | None:
         """写 ~/.config/swsstudio/config.json（坏文件不会阻塞启动）。"""
@@ -1988,7 +2047,17 @@ class MainWindow(QMainWindow):
         self._schedule_config_save()
         self._queue_ids = {it.record_id for it in items}
         self._queue_priority_ids = {it.record_id for it in items if it.is_priority}
-        self.queue_priority_check.setEnabled(bool(self._queue_priority_ids))
+        # 队列文件没有 _queue 列时，这个勾选框会把全部行筛掉（显示 0 条）——直接禁用并说清楚
+        if self._queue_priority_ids:
+            self.queue_priority_check.setEnabled(True)
+            self.queue_priority_check.setToolTip(
+                f"只显示 _queue=QUEUE 的 {len(self._queue_priority_ids)} 条（优先队列）")
+        else:
+            if self.queue_priority_check.isChecked():
+                self.queue_priority_check.setChecked(False)
+            self.queue_priority_check.setEnabled(False)
+            self.queue_priority_check.setToolTip(
+                "这个队列文件没有 _queue 列（无优先标记），不能按优先队列筛选")
         self.act_queue_only.setEnabled(True)
         # 对上的条数
         hit = sum(1 for it in items if it.record_id in self.rec_by_id)

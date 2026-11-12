@@ -21,6 +21,7 @@ def win(qtbot, tmp_path: Path):
         data_roots=[str(DEMO_DATA_DIR)],
         mfast_root=str(tmp_path / "no_mfast"),
     )
+    cfg.set_path(tmp_path / "config.json")   # 别把测试设置写进用户配置
     cfg.ensure_dirs()
     w = MainWindow(config=cfg)
     qtbot.addWidget(w)
