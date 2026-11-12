@@ -190,3 +190,43 @@ def write_table(rows: list[dict], path: str | Path, fmt: str = "csv") -> int
    `fast_slow_onset`，导出 CSV，检查列与数值（`win_start_rel`、`null_flag` 等）。
 5. 导出的 CSV 能被 pandas 读（无编码/分隔符问题）。
 6. `git commit` 到本仓库（master），message 写清功能与字段口径。
+
+---
+
+## 5. 定稿答复（2026-11-12 20:50，Lead）
+
+### 5.1 字段状态：**定稿**，按 §2 的 23 列原样实现并已提交
+
+实现与抽查一致（`/tmp/anno_test.csv`，真实记录 `nlloc|p1+2|BAS|2023.334.16.24.BAS`）：
+`win_start = A − margin`、`win_end = B + margin`、`window_len_s = B − A + 2·margin`、
+`win_start_rel/win_end_rel = 窗边 − t_pick`、`fs = 1/delta = 100`、`network` 空头段回退 `YN`。
+`null_flag=1` 的行**照导**，波形侧字段（`fast_onset_s/slow_onset_s/win_*`）此时留空 ⇒ 训练侧按
+「null 头：只要 record_id + null_flag + sac_path」读即可。`record_id` 用**补全后**的
+lineage/period 重算，保证与 GUI 扫描 id 可 join；记录不在索引里时逐字段留空但**标注行不丢**。
+
+### 5.2 六条偏差：全部接受，已写进代码注释
+
+| # | 偏差 | 决定 |
+|---|---|---|
+| ① | 方向键用 app 级 `eventFilter` | 接受（`QShortcut` 区分不出 Shift/Ctrl 修饰键，这是 PySide6 的正解） |
+| ② | 单条 SAC 的 lineage 填 `single` | 接受；`single` 行训练时按「未知血缘」处理，不要与三血缘混用 |
+| ③ | 扫子目录时 id 退化成 `na|na|…` | 已知；训练数据一律扫**总根** `/mnt/wdblue3t/cut_m95`（8341 条）。已写进 README §3.5 |
+| ④ | realcheck 报 `\|dphi\|=26°` | **已修**：真因是同一记录有两套历史值（生产 AB 表 φ=−7.0 vs 全评级表 φ=+19.0，全库 15.4% 记录两表差 >10°）。判据改为「复现任意一条」⇒ 0.00° |
+| ⑤ | 表格新增第 10 列「标注」 | 接受 |
+| ⑥ | 相对 S 显示用 ASCII `-` | 接受（终端/CSV 友好） |
+
+其他口径确认：`margin` 默认 **0.10 s**（导出时写进 `margin_s` 列，训练侧可换）；`margin` 只对
+`fast_slow_onset` 参与派生；`window`/`s_energy_extent` 的窗就是 `[A, B]`。
+
+### 5.3 ⚠️ 必须先对齐的两点（否则标注可能白做）
+
+1. **`mfast_all_grades.tsv` 可能是旧口径（snrmax=3）**：`/mnt/wdblue3t/mfast_in/mfast_ab_measurements.tsv`
+   现为 **snrmax=2 新口径 4837 条**（2026-11-12 用户拍板），而全评级表 5045 行生成于旧口径
+   重跑之前。**做训练标签时不要用它当真值**；要 MFAST 侧参照就用 `.clustxy`（MFAST 逐窗 φ/δt
+   真值表，75 窗/记录）。
+2. **本项目已判「学习式选窗」no-go**（AGENTS.md 2026-11-12）：CNN_Local_SWS_f 与我们的
+   PhaseNet S 拾取等价（同长窗 |Δφ| 中位 2.0°，冗余）；窗长正交试验里 L* 的可预测性
+   R²=0.02–0.04、标签换参照窗只有 69.4% 一致、4 条非学习规则都不超过**最优固定窗 1.25 s**；
+   MFAST 自己探索的窗区内 φ 离散中位只有 2°、起点位置基本无关。
+   ⇒ **本工具的标注若目标是「训练 CNN 预测测量窗」，先做 20–30 条试标再决定是否铺开**
+   （可作评测集 / 质量分级 / 与 `.clustxy` 对照，但别指望它把 φ 精度再抬一档）。
