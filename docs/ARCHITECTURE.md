@@ -215,3 +215,19 @@ class MyEngine(Engine):
 * 实测：扫描 8341 条记录 → 4214 个事件；队列 3125 行 → 1396 个事件；
   `_queue=QUEUE` 625 行 → **293 个事件**（真正要人眼看的量）。
 * 主项目侧对应脚本 `scripts/make_dedup_queue.py`（生成 `priority_queue_dedup*.tsv`）。
+
+### 3.6 测量补测与合并（v0.5）
+
+```
+用户操作 ──► run_measure()  ──► MeasureThread(QThread) ──► ok/failed
+                │ 忙                                    │
+                └─► _auto_pending = True                 └─► _on_measure_finished()
+                                                            └─► _maybe_auto_measure()
+                                                                 └─► QTimer.singleShot(0, _auto_measure)
+```
+
+* `run_measure()` 在线程运行期间**不丢请求**：置 `_auto_pending=True` 并在状态栏说明。
+* `_maybe_auto_measure()` 只在「有待补测请求」或「当前记录还没有任何测量条目」时触发一次，
+  避免失败记录被无限重测。
+* `_merge_rows(record_id, rows)`：按 `(engine, variant, mode, grade)` 合并新旧测量并按 `created_at` 排序；
+  `_pick_active(rows)` 选绘图对象（优先有 `fast`/`slow` 分量的最新测量）。

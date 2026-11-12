@@ -82,6 +82,7 @@ class MainWindow(QMainWindow):
         self.current: Record | None = None
         self.current_wf = None
         self._measure_thread: MeasureThread | None = None
+        self._auto_pending = False          # 上一次测量期间还有待测请求（换记录/改窗）
         self._scan_thread: ScanThread | None = None
         self._pending_scan: tuple[list[str], str | None, str] | None = None
         self._latest_by_record: dict[str, list] = {}
@@ -683,7 +684,7 @@ class MainWindow(QMainWindow):
             self._show_measurements(saved)
         else:
             self.result_panel.clear()
-            self._auto_measure()
+            self._schedule_auto_measure(delay_ms=0)   # 走去抖通道：测量中也不会丢请求
 
     def _fallback_s_pick(self, wf) -> float | None:
         meta = wf.sac_meta or {}
@@ -754,10 +755,11 @@ class MainWindow(QMainWindow):
     # 测量
     # ==================================================================
     def _schedule_auto_measure(self, delay_ms: int = 350) -> None:
-        """窗/频带变化后去抖触发自动 EV 预览；测量进行中则不排队。"""
+        """窗/频带变化后去抖触发自动 EV 预览；测量进行中则记下待补测。"""
         if not self.auto_ev_check.isChecked() or self.current is None:
             return
         if self._measure_thread is not None and self._measure_thread.isRunning():
+            self._auto_pending = True      # 结束后按新记录/新窗补测
             return
         if getattr(self, "_auto_timer", None) is not None:
             self._auto_timer.start(max(0, int(delay_ms)))
@@ -780,7 +782,8 @@ class MainWindow(QMainWindow):
 
     def run_measure(self, engine_id: str | None = None) -> None:
         if self._measure_thread is not None and self._measure_thread.isRunning():
-            self.status_left.setText("上一次测量还在运行…")
+            self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
+            self._auto_pending = True      # 别把这次请求丢掉 —— 结束后补测
             return
         rec = self.current
         wf = self.current_wf
@@ -824,6 +827,24 @@ class MainWindow(QMainWindow):
         self._measure_thread = None
         self.measure_btn.setEnabled(True)
         self.measure_btn.setText("测量（Space）")
+        self._maybe_auto_measure()
+
+    def _maybe_auto_measure(self) -> None:
+        """测量线程结束后补测。
+
+        两种被丢掉的请求在这里补回来：
+        1) 测量进行中换了记录 → 新记录一条测量都没有（右侧页签全空）；
+        2) 测量进行中改了窗 → 显示的是旧窗的快/慢波。
+        """
+        pending = self._auto_pending
+        self._auto_pending = False
+        if self.current is None or self.current_wf is None:
+            return
+        if not self.auto_ev_check.isChecked():
+            return
+        if not pending and self.current.id in self._latest_by_record:
+            return
+        QTimer.singleShot(0, self._auto_measure)
 
     def _on_measure_failed(self, record_id: str, msg: str) -> None:
         self.status_left.setText(f"测量失败：{msg.splitlines()[0]}")
@@ -835,22 +856,48 @@ class MainWindow(QMainWindow):
             self.store.add_measurements(record_id, rows)
         except Exception:  # noqa: BLE001
             LOG.exception("测量入库失败")
-        self._latest_by_record[record_id] = rows
+        merged = self._merge_rows(record_id, rows)
         if rec is None or self.current is None or rec.id != self.current.id:
+            self.status_left.setText(
+                f"（{rec.station if rec else record_id} 的测量已完成，正在补测当前记录）")
             return
-        self._show_measurements(rows)
-        ok_rows = [m for m in rows if m.is_ok and m.phi_deg is not None]
+        self._show_measurements(merged)
+        ok_rows = [m for m in merged if m.is_ok and m.phi_deg is not None]
         if ok_rows:
-            m = ok_rows[0]
+            m = ok_rows[-1]
             self.status_left.setText(
                 f"完成：{m.engine} {m.variant or m.mode}  φ={m.phi_deg:.1f}°  "
                 f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
         else:
             self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
 
+    def _merge_rows(self, record_id: str, rows: list) -> list:
+        """同一记录的多内核测量合并保留（同名同口径的新结果覆盖旧的）。
+
+        这样 MFAST 失败时，之前那条成功的 EV 测量仍在 ⇒ 快/慢波页不会空掉。
+        """
+        merged: dict[tuple, object] = {}
+        for m in list(self._latest_by_record.get(record_id, [])) + list(rows):
+            merged[(m.engine, m.variant or "", m.mode or "", m.grade or "")] = m
+        out = sorted(merged.values(), key=lambda m: (m.created_at or ""))
+        self._latest_by_record[record_id] = out
+        return out
+
+    def _pick_active(self, rows: list):
+        """挑一条来画图：优先「有快/慢波分量」的最新测量，其次最新的成功测量。"""
+        if not rows:
+            return None
+        with_fs = [m for m in rows if (m.artifacts or {}).get("fast") is not None]
+        if with_fs:
+            return max(with_fs, key=lambda m: (m.created_at or ""))
+        for m in sorted(rows, key=lambda m: (m.created_at or ""), reverse=True):
+            if m.is_ok and m.artifacts:
+                return m
+        return rows[-1]
+
     def _show_measurements(self, rows: list) -> None:
         self.result_panel.set_measurements(rows)
-        active = next((m for m in rows if m.is_ok and m.artifacts), rows[0] if rows else None)
+        active = self._pick_active(rows)
         self.result_panel.set_active(active)
 
     # ==================================================================

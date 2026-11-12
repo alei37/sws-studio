@@ -184,3 +184,65 @@ def test_queue_priority_filter(win, qtbot, tmp_path: Path):
     assert len(visible) == 1
     assert win._row_ids[visible[0]] == rec.id
     win.queue_priority_check.setChecked(False)
+
+
+def test_switch_record_during_measurement_still_measures_new_record(win, qtbot, monkeypatch):
+    """回归（2026-11-12 用户报「快慢波显示不出来」）：测量进行中换记录时，新记录必须补测。
+
+    旧行为：run_measure() 在忙时直接 return ⇒ 新记录永远没有测量 ⇒ 右侧三个页签全空。
+    """
+    import time
+
+    from swsstudio.core.engines import ev_fast as ev_mod
+
+    orig = ev_mod.FastEVEngine.measure
+
+    def slow_measure(self, req, *a, **kw):
+        time.sleep(0.8)          # 把 EV 变慢，制造「上一条还在测」的窗口
+        return orig(self, req, *a, **kw)
+
+    monkeypatch.setattr(ev_mod.FastEVEngine, "measure", slow_measure)
+
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    assert win.auto_ev_check.isChecked()
+
+    target_id = win._row_ids[5]
+    assert target_id not in win._latest_by_record      # 目标记录此前没有测量
+
+    win.table.selectRow(1)     # 触发一次慢速 EV
+    qtbot.wait(200)             # 让线程真的跑起来
+    win.table.selectRow(5)     # 上一条还在测时换记录
+
+    qtbot.waitUntil(lambda: bool(win._latest_by_record.get(target_id)), timeout=30000)
+    rows = win._latest_by_record[target_id]
+    assert rows
+    assert any(m.is_ok for m in rows)
+    # 快慢波曲线必须有数据（右侧「快慢波」页签）
+    data = win.result_panel.fast_curve.getData()[1]
+    assert data is not None and len(data) > 10
+
+
+def test_merge_rows_keeps_previous_ok_measurement(win):
+    """回归：某次内核失败（error）不能把之前成功的测量挤掉 ⇒ 快慢波页不会空。"""
+    from swsstudio.core.models import Measurement
+
+    ok = Measurement(engine="ev_fast", variant="EV", mode="manual", status="ok",
+                     phi_deg=12.0, dt_s=0.1, created_at="2026-01-01T00:00:00",
+                     artifacts={"fast": [1.0, 2.0, 3.0], "slow": [1.0, 2.0, 3.0]})
+    bad = Measurement(engine="mfast", variant="gradepick_fb", mode="manual", status="error",
+                      note="boom", created_at="2026-01-01T00:00:01")
+
+    rid = "na|na|TST|2099.001.00.00.TST"
+    win._latest_by_record[rid] = [ok]
+    merged = win._merge_rows(rid, [bad])
+    assert len(merged) == 2
+    active = win._pick_active(merged)
+    assert active is not None and active.engine == "ev_fast"
+
+
+def test_empty_panel_shows_placeholder_hint(win, qtbot):
+    """空白页签要说明原因（没测 / 测失败），而不是让人以为渲染坏了。"""
+    qtbot.waitUntil(lambda: win.result_panel.table.rowCount() > 0, timeout=15000)
+    win.result_panel.clear()
+    assert "空白" in win.result_panel.fs_hint.text()
+    assert "空白" in win.result_panel.motion_hint.text()

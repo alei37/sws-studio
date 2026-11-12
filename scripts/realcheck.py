@@ -121,10 +121,14 @@ def main(argv: list[str] | None = None) -> int:
     for m in rows[:4]:
         print(f"  - {m.engine}:{m.variant} status={m.status} grade={m.grade} "
               f"phi={m.phi_deg} dt={m.dt_s} runtime={m.runtime_s:.2f}s")
-    best = next((m for m in rows if m.status == "ok"), rows[0] if rows else None)
+    best = next((m for m in rows if m.engine == "mfast" and m.status == "ok"), None) \
+        or next((m for m in rows if m.status == "ok"), rows[0] if rows else None)
     if best is None or best.status != "ok":
         print("[realcheck] 失败：没有 ok 测量", file=sys.stderr)
         return 1
+    # 与历史 tsv 对比必须用 MFAST 那一行（EV 只是快速预览，口径不同）
+    if hist and best.engine != "mfast":
+        best = next((m for m in rows if m.engine == "mfast" and m.status == "ok"), best)
 
     artifacts_ok = bool(best.artifacts.get("fast") is not None
                         and best.artifacts.get("e_rec") is not None)

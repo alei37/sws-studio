@@ -41,7 +41,7 @@
   其实只有 **4214 个事件**。默认每组只显示一条（优先 `real > nlloc > velest`），
   队列模式 3125 行 → **1396 个事件**；勾「只看 QUEUE 优先」→ **293 个**。
   导出时判定**按组回写**（同事件三条血缘一起写 `review`）。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue 共 45 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue 共 48 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -198,7 +198,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 45 passed
+.venv/bin/python -m pytest -q                 # 48 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -218,6 +218,18 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 - **MFAST 的 grader 退出码**不可靠（「no good filter found」但产物已生成）——引擎以 `*.fb*.e` 产物为准。
 - 数据目录**只读**：程序不会写 `/mnt/wdblue3t`；MFAST 在 `~/.cache/swsstudio/` 做真拷贝。
 - 已在 X11/离屏（offscreen）验证；Wayland 与高 DPI 缩放未系统测试。
+
+### 8.1 修复记录（用户实测反馈）
+
+| 版本 | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| v0.2 | `--dataset config` 仍是 demo 数据 | `MainWindow.__init__` 写死 `load_dataset("demo")` | 构造参数 `dataset=`，app.py 传入 |
+| v0.2 | 真实目录 16682 条、每条重复两遍 | 默认数据根含 `mfast_in`（MFAST 改写过的拷贝） | 数据根只留 `cut_m95` |
+| v0.2 | selfcheck 报「demo 记录数: 0」 | 扫描线程未完成就打印行数 | 先等 `current is not None` |
+| **v0.5** | **「快慢波 / 质点运动 / 目标函数」三页全空** | 测量进行中换记录时 `run_measure()` 直接丢弃请求，新记录永远没有测量；MFAST 失败还会覆盖掉之前成功的 EV 结果 | 忙时置 `_auto_pending`，线程结束由 `_maybe_auto_measure()` 补测；测量按 `(engine,variant,mode,grade)` 合并保留；页签加空白原因提示 |
+
+**怎么判断自己是否中招**：状态栏若停在上一条记录的进度（如「快速 EV: 完成 (95%)」）而右侧三页空白，
+就是该 bug（v0.4 及以前）。v0.5 起会在状态栏提示「（…的测量已完成，正在补测当前记录）」并自动补测。
 
 ## 9. 数据安全
 
@@ -253,4 +265,4 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 
 ---
 
-**版本**：v0.3（2026-11-12）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）
+**版本**：v0.5（2026-11-12）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）

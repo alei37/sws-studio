@@ -20,6 +20,12 @@ from .. import theme as T
 
 pg.setConfigOptions(antialias=True, background=T.BG2, foreground=T.FG_DIM)
 
+FS_HINT = "对齐后 slow 与 fast 同相 ⇒ 快慢波分离可信；90° 模糊时 φ 相差 90° 而 δt 变号。"
+FS_HINT_EMPTY = "（空白：当前记录还没有成功的测量 —— 按 Space 测量，或等自动 EV 完成后显示）"
+FS_HINT_NODATA = "（空白：这条测量没有快/慢波分量 —— 测量失败或 null 测量；看「测量」页签的原因）"
+MOTION_HINT = "E–N 水平面；颜色由深到亮表示时间先后。校正后应接近线偏振（若单层假设成立）。"
+MOTION_HINT_EMPTY = "（空白：当前记录还没有成功的测量 —— 按 Space 测量，或等自动 EV 完成后显示）"
+
 
 def _style(plot: pg.PlotItem, xlabel: str = "", ylabel: str = "") -> None:
     plot.showGrid(x=True, y=True, alpha=0.1)
@@ -83,7 +89,7 @@ class ResultPanel(QWidget):
         self.motion_glw.addItem(self.motion_raw, row=0, col=0)
         self.motion_glw.addItem(self.motion_corr, row=0, col=1)
         lay.addWidget(self.motion_glw)
-        self.motion_hint = QLabel("E–N 水平面；颜色由深到亮表示时间先后。校正后应接近线偏振（若单层假设成立）。")
+        self.motion_hint = QLabel(MOTION_HINT)
         self.motion_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
         self.motion_hint.setWordWrap(True)
         lay.addWidget(self.motion_hint)
@@ -103,7 +109,7 @@ class ResultPanel(QWidget):
         self.slow_aligned_curve = self.p_fs.plot([], [], pen=pg.mkPen("#9be7ff", width=1.4),
                                                  name="slow (dt corrected)")
         lay.addWidget(self.fs_glw)
-        self.fs_hint = QLabel("对齐后 slow 与 fast 同相 ⇒ 快慢波分离可信；90° 模糊时 φ 相差 90° 而 δt 变号。")
+        self.fs_hint = QLabel(FS_HINT)
         self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
         self.fs_hint.setWordWrap(True)
         lay.addWidget(self.fs_hint)
@@ -152,6 +158,8 @@ class ResultPanel(QWidget):
             c.setData([], [])
         self.surf_img.clear()
         self.surf_marker.setData([], [])
+        self.fs_hint.setText(FS_HINT_EMPTY)
+        self.motion_hint.setText(MOTION_HINT_EMPTY)
 
     def clear(self) -> None:
         self.clear_plots()
@@ -187,6 +195,9 @@ class ResultPanel(QWidget):
         art = m.artifacts or {}
         self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
         self.motion_corr.set_motion(art.get("e_rec"), art.get("n_rec"))
+        has_fs = art.get("fast") is not None and art.get("slow") is not None
+        self.fs_hint.setText(FS_HINT if has_fs else FS_HINT_NODATA)
+        self.motion_hint.setText(MOTION_HINT if art.get("e_raw") is not None else MOTION_HINT_EMPTY)
         t = art.get("t")
         if t is not None:
             t = np.asarray(t)
