@@ -500,6 +500,16 @@ class MainWindow(QMainWindow):
         act_focus.triggered.connect(lambda: self.wave_panel.focus_window())
         m_view.addAction(act_focus)
 
+        # 主题：浅色（默认，白底）/ 深色 —— 立即生效并写进配置
+        m_theme = m_view.addMenu("主题")
+        self._theme_actions = {}
+        for mode, label in (("light", "浅色（白底）"), ("dark", "深色")):
+            act = QAction(label, self, checkable=True)
+            act.setChecked(T.CURRENT == mode)
+            act.triggered.connect(lambda _=False, m=mode: self.set_theme(m))
+            m_theme.addAction(act)
+            self._theme_actions[mode] = act
+
         m_help = menubar.addMenu("帮助")
         act_about = QAction("关于 / 快捷键", self)
         act_about.triggered.connect(self.show_about)
@@ -1730,6 +1740,26 @@ class MainWindow(QMainWindow):
     def _schedule_config_save(self, delay_ms: int = 1500) -> None:
         """改设置后延迟保存（连续拖动不会写很多次）。"""
         QTimer.singleShot(delay_ms, lambda: self._save_config(silent=True))
+
+    # ==================================================================
+    # 主题
+    # ==================================================================
+    def set_theme(self, mode: str) -> None:
+        """切换主题：写配置 + 立即应用到所有控件与 pyqtgraph 画布。"""
+        mode = T.apply_theme(QApplication.instance(), mode)
+        self.cfg.theme = mode
+        self._save_config(silent=True)
+        for m, act in getattr(self, "_theme_actions", {}).items():
+            act.setChecked(m == mode)
+        self.restyle_theme()
+        self.status_left.setText(f"主题已切换：{'浅色' if mode == 'light' else '深色'}")
+
+    def restyle_theme(self) -> None:
+        """QSS 管不到的 pyqtgraph 部分重新上色（切主题后调用）。"""
+        for panel in (getattr(self, "wave_panel", None), getattr(self, "result_panel", None)):
+            fn = getattr(panel, "restyle", None)
+            if fn is not None:
+                fn()
 
     # ==================================================================
     # 导出当前视图

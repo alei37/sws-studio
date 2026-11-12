@@ -13,10 +13,15 @@ from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ...core.models import Waveform
-from ..theme import (ACCENT, BG1, COLOR_E, COLOR_FAST, COLOR_N, COLOR_SLOW,
-                     COLOR_Z, FG_DIM, GRID, WARN)
+from .. import theme as T
 
-pg.setConfigOptions(antialias=True, background=BG1, foreground=FG_DIM)
+def _rgb(color: str) -> tuple[int, int, int]:
+    """'#rrggbb' → (r, g, b)。"""
+    color = color.lstrip("#")
+    return int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
+
+
+pg.setConfigOptions(antialias=True, background=T.BG1, foreground=T.FG_DIM)
 
 
 class WaveformPanel(QWidget):
@@ -44,12 +49,12 @@ class WaveformPanel(QWidget):
         self.curves: dict[str, pg.PlotDataItem] = {}
         self.s_lines: list[pg.InfiniteLine] = []
         self.t0_lines: list[pg.InfiniteLine] = []
-        colors = {"e": COLOR_E, "n": COLOR_N, "z": COLOR_Z}
+        colors = {"e": T.COLOR_E, "n": T.COLOR_N, "z": T.COLOR_Z}
         for i, comp in enumerate(("e", "n", "z")):
             p = self.glw.addPlot(row=i, col=0)
             p.showGrid(x=True, y=True, alpha=0.12)
             p.setMenuEnabled(False)
-            p.setLabel("bottom", "time (s)", **({"color": FG_DIM} if i == 2 else {}))
+            p.setLabel("bottom", "time (s)", **({"color": T.FG_DIM} if i == 2 else {}))
             p.setLabel("left", comp.upper(), **{"color": colors[comp]})
             p.getAxis("left").setWidth(42)
             if i < 2:
@@ -61,18 +66,18 @@ class WaveformPanel(QWidget):
             self.plots[comp] = p
             self.curves[comp] = p.plot([], [], pen=pg.mkPen(colors[comp], width=1.0))
             s_line = pg.InfiniteLine(angle=90, movable=False,
-                                     pen=pg.mkPen("#ffffff", width=1, style=Qt.DashLine))
+                                     pen=pg.mkPen(T.FG, width=1, style=Qt.DashLine))
             s_line.setZValue(20)
             p.addItem(s_line)
             self.s_lines.append(s_line)
             t0_line = pg.InfiniteLine(angle=90, movable=False,
-                                      pen=pg.mkPen(GRID, width=1, style=Qt.DotLine))
+                                      pen=pg.mkPen(T.GRID, width=1, style=Qt.DotLine))
             p.addItem(t0_line)
             self.t0_lines.append(t0_line)
 
         # 测量窗（只画在 E 分量上，但三个子图共用时间轴）
         self.region = pg.LinearRegionItem(values=(0.0, 1.0), movable=True, brush=pg.mkBrush(79, 195, 247, 34),
-                                          pen=pg.mkPen(ACCENT, width=1))
+                                          pen=pg.mkPen(T.ACCENT, width=1))
         self.region.setZValue(5)
         self.plots["e"].addItem(self.region)
         self.region.sigRegionChanged.connect(self._on_region_changed)
@@ -84,7 +89,7 @@ class WaveformPanel(QWidget):
         self._anno_lines: dict[str, list[pg.InfiniteLine]] = {"a": [], "b": []}
         for i, comp in enumerate(("e", "n", "z")):
             p = self.plots[comp]
-            for key, color, text in (("a", COLOR_FAST, "A"), ("b", COLOR_SLOW, "B")):
+            for key, color, text in (("a", T.COLOR_FAST, "A"), ("b", T.COLOR_SLOW, "B")):
                 pen = pg.mkPen(color, width=1.6)
                 opts = {"position": 0.92, "color": color, "movable": False}
                 if i == 0:
@@ -98,7 +103,7 @@ class WaveformPanel(QWidget):
                 self._anno_lines[key].append(line)
         self._anno_region = pg.LinearRegionItem(values=(0.0, 1.0), movable=False,
                                                brush=pg.mkBrush(255, 193, 7, 36),
-                                               pen=pg.mkPen(WARN, width=1,
+                                               pen=pg.mkPen(T.WARN, width=1,
                                                             style=Qt.DashLine))
         self._anno_region.setZValue(6)
         self._anno_region.setVisible(False)
@@ -109,6 +114,37 @@ class WaveformPanel(QWidget):
         self.glw.scene().sigMouseClicked.connect(self._on_scene_clicked)
         # 单击：标注模式下把当前点设到点击处（只加信号，不影响双击设窗）。
         self.glw.scene().sigMouseClicked.connect(self._on_scene_clicked_single)
+        # 按当前主题上色（模块级颜色常量在 import 时是深色，apply_theme 之后才切）
+        self.restyle()
+
+
+    # ------------------------------------------------------------------
+    def restyle(self) -> None:
+        """按当前主题重上色（pyqtgraph 不吃 QSS，切主题后必须调用）。"""
+        colors = {"e": T.COLOR_E, "n": T.COLOR_N, "z": T.COLOR_Z}
+        self.glw.setBackground(T.BG1)
+        last = "z"
+        for comp, p in self.plots.items():
+            p.setLabel("left", comp.upper(), color=colors[comp])
+            if comp == last:
+                p.setLabel("bottom", "time since file start (s)", color=T.FG_DIM)
+            for name in ("left", "bottom"):
+                ax = p.getAxis(name)
+                ax.setPen(pg.mkPen(T.GRID))
+                ax.setTextPen(pg.mkPen(T.FG_DIM))
+            self.curves[comp].setPen(pg.mkPen(colors[comp], width=1.0))
+        for line in self.s_lines:
+            line.setPen(pg.mkPen(T.FG, width=1, style=Qt.DashLine))
+        for line in self.t0_lines:
+            line.setPen(pg.mkPen(T.GRID, width=1, style=Qt.DotLine))
+        for line in getattr(self.region, "lines", []):
+            line.setPen(pg.mkPen(T.ACCENT, width=1))
+        for key, color in (("a", T.COLOR_FAST), ("b", T.COLOR_SLOW)):
+            for line in self._anno_lines.get(key, []):
+                line.setPen(pg.mkPen(color, width=1.6))
+        self._anno_region.setBrush(pg.mkBrush(*_rgb(T.WARN), 36))
+        for line in getattr(self._anno_region, "lines", []):
+            line.setPen(pg.mkPen(T.WARN, width=1, style=Qt.DashLine))
 
     # ------------------------------------------------------------------
     def _scene_time(self, ev) -> float | None:

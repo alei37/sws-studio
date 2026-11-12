@@ -285,3 +285,16 @@ class MyEngine(Engine):
 - **记录级质量**（v2.2）：`quality_label`（good/weak/null/unusable）+ `split_confidence`（1–5）
   两列，与点标注独立；导出列名 `quality_label/split_confidence/comment`（库里是 `note`）。
 - **测试**：`tests/test_annotation.py`（26）+ `tests/test_annotate_gui.py`（27）⇒ 全套 109 项。
+
+### 3.9 主题（v0.11）
+
+- `swsstudio/ui/theme.py`：`DARK` / `LIGHT` 两套色板（键名一致：`BG0..BG3` / `FG` / `FG_DIM` /
+  `ACCENT` / `OK` / `BAD` / `WARN` / `GRID` / `COLOR_E|N|Z|FAST|SLOW` …），
+  `_QSS_TEMPLATE.format_map(colors)` 生成 QSS；`apply_theme(app, mode)` 做三件事：
+  ① `set_current(mode)` 就地更新模块级颜色常量（供**新建**控件使用）；
+  ② `app.setPalette(palette(mode))`；③ `app.setStyleSheet(QSS)`。
+- pyqtgraph 不受 QSS 管辖 ⇒ 两个面板各自 `restyle()`：重设 `GraphicsLayoutWidget` 背景、
+  坐标轴 pen/textPen、曲线 pen、区域 brush/pen、提示标签样式。**新增 pyqtgraph 元素时
+  必须同时在 `restyle()` 里上色**，否则切主题后该元素保持建时的颜色。
+- `MainWindow.set_theme(mode)`：应用 + 写 `cfg.theme` + `_save_config()` + 勾选菜单项 +
+  `restyle_theme()`。`AppConfig.theme` 默认 `"light"`，`app.py` 启动时按配置应用。

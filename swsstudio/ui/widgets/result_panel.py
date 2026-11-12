@@ -52,7 +52,7 @@ class MotionPlot(pg.PlotItem):
         self.setAspectLocked(True)
         self.scatter = pg.ScatterPlotItem(size=4, pen=None)
         self.addItem(self.scatter)
-        self.curve = self.plot([], [], pen=pg.mkPen(79, 195, 247, 120, width=1))
+        self.curve = self.plot([], [], pen=pg.mkPen(T.ACCENT, width=1))
         self.setXRange(-1.1, 1.1)
         self.setYRange(-1.1, 1.1)
 
@@ -146,6 +146,32 @@ class ResultPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         lay.addWidget(self.table)
         self.tabs.addTab(page_tab, "测量")
+        # 按当前主题上色（见 WaveformPanel 同名注释）
+        self.restyle()
+
+    # ------------------------------------------------------------------
+    def restyle(self) -> None:
+        """按当前主题重上色（切换主题后调用；QSS 管不到 pyqtgraph 画布）。"""
+        for glw in (getattr(self, "motion_glw", None), getattr(self, "fs_glw", None),
+                    getattr(self, "surf_glw", None)):
+            if glw is not None:
+                glw.setBackground(T.BG2)
+        for plot in (self.motion_raw, self.motion_corr, self.p_fs, self.p_surf):
+            for name in ("left", "bottom", "top"):
+                ax = plot.getAxis(name)
+                if ax is None:
+                    continue
+                ax.setPen(pg.mkPen(T.GRID))
+                ax.setTextPen(pg.mkPen(T.FG_DIM))
+        for mp in (self.motion_raw, self.motion_corr):
+            mp.curve.setPen(pg.mkPen(T.ACCENT, width=1))
+        self.fast_curve.setPen(pg.mkPen(T.COLOR_FAST, width=1.4))
+        self.slow_curve.setPen(pg.mkPen(T.COLOR_SLOW, width=1.0, style=Qt.DashLine))
+        self.slow_aligned_curve.setPen(pg.mkPen(T.ACCENT, width=1.6))
+        self.surf_marker.setBrush(pg.mkBrush(T.FG))
+        self.surf_marker.setPen(pg.mkPen(T.BG0, width=1))
+        for lab in (self.motion_hint, self.fs_hint, self.surf_hint):
+            lab.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
 
     # ------------------------------------------------------------------
     def clear_plots(self) -> None:

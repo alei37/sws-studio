@@ -220,3 +220,13 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 面板另有**记录级质量**下拉（未判/good/weak/null/unusable）+ **分裂置信度** 1–5（0=未填），
   与点标注独立，可只判质量。
 - 标注表是**追加式**（改标/清除都写新行），导出取 `updated_at` 最新一条；`decision='cleared'` 不导出。
+
+### 2.11 主题（v0.11，浅色默认）
+
+- 默认**浅色（白底）**；菜单「视图 → 主题 → 浅色（白底）/ 深色」，两项互斥勾选。
+- 切换**即时生效**：QSS + QPalette 覆盖全部 Qt 控件，pyqtgraph 画布（波形 / 质点运动 /
+  快慢波 / 目标函数）由 `WaveformPanel.restyle()`、`ResultPanel.restyle()` 重新上色；
+  状态栏提示「主题已切换：浅色/深色」。
+- 选择写进 `~/.config/swsstudio/config.json` 的 `theme`，下次启动沿用；坏值回落浅色。
+- 语义色不随主题变：判定（合格绿 / 不合格红 / 待复核橙）、三分量（E 蓝 / N 橙 / Z 绿）、
+  快慢波（fast 青 / slow 品红）在深浅两套色板里各有一组映射，保证在两种底色上都可读。

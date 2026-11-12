@@ -25,7 +25,10 @@ def _qt_app():
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("SWS Studio")
     app.setOrganizationName("alei37")
-    apply_theme(app)
+    # 主题来自配置（默认浅色）；坏值在 apply_theme 内部回落到默认
+    from .config import AppConfig
+
+    apply_theme(app, AppConfig.load().theme)
     return app
 
 

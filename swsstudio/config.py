@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.10.1"
+APP_VERSION = "0.11.0"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -75,7 +75,8 @@ class AppConfig:
     default_window_pre: float = 0.5
     default_window_post: float = 0.9
     tlag_max: float = 0.5
-    theme: str = "dark"
+    # 主题：light（默认，白底）/ dark
+    theme: str = "light"
     engine: EngineConfig = field(default_factory=EngineConfig)
     mfast_bin: str = MFAST_BIN
     split_bin: str = SPLIT_BIN

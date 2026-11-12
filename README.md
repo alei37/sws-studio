@@ -199,7 +199,7 @@ swsstudio/
 ├── ui/                  PySide6 + pyqtgraph
 │   ├── main_window.py   主窗（表格/工具栏/快捷键/线程调度）
 │   ├── workers.py       MeasureThread / ScanThread
-│   ├── theme.py         深色主题
+│   ├── theme.py         主题（浅色默认 + 深色）+ QSS/palette
 │   └── widgets/         waveform_panel / result_panel
 └── tools/make_demo.py   合成 demo 数据（已知 φ/δt，含 manifest.json）
 ```
@@ -325,6 +325,13 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
   标题里的「历史 MFAST」取评级最高的那条，**不是唯一真值**；`scripts/realcheck.py`
   改成了「本次测量是否复现**任意一条**历史值」的判据。
 
+### 3.6 主题（浅色默认 / 深色可选）
+
+默认**浅色（白底）**；菜单「**视图 → 主题 → 浅色（白底）/ 深色**」即时切换（不用重启），
+设置写进 `~/.config/swsstudio/config.json` 的 `theme`，下次启动沿用。
+pyqtgraph 画布（波形 / 质点运动 / 快慢波 / 目标函数）会跟着重上色；
+若你在 `config.json` 里手动改 `theme`，坏值会回落到浅色。
+
 ### 8.1 修复记录（用户实测反馈）
 
 | 版本 | 症状 | 根因 | 修法 |
@@ -335,6 +342,7 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 | **v0.5.1** | 去重后统计条仍写「共 8341 条」，被误判为没去重 | 统计条只报总数 | 统计条改为「共 N 条 · 显示 M 条（血缘去重后 G 个事件）」，过滤/去重后实时刷新 |
 | **v0.5** | **「快慢波 / 质点运动 / 目标函数」三页全空** | 测量进行中换记录时 `run_measure()` 直接丢弃请求，新记录永远没有测量；MFAST 失败还会覆盖掉之前成功的 EV 结果 | 忙时置 `_auto_pending`，线程结束由 `_maybe_auto_measure()` 补测；测量按 `(engine,variant,mode,grade)` 合并保留；页签加空白原因提示 |
 | **v0.7.1** | 过滤/去重后右侧面板仍停在**已被隐藏**的记录上（标题里的「历史 MFAST」与表格可见行的评级对不上） | 过滤只改行的隐藏状态，没有同步当前选择 | 新增 `_ensure_current_visible()`：当前行被隐藏时自动切到第一条可见记录 |
+| **v0.10.1** | 右侧面板往左拖到一半就卡住，拉不窄 | 三个原因叠加：① 标题/真值/提示都是普通 QLabel，`minimumSizeHint` = 整行文字宽；② 可换行标签在窄宽下「换行更多 → 需要更多高度 → Qt 反加宽」，形成反馈环；③ 标注面板的「记录级质量」下拉项带整句判据，把 `QComboBox` 最小宽撑到 300+ px | 新增 `ElideLabel`（最小宽 0、不改写文本、完整文字进 tooltip）+ 下拉收短文案 + 面板行重排 + `splitter` 拉伸因子；右栏现在可压到 150 px（测量）/ 236 px（标注），并有回归测试守护 |
 | **v0.7** | 自检脚本跑完后，用户的 `~/.config/swsstudio/config.json` 被写成临时路径（db_path 指向 `/tmp/...`、data_roots 变成单条 lineage） | `AppConfig.save()` 永远写默认路径 | 配置文件**跟数据库同目录**（`AppConfig.config_path`），临时库 ⇒ 临时配置；已恢复被覆盖的用户配置 |
 
 **怎么判断自己是否中招**：状态栏若停在上一条记录的进度（如「快速 EV: 完成 (95%)」）而右侧三页空白，
