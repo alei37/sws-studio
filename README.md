@@ -33,7 +33,11 @@
 - **可视化**：原始/校正后质点运动（按时间渐变）、快慢波对齐、EV 的 λ² 目标函数面 + 最佳解十字、测量结果表。
 - **人工判定**：合格 / 不合格 / 待复核 + 备注，写 SQLite（`~/.config/swsstudio/review.sqlite`）；
   默认「判完自动跳下一条待判」；菜单导出审查 CSV。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI 共 32 项）、真实数据 MFAST 验收脚本。
+- **核验队列对接**：可直接载入主项目的人眼核验优先队列 TSV
+  （`results/mfast_review/priority_queue.tsv`，3125 行，其中 `QUEUE` 625 条），
+  只看队列内记录、把队列里的 `φ_cluster / dt_cluster / mfast_phi / _flags` 写进台站名 tooltip，
+  判完**另存**一份填好 `review` 列的 TSV（`ok / bad / unsure`），**不覆盖原件**。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue 共 39 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -97,6 +101,22 @@ make run / make run-real  # 同上
 - **判定**：`1/2/3` 或按钮，写入 `~/.config/swsstudio/review.sqlite`；
   默认判完自动跳到**下一条未判定**的记录。菜单「文件 → 导出审查 CSV」导出。
 
+### 3.1 核验队列模式（对接主项目的优先队列）
+
+主项目已有「人眼核验优先队列」`results/mfast_review/priority_queue.tsv`
+（3125 行 = 每条记录一行，含 `φ_cluster / dt_cluster / mfast_phi / mfast_grade / review` 等列；
+`_queue=QUEUE` 的 **625 条**是优先核验对象）。本 GUI 能直接把它变成一条流水线：
+
+1. 菜单「**文件 → 载入核验队列 TSV…**」→ 选 `priority_queue.tsv`
+   （实测 **3125/3125** 全部对到扫描出的记录，键 = `<lineage>|<period>|<台站>|<basename>`）；
+2. 自动勾上「**只看队列中的记录**」⇒ 表里只剩队列条目；
+   鼠标悬到台站名上，tooltip 显示队列里的 `phi_cluster / dt_cluster / mfast_phi / _flags / _priority`；
+3. 逐条看波形 → `Space` 测量 → `1/2/3` 判定；
+4. 菜单「**文件 → 导出核验结果 TSV…**」→ 另存 `priority_queue.reviewed.tsv`，
+   `review` 列填 `ok` / `bad` / `unsure`（**原件 review 列非空的行不会被覆盖**）。
+
+判定同时留在 SQLite 里（可在 GUI 内继续复查），TSV 是给下游脚本用的。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -136,6 +156,7 @@ swsstudio/
 │   ├── catalog.py       目录扫描（并发读头段）、历史 MFAST 关联
 │   ├── preprocess.py    滤波/窗/SNR/直线度
 │   ├── review_store.py  SQLite：records / measurements / reviews + CSV 导出
+│   ├── queue.py         核验队列 TSV 载入 / 回写（不覆盖原件）
 │   └── engines/         base + registry + ev_fast + mfast
 ├── ui/                  PySide6 + pyqtgraph
 │   ├── main_window.py   主窗（表格/工具栏/快捷键/线程调度）
@@ -153,7 +174,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 32 passed
+.venv/bin/python -m pytest -q                 # 39 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -206,4 +227,4 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 
 ---
 
-**版本**：v0.2（2026-11-12）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）
+**版本**：v0.3（2026-11-12）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）

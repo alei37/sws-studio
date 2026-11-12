@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""核验队列对接自检：验证外部队列 TSV 能全部对到扫描出的记录。
+
+用法：
+    .venv/bin/python scripts/queue_check.py [队列.tsv ...]
+
+默认检查主项目的 `results/mfast_review/priority_queue.tsv`。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from swsstudio.config import AppConfig  # noqa: E402
+from swsstudio.core.catalog import scan_workspace  # noqa: E402
+from swsstudio.core.queue import load_queue  # noqa: E402
+
+DEFAULT_QUEUES = [
+    Path("/home/ljl/dsh/dsh_workflow/results/mfast_review/priority_queue.tsv"),
+]
+
+
+def main(argv: list[str]) -> int:
+    args = [a for a in argv[1:] if not a.startswith("--")]
+    shot = None
+    for a in argv[1:]:
+        if a.startswith("--shot="):
+            shot = a.split("=", 1)[1]
+    cfg = AppConfig.load()
+    roots = [r for r in cfg.data_roots if r]
+    print(f"扫描数据根：{roots}")
+    records, stats = scan_workspace(roots, mfast_root=cfg.mfast_root or None)
+    ids = {r.id for r in records}
+    print(f"扫描到 {len(records)} 条记录（{stats.get('n_stations', 0)} 台，"
+          f"历史 MFAST 关联 {stats.get('n_with_mfast', 0)} 条）")
+
+    queues = [Path(a) for a in args] or [p for p in DEFAULT_QUEUES if p.exists()]
+    if not queues:
+        print("没有可检查的队列文件")
+        return 1
+
+    ok = True
+    for qpath in queues:
+        items = load_queue(qpath)
+        hit = sum(1 for it in items if it.record_id in ids)
+        prio = [it for it in items if it.row.get("_queue") == "QUEUE"]
+        prio_hit = sum(1 for it in prio if it.record_id in ids)
+        print(f"\n队列 {qpath.name}：{len(items)} 条，对上 {hit} 条"
+              f"（{100.0 * hit / max(len(items), 1):.1f}%）")
+        if prio:
+            print(f"  其中 QUEUE 优先 {len(prio)} 条，对上 {prio_hit} 条")
+        if hit != len(items):
+            ok = False
+            miss = [it.record_id for it in items if it.record_id not in ids][:5]
+            print(f"  ⚠ 未对上示例：{miss}")
+    print("\n结论：" + ("全部对上 ✅" if ok else "存在未对上条目 ⚠"))
+
+    if shot:
+        _screenshot(queues[0], shot)
+    return 0 if ok else 1
+
+
+def _screenshot(queue_path: Path, out: str) -> None:
+    """离屏打开真实数据 + 载入队列，存一张界面截图。"""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from swsstudio.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MainWindow(config=AppConfig.load(), dataset="config")
+    win.show()
+    t0 = time.time()
+    while time.time() - t0 < 600:
+        app.processEvents()
+        if win.current is not None:
+            break
+        time.sleep(0.2)
+    hit = win.apply_queue(str(queue_path))
+    for _ in range(10):
+        app.processEvents()
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    win.grab().save(out)
+    visible = sum(1 for r in range(win.table.rowCount()) if not win.table.isRowHidden(r))
+    print(f"\n截图 → {out}（队列对上 {hit} 条，可见行 {visible}）")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

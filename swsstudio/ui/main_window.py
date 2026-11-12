@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -55,6 +56,7 @@ from ..core.models import (
     Record, Waveform,
 )
 from ..core.preprocess import preprocess_components
+from ..core.queue import REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue, load_queue
 from ..core.review_store import ReviewStore
 from ..core.sacio import load_record
 from . import theme as T
@@ -82,6 +84,10 @@ class MainWindow(QMainWindow):
         self._scan_thread: ScanThread | None = None
         self._pending_scan: tuple[list[str], str | None, str] | None = None
         self._latest_by_record: dict[str, list] = {}
+        self.queue_items: list = []          # 核验队列（外部 TSV）
+        self.queue_path: str = ""
+        self._queue_ids: set[str] = set()
+        self._queue_only = False
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
         self.resize(1500, 940)
@@ -273,10 +279,13 @@ class MainWindow(QMainWindow):
         header = QHBoxLayout()
         self.header_label = QLabel("未选择记录")
         self.header_label.setObjectName("title")
+        # Fixed 策略：标题/真值标签按 sizeHint 显示，不会被布局挤扁导致文字被裁
+        self.header_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         header.addWidget(self.header_label)
         header.addStretch(1)
         self.truth_label = QLabel("")
         self.truth_label.setObjectName("dim")
+        self.truth_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         header.addWidget(self.truth_label)
         lay.addLayout(header)
 
@@ -304,6 +313,18 @@ class MainWindow(QMainWindow):
         act_export = QAction("导出审查 CSV…", self)
         act_export.triggered.connect(self.export_csv)
         m_file.addAction(act_export)
+        m_file.addSeparator()
+        act_queue = QAction("载入核验队列 TSV…", self)
+        act_queue.triggered.connect(self.load_queue_tsv)
+        m_file.addAction(act_queue)
+        self.act_queue_only = QAction("只看队列中的记录", self)
+        self.act_queue_only.setCheckable(True)
+        self.act_queue_only.setEnabled(False)
+        self.act_queue_only.toggled.connect(self._on_queue_only_toggled)
+        m_file.addAction(self.act_queue_only)
+        act_queue_export = QAction("导出核验结果 TSV…", self)
+        act_queue_export.triggered.connect(self.export_queue_tsv)
+        m_file.addAction(act_queue_export)
         m_file.addSeparator()
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
@@ -481,6 +502,9 @@ class MainWindow(QMainWindow):
     def _apply_filter(self) -> None:
         text = self.filter_edit.text().strip().lower()
         for row, rid in enumerate(self._row_ids):
+            if self._queue_only and rid not in self._queue_ids:
+                self.table.setRowHidden(row, True)
+                continue
             if not text:
                 self.table.setRowHidden(row, False)
                 continue
@@ -828,9 +852,13 @@ class MainWindow(QMainWindow):
         for rec in self.records:
             review = self.reviews.get(rec.id)
             counts[review.decision if review else DECISION_PENDING] += 1
-        self.stats_label.setText(
-            f"共 {total} 条 · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
-            f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
+        text = (f"共 {total} 条 · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
+                f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
+        if self.queue_items:
+            shown = sum(1 for r in range(self.table.rowCount())
+                        if not self.table.isRowHidden(r))
+            text += f" | 队列 {len(self.queue_items)} 条（显示 {shown}）"
+        self.stats_label.setText(text)
 
     def export_csv(self) -> None:
         default = str(Path(self.cfg.db_path).with_name("review_export.csv"))
@@ -843,6 +871,85 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "导出失败", str(exc))
             return
         self.status_left.setText(f"已导出 {n} 条记录 → {path}")
+
+    # ==================================================================
+    # 核验队列（外部 TSV）
+    # ==================================================================
+    def load_queue_tsv(self) -> None:
+        """载入人眼核验优先队列 TSV，并按 record_id 对到当前扫描结果上。"""
+        start = Path("/home/ljl/dsh/dsh_workflow/results/mfast_review")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "载入核验队列 TSV", str(start), "TSV (*.tsv);;All files (*)")
+        if not path:
+            return
+        self.apply_queue(path)
+
+    def apply_queue(self, path: str) -> int:
+        """载入队列 TSV 并对到当前扫描结果；返回对上的条数。"""
+        try:
+            items = load_queue(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "载入失败", str(exc))
+            return 0
+        self.queue_items = items
+        self.queue_path = path
+        self._queue_ids = {it.record_id for it in items}
+        self.act_queue_only.setEnabled(True)
+        # 对上的条数
+        hit = sum(1 for it in items if it.record_id in self.rec_by_id)
+        # 队列里可能带 Δφ/Δδt 等信息，写进 tooltip 便于人眼判断
+        by_id = {it.record_id: it for it in items}
+        for row, rid in enumerate(self._row_ids):
+            item = self.table.item(row, 0)
+            if item is None:
+                continue
+            q = by_id.get(rid)
+            if q is None:
+                item.setToolTip("")
+            else:
+                bits = []
+                for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt", "_flags", "_priority"):
+                    if q.row.get(key):
+                        bits.append(f"{key}={q.row[key]}")
+                item.setToolTip("队列：" + "  ".join(bits))
+        self._apply_filter()
+        self._refresh_stats()
+        self.status_left.setText(
+            f"已载入核验队列 {len(items)} 条（对到当前数据 {hit} 条）→ {Path(path).name}")
+        if hit:
+            self.act_queue_only.setChecked(True)
+        return hit
+
+    def _on_queue_only_toggled(self, checked: bool) -> None:
+        self._queue_only = bool(checked)
+        self._apply_filter()
+        self._refresh_stats()
+
+    def export_queue_tsv(self) -> None:
+        """把 GUI 判定回写为**新** TSV（填 review 列），不覆盖原件。"""
+        if not self.queue_items:
+            QMessageBox.information(self, "没有队列", "请先「载入核验队列 TSV…」")
+            return
+        default = str(Path(self.queue_path).with_name(
+            Path(self.queue_path).stem + ".reviewed.tsv"))
+        path, _ = QFileDialog.getSaveFileName(self, "导出核验结果 TSV", default, "TSV (*.tsv)")
+        if not path:
+            return
+        # GUI 判定 → 队列 review 词表（与主项目一致：ok / bad / unsure）
+        mapping = {DECISION_PASS: REVIEW_OK, DECISION_FAIL: REVIEW_BAD,
+                   DECISION_FLAG: REVIEW_UNSURE}
+        decisions: dict[str, str] = {}
+        for rid, review in self.reviews.items():
+            val = mapping.get(review.decision)
+            if val:
+                decisions[rid] = val
+        try:
+            filled = export_queue(self.queue_items, path, decisions)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        self.status_left.setText(
+            f"已导出核验结果：{len(self.queue_items)} 条（填入 review {filled} 条）→ {path}")
 
     def show_about(self) -> None:
         QMessageBox.information(

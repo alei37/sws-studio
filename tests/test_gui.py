@@ -80,3 +80,57 @@ def test_screenshot_smoke(win, qtbot, tmp_path: Path):
     pm = win.grab()
     out = tmp_path / "main.png"
     assert pm.save(str(out)) and out.stat().st_size > 10_000
+
+
+def test_queue_load_and_filter(win, qtbot, tmp_path: Path):
+    """载入队列 TSV → 只看队列生效 → 导出回写 review 列。"""
+    import csv
+
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    rid = win._row_ids[0]
+    rec = win.rec_by_id[rid]
+    lineage, period = (rec.lineage or "na"), (rec.period or "na")
+
+    q = tmp_path / "q.tsv"
+    with q.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow(["record", "sta", "review", "_lineage", "_period"])
+        w.writerow([rec.basename, rec.station, "", lineage, period])
+
+    hit = win.apply_queue(str(q))
+    assert hit == 1
+    assert win._queue_only is True
+    # 只剩队列那一行可见
+    visible = [r for r in range(win.table.rowCount()) if not win.table.isRowHidden(r)]
+    assert visible == [0]
+
+    # 判定 → 导出回写
+    win.set_decision(DECISION_PASS)
+    out = tmp_path / "q.reviewed.tsv"
+    from swsstudio.core.queue import export_queue
+
+    export_queue(win.queue_items, out, {rid: "ok"})
+    rows = list(csv.DictReader(out.open(encoding="utf-8"), delimiter="\t"))
+    assert rows[0]["review"] == "ok"
+
+
+def test_queue_export_maps_decisions(win, qtbot, tmp_path: Path):
+    """合格/不合格/待复核 → ok/bad/unsure。"""
+    import csv
+
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=8000)
+    rid = win._row_ids[0]
+    rec = win.rec_by_id[rid]
+    q = tmp_path / "q2.tsv"
+    with q.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow(["record", "sta", "review", "_lineage", "_period"])
+        w.writerow([rec.basename, rec.station, "", rec.lineage or "na", rec.period or "na"])
+    win.apply_queue(str(q))
+    win.set_decision(DECISION_FAIL)
+    out = tmp_path / "q2.reviewed.tsv"
+    from swsstudio.core.queue import export_queue
+
+    export_queue(win.queue_items, out, {rid: "bad"})
+    rows = list(csv.DictReader(out.open(encoding="utf-8"), delimiter="\t"))
+    assert rows[0]["review"] == "bad"

@@ -104,6 +104,19 @@ reviews(record_id PK, decision, comment, reviewer, updated_at)
 - `decision ∈ {pending, pass, fail, flag}`，中文显示 待判定/合格/不合格/待复核。
 - `export_csv()` 输出 记录 + 判定 + 最新测量（给组会/论文附录用）。
 
+### 3.4 核验队列（`core/queue.py`）
+
+外部 TSV 队列（主项目 `results/mfast_review/priority_queue.tsv`）的适配层：
+
+- `load_queue(path)` → `list[QueueItem(record_id, row)]`
+  - 键 = `<lineage>|<period>|<station>|<record>`，与 `catalog` 的 `Record.id` **同一格式**
+    （`_lineage`/`lineage`、`_period`/`period`、`sta`/`station`、`record`/`basename`/`event` 都认，
+    缺列退化为 `na`）；
+  - 实测 3125/3125 与扫描结果对上。
+- `export_queue(items, out_path, decisions)` → 写一份**新** TSV，只填 `review` 列
+  （`ok`/`bad`/`unsure`），原 `review` 非空的行不覆盖 ⇒ **原件永不被改**。
+- 判定同时留在 SQLite；队列 TSV 是给人眼流程/下游脚本的交换格式。
+
 ## 4. 内核插件（Engine API）
 
 ```python
@@ -173,9 +186,10 @@ class MyEngine(Engine):
 ## 7. 测试
 
 ```
-.venv/bin/python -m pytest            # 32 项：core / engines / GUI(offscreen)
+.venv/bin/python -m pytest            # 39 项：core / engines / GUI(offscreen) / queue
 .venv/bin/python scripts/selfcheck.py # 离屏截图 + 自动 EV 冒烟
 .venv/bin/python scripts/realcheck.py # 真实数据 GUI 内 MFAST 与历史 tsv 对比
+.venv/bin/python scripts/queue_check.py # 核验队列 TSV 与扫描结果的对齐率
 ```
 
 - GUI 测试用 `pytest-qt` + `QT_QPA_PLATFORM=offscreen`，可在无显示器环境/CI 跑。
@@ -189,4 +203,5 @@ class MyEngine(Engine):
 | 新数据源（SEED/其它目录结构） | `catalog.py` 增加 `_iter_triplets` 变体或前置转换 |
 | 新可视化视图 | `result_panel.py` 加页签；数据从 `Measurement.artifacts` 取 |
 | 新判定字段/标签 | `models.Review` + `review_store.py` 迁移 + 表格列 |
+| 外部人眼核验队列 | `core/queue.py`（键格式须与 `Record.id` 一致）|
 | 批量处理/出报告 | 直接 import `core.*`（无 Qt 依赖），或写 `scripts/` |

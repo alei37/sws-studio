@@ -58,7 +58,23 @@
 - 判定写 SQLite（`~/.config/swsstudio/review.sqlite`），关程序不丢；
 - 菜单「文件 → 导出审查 CSV…」输出 记录+判定+最新测量。
 
-### 2.5 键盘（实际实现）
+### 2.5 核验队列模式（对接主项目优先队列）
+
+主项目有「人眼核验优先队列」`results/mfast_review/priority_queue.tsv`（3125 行，
+`_queue=QUEUE` 的 625 条为优先对象），每行含 `φ_cluster / dt_cluster / mfast_phi / review` 等列。
+
+1. 「文件 → 载入核验队列 TSV…」：按 `<lineage>|<period>|<台站>|<basename>` 映射到扫描结果
+   （实测 3125/3125 全对上）；
+2. 自动勾选「只看队列中的记录」⇒ 表格只显示队列条目，状态栏显示
+   `已载入核验队列 3125 条（对到当前数据 N 条）`；
+3. 悬停台站名 ⇒ tooltip 显示队列自带的 `phi_cluster / dt_cluster / mfast_phi / _flags / _priority`
+   （让人眼能对照"程序分歧大"的条目优先看）；
+4. 「文件 → 导出核验结果 TSV…」：另存一份填好 `review` 列的副本
+   （`ok` / `bad` / `unsure`；**原 review 列非空的行不覆盖**）。
+
+判定同时写 SQLite（可在 GUI 内继续复查），TSV 副本供下游脚本使用。
+
+### 2.6 键盘（实际实现）
 
 | 键 | 动作 |
 |---|---|
