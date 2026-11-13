@@ -1729,7 +1729,8 @@ class MainWindow(QMainWindow):
         self._show_measurements(merged)
         ok_rows = [m for m in merged if m.is_ok and m.phi_deg is not None]
         if ok_rows:
-            m = ok_rows[-1]
+            # 与面板/表格同口径：报生产重选规则挑出来的那一条（见 _pick_active）
+            m = self._pick_active(merged) or ok_rows[-1]
             self.status_left.setText(
                 f"完成：{m.engine} {m.variant or m.mode}  φ={m.phi_deg:.1f}°  "
                 f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
@@ -1757,17 +1758,35 @@ class MainWindow(QMainWindow):
         self._latest_by_record[record_id] = out
         return out
 
+    _GRADE_ORDER_UI = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
+
     def _pick_active(self, rows: list):
-        """挑一条来画图：优先「有快/慢波分量」的最新测量，其次最新的成功测量。"""
+        """挑一条来画图／报数：按**生产重选规则**挑（A/B 优先 → SNR 最大 → |Dfast| 最小），
+        再按时间取最新。
+
+        为什么不能「取最新」：MFAST 一条记录会出多个滤波带（如 1–5 Hz 得 ACl φ=−7.0°、
+        0.8–6 Hz 得 ACl φ=−8.0°），生产表里的那一行是**重选后**的（优先 AB、同级取 SNR 最大）。
+        若按时间取最新，面板会显示 −8.0° 而表格显示 −7.0° —— 审核人一眼就以为对不上表。
+        """
         if not rows:
             return None
-        with_fs = [m for m in rows if (m.artifacts or {}).get("fast") is not None]
-        if with_fs:
-            return max(with_fs, key=lambda m: (m.created_at or ""))
-        for m in sorted(rows, key=lambda m: (m.created_at or ""), reverse=True):
-            if m.is_ok and m.artifacts:
-                return m
-        return rows[-1]
+
+        def rank(m):
+            q = m.quality or {}
+            grade = (m.grade or "")[:1].upper()
+            try:
+                snr = float(q.get("snr")) if q.get("snr") is not None else -1.0
+            except (TypeError, ValueError):
+                snr = -1.0
+            try:
+                dfast = abs(float(q.get("dfast_deg"))) if q.get("dfast_deg") is not None else 999.0
+            except (TypeError, ValueError):
+                dfast = 999.0
+            has_fs = 1 if (m.artifacts or {}).get("fast") is not None else 0
+            return (has_fs, -self._GRADE_ORDER_UI.get(grade, 5), snr, -dfast,
+                    m.created_at or "")
+
+        return max(rows, key=rank)
 
     def _show_measurements(self, rows: list) -> None:
         self.result_panel.set_measurements(rows)
@@ -1786,12 +1805,17 @@ class MainWindow(QMainWindow):
             return
         self.wave_panel.set_mfast_windows(wins)
         if wins:
+            # 同一个「窗」提示要和面板显示的那条测量一致：按窗位置挑最接近的那条
+            win = getattr(meas, "window", None) or (None, None)
             w = wins[0]
+            if win[0] is not None:
+                w = min(wins, key=lambda x: abs(float(x["wbeg"]) - float(win[0]))
+                        + abs(float(x["wend"]) - float(win[1])))
             band = f"{w.get('band_lo'):g}–{w.get('band_hi'):g} Hz" if w.get("band_lo") else "?"
             self.measure_hint.setText(
                 f"MFAST 自选窗（{band}）：{w['wbeg']:.2f}–{w['wend']:.2f} s"
                 f"（φ={w.get('phi', float('nan')):.1f}° δt={w.get('dt_s', 0) * 1000:.0f} ms）"
-                f"；共 {len(wins)} 个滤波带")
+                f"；共 {len(wins)} 个滤波带（生产重选取 ACl/SNR 最大那条）")
 
     # ==================================================================
     # 判定
