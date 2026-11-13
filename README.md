@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 134 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 135 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -212,7 +212,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 134 passed
+.venv/bin/python -m pytest -q                 # 135 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能

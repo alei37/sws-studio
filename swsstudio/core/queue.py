@@ -231,3 +231,31 @@ def export_queue(items: list[QueueItem], out_path: str | Path,
             writer.writerow(row)
     LOG.info("导出核验结果 %s: %d 条（填入 review %d 条）", out, len(items), filled)
     return filled
+
+
+def resolve_to_records(items: list[QueueItem], records) -> list[QueueItem]:
+    """把队列行对到**扫描到的记录 id**（而不是相信 TSV 自带的 id）。
+
+    审核表不一定带 ``_period``（例如主项目的 ``review_index.tsv``），
+    所以按 ``(血缘, 台站, 事件)`` 反查；缺血缘时退化到 ``(台站, 事件)``。
+    对上后把扫描到的期次写回队列项 ⇒ 分组键（期,台,事件）才是真的。
+    """
+    by_lin: dict[tuple[str, str, str], object] = {}
+    by_sta: dict[tuple[str, str], object] = {}
+    for rec in records:
+        by_lin.setdefault((getattr(rec, "lineage", "") or "",
+                           getattr(rec, "station", ""),
+                           getattr(rec, "basename", "")), rec)
+        by_sta.setdefault((getattr(rec, "station", ""),
+                           getattr(rec, "basename", "")), rec)
+    for it in items:
+        rec = None
+        if it.lineage and it.lineage != "na":
+            rec = by_lin.get((it.lineage, it.station, it.record))
+        if rec is None:
+            rec = by_sta.get((it.station, it.record))
+        if rec is not None:
+            it.record_id = rec.id
+            it.row["_resolved_period"] = getattr(rec, "period", "") or ""
+            it.row.setdefault("_resolved_lineage", getattr(rec, "lineage", "") or "")
+    return items

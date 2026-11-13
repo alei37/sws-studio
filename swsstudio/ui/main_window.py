@@ -63,7 +63,7 @@ from ..core.models import (
 )
 from ..core.preprocess import preprocess_components
 from ..core.queue import (REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue,
-                           lineage_rank, load_queue)
+                           lineage_rank, load_queue, resolve_to_records)
 from ..core.review_store import ReviewStore
 from ..core.history import build_measurements as build_history, find_rows as find_history_rows
 from ..core.history import summarize as summarize_history
@@ -2010,28 +2010,8 @@ class MainWindow(QMainWindow):
         self.apply_queue(path)
 
     def _resolve_queue_items(self, items: list) -> list:
-        """把队列行对到**扫描到的记录 id**（而不是相信 TSV 自带的 id）。
-
-        审核表不一定带 ``_period``（例如主项目的 ``review_index.tsv``），
-        所以按 ``(血缘, 台站, 事件)`` 反查；缺血缘时退化到 ``(台站, 事件)``。
-        对上后把扫描到的期次写回队列项 ⇒ 分组键（期,台,事件）才是真的。
-        """
-        by_lin: dict[tuple[str, str, str], Record] = {}
-        by_sta: dict[tuple[str, str], Record] = {}
-        for rec in self.records:
-            by_lin.setdefault((rec.lineage or "", rec.station, rec.basename), rec)
-            by_sta.setdefault((rec.station, rec.basename), rec)
-        for it in items:
-            rec = None
-            if it.lineage and it.lineage != "na":
-                rec = by_lin.get((it.lineage, it.station, it.record))
-            if rec is None:
-                rec = by_sta.get((it.station, it.record))
-            if rec is not None:
-                it.record_id = rec.id
-                it.row["_resolved_period"] = rec.period or ""
-                it.row.setdefault("_resolved_lineage", rec.lineage or "")
-        return items
+        """把队列行对到**扫描到的记录 id**（核心实现见 ``core.queue.resolve_to_records``）。"""
+        return resolve_to_records(items, self.records)
 
     def apply_queue(self, path: str) -> int:
         """载入队列 TSV 并对到当前扫描结果；返回对上的条数。"""

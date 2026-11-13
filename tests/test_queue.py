@@ -194,3 +194,27 @@ def test_apply_hint_command_points_to_main_project(monkeypatch, tmp_path):
     assert "scripts/mfast_review_apply.py" in cmd
     assert "/home/ljl/dsh/dsh_workflow" in cmd
     assert "--from /tmp/x.reviewed.tsv" in cmd
+
+
+def test_resolve_to_records_matches_review_index_without_period():
+    """主项目 review_index.tsv 没有 _period 列 ⇒ 必须按 (血缘,台,事件) 反查。"""
+    from types import SimpleNamespace
+
+    from swsstudio.core.queue import resolve_to_records
+
+    recs = [
+        SimpleNamespace(id="real|p1+2|BAS|2023.334.16.24.BAS", lineage="real",
+                        station="BAS", basename="2023.334.16.24.BAS", period="p1+2"),
+        SimpleNamespace(id="nlloc|p1+2|BAS|2023.334.16.24.BAS", lineage="nlloc",
+                        station="BAS", basename="2023.334.16.24.BAS", period="p1+2"),
+    ]
+    # 直接构造 QueueItem（不依赖文件）
+    from swsstudio.core.queue import QueueItem
+    it = QueueItem(record_id="real|na|BAS|2023.334.16.24.BAS",
+                   row={"lineage": "real", "station": "BAS",
+                        "event": "2023.334.16.24.BAS",
+                        "record": "2023.334.16.24.BAS.1-5.fb3"})
+    out = resolve_to_records([it], recs)
+    assert out[0].record_id == "real|p1+2|BAS|2023.334.16.24.BAS"
+    assert out[0].period == "p1+2"          # 期次被反查写回
+    assert out[0].group_key == ("p1+2", "BAS", "2023.334.16.24.BAS")

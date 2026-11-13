@@ -4,7 +4,10 @@
 用法：
     .venv/bin/python scripts/queue_check.py [队列.tsv ...]
 
-默认检查主项目的 `results/mfast_review/priority_queue.tsv`。
+默认检查主项目的两张核验表：
+`results/mfast_review/priority_queue.tsv`（逐条，4837）与
+`results/mfast_review/review_index.tsv`（去重，2522 —— **没有 _period 列**，
+靠按 (血缘,台,事件) 反查对上）。
 """
 from __future__ import annotations
 
@@ -18,10 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from swsstudio.config import AppConfig  # noqa: E402
 from swsstudio.core.catalog import scan_workspace  # noqa: E402
-from swsstudio.core.queue import dedupe_items, load_queue  # noqa: E402
+from swsstudio.core.queue import (dedupe_items, load_queue,  # noqa: E402
+                                resolve_to_records)
 
 DEFAULT_QUEUES = [
     Path("/home/ljl/dsh/dsh_workflow/results/mfast_review/priority_queue.tsv"),
+    Path("/home/ljl/dsh/dsh_workflow/results/mfast_review/review_index.tsv"),
 ]
 
 
@@ -51,7 +56,7 @@ def main(argv: list[str]) -> int:
 
     ok = True
     for qpath in queues:
-        items = load_queue(qpath)
+        items = resolve_to_records(load_queue(qpath), records)
         hit = sum(1 for it in items if it.record_id in ids)
         prio = [it for it in items if it.row.get("_queue") == "QUEUE"]
         prio_hit = sum(1 for it in prio if it.record_id in ids)
@@ -72,11 +77,11 @@ def main(argv: list[str]) -> int:
     print("\n结论：" + ("全部对上 ✅" if ok else "存在未对上条目 ⚠"))
 
     if shot:
-        _screenshot(queues[0], shot)
+        _screenshot(queues[0], shot, cfg)
     return 0 if ok else 1
 
 
-def _screenshot(queue_path: Path, out: str) -> None:
+def _screenshot(queue_path: Path, out: str, cfg: AppConfig) -> None:
     """离屏打开真实数据 + 载入队列，存一张界面截图。"""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
