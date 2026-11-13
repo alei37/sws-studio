@@ -131,7 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     for m in rows[:4]:
         print(f"  - {m.engine}:{m.variant} status={m.status} grade={m.grade} "
               f"phi={m.phi_deg} dt={m.dt_s} runtime={m.runtime_s:.2f}s")
-    best = next((m for m in rows if m.engine == "mfast" and m.status == "ok"), None) \
+    # ⚠ 面板里现在同时有「历史 .res 回放」和「本次重跑」两类 mfast 行（mode 分别是
+    #   history / auto）。验收必须比**本次重跑**，否则等于拿历史跟历史比（自证）。
+    fresh = [m for m in rows if m.engine == "mfast" and m.status == "ok"
+             and m.mode != "history"]
+    best = fresh[0] if fresh else next(
+        (m for m in rows if m.engine == "mfast" and m.status == "ok"), None) \
         or next((m for m in rows if m.status == "ok"), rows[0] if rows else None)
     if best is None or best.status != "ok":
         print("[realcheck] 失败：没有 ok 测量", file=sys.stderr)

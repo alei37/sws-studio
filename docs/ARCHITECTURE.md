@@ -338,3 +338,25 @@ MFAST **不使用**我们传给 `MeasureRequest.window` 的窗（引擎只把 S 
 - 口径修正：`mfast_review_recompute.py` 原来把「任何非空且非 BAD 的值」当 OK ⇒ GUI 的
   `unsure` 会被误计成「已认可」。现改为四桶 `ok/bad/unsure/unrev`，组内优先级
   `BAD > OK > UNSURE > 未看`，并新增 `looked_fraction`。
+
+### 3.13 生产口径统一（v0.11.7）：φ 有符号 + snrmax=2 shim
+
+三处改动，目标是「GUI 里的 MFAST 数字 = 生产表里的数字」：
+
+1. **φ 不折 180**：`MFASTEngine._parse_res()` / `_to_measurements()` 保留 MFAST 原生有符号值
+   （生产表 `mfast_ab_measurements.tsv` 就是这个口径，如 `−7.0`）。`_align()` 对 `φ` 与 `φ+180`
+   等价（实测快慢波分解的 rectilinearity 都是 0.9859），所以显示改有符号**不影响**分解与画图。
+2. **tlag 负值归一**：`(φ, δt<0)` 与 `(φ+90, |δt|)` 是同一个解，引擎里统一成后者
+   （实测生产重选的 4837 行 tlag 全 ≥0，这条只是兜底）。
+3. **`_run_chain()` 用引擎自己的 config 构造环境**（`AppConfig.mfast_env()`），而不是重新
+   `AppConfig.load()` 读用户 config.json ⇒ UI 传入的 `mfast_config_shim`（snrmax=2 的宏目录）
+   一定生效；只有完全没有 `mfast_bin` 时才回落到全局配置。
+
+顺带修掉一个会「吃掉好结果」的 UI bug：`_merge_rows()` 原来按
+`(engine, variant, mode, grade)` 逐行合并，而 MFAST 一条记录会出**两条同评级**的行（如两条 ACl），
+后一条会把前一条覆盖（实测丢了 φ=−7.0°、只剩 −8.0°）⇒ 改为**按批次替换**：
+新批次含成功行时清掉旧批次 `(engine, variant, mode)` 的全部行，新批次全失败则保留旧行。
+
+验收：`scripts/realcheck.py` 在锚点记录上要求「本次重跑」复现生产表
+（**ACl、φ=−7.0°、δt=0.045 s、1–5 Hz、8.00–8.93 s**；注意它现在会跳过 `mode="history"` 的历史回放行，
+否则等于拿历史跟历史比）。

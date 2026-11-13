@@ -1607,8 +1607,10 @@ class MainWindow(QMainWindow):
         root = getattr(self.cfg, "mfast_root", None)
         if not root:
             return 0
+        resel_root = getattr(self.cfg, "mfast_resel_root", None)
         try:
-            rows = find_history_rows(root, rec.lineage, rec.station, rec.event)
+            rows = find_history_rows(root, rec.lineage, rec.station, rec.event,
+                                     resel_root=resel_root)
             if not rows:
                 return 0
             hist = build_history(wf, rows)
@@ -1623,8 +1625,8 @@ class MainWindow(QMainWindow):
         self._show_measurements(self._latest_by_record[rec.id])
         self.status_left.setText(summarize_history(rows))
         self.measure_hint.setText(
-            "已显示历史 MFAST 结果（读自盘上 .res，未重跑）：橙色虚线带 = MFAST 自选窗；"
-            "Ctrl+M 可用当前窗重算一次作对照。")
+            "已显示历史 MFAST 结果（生产口径 snrmax=2，读自盘上结果、未重跑）："
+            "橙色虚线带 = MFAST 自选窗；Ctrl+M 可用当前窗重算一次作对照。")
         return len(hist)
 
     def _auto_measure(self, force: bool = False) -> None:
@@ -1735,14 +1737,23 @@ class MainWindow(QMainWindow):
             self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
 
     def _merge_rows(self, record_id: str, rows: list) -> list:
-        """同一记录的多内核测量合并保留（同名同口径的新结果覆盖旧的）。
+        """同一记录的多内核测量合并保留。
 
-        这样 MFAST 失败时，之前那条成功的 EV 测量仍在 ⇒ 快/慢波页不会空掉。
+        规则（v0.11.7 修）：**按「测量批次」整批替换**，而不是按单行 key 替换。
+        MFAST 一条记录会出多行（多滤波带），其中可能两条同评级（如两条 ACl）——
+        旧实现用 (engine, variant, mode, grade) 做 key，后一行会把前一行吃掉，
+        实测丢了 ACl φ=−7.0°（生产表那条），只剩 −8.0°。
+        ⇒ 新批次若含成功行，清掉旧批次里同 (engine, variant, mode) 的所有行；
+          新批次全失败时保留旧行（MFAST 失败不至于把之前成功的 EV 结果冲掉）。
         """
-        merged: dict[tuple, object] = {}
-        for m in list(self._latest_by_record.get(record_id, [])) + list(rows):
-            merged[(m.engine, m.variant or "", m.mode or "", m.grade or "")] = m
-        out = sorted(merged.values(), key=lambda m: (m.created_at or ""))
+        old = list(self._latest_by_record.get(record_id, []))
+        batch = {(m.engine, m.variant or "", m.mode or "") for m in rows}
+        if any(m.is_ok for m in rows):
+            kept = [m for m in old
+                    if (m.engine, m.variant or "", m.mode or "") not in batch]
+        else:
+            kept = old
+        out = sorted(kept + list(rows), key=lambda m: (m.created_at or ""))
         self._latest_by_record[record_id] = out
         return out
 

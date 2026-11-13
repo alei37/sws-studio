@@ -268,3 +268,15 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 弹窗按钮：「复制命令」（写剪贴板）/「知道了」。
 - 目的：GUI 的判定与主项目 `results/mfast_review/*.tsv` 的 `review` 列是两份文件，
   必须有一步显式回填；把命令做进界面，避免人工拼错路径或忘记重算统计。
+
+### 2.17 生产口径标注（v0.11.7）
+
+审核人最常问的一句是「面板上这个数，和主项目表里的是不是同一个数」。v0.11.7 起口径统一：
+
+- **φ 显示为 MFAST 原生有符号值**（−90…+90），例如锚点记录 `BAS 2023.334.16.24` 显示 **−7.0°**，
+  与 `mfast_ab_measurements.tsv` 的 `phi_deg` 相同；EV 快核仍是 `[0,180)`，两者差 180° 是同一个轴。
+- **「历史 MFAST」优先来自生产重选目录**（`mfast_in_snrmax2_resel/.../selroseAB.<STA>.summ`），
+  来源标签写「历史 .res」或「生产口径(snrmax=2 重选)」，一眼能分辨读的是哪套。
+- **`Ctrl+M` 重跑走 snrmax=2 的 shim**，所以重跑结果与表同口径；重跑完成后「测量」页签里会同时有
+  「历史 .res」与「gradepick_fb」两类行（历史不会被覆盖，方便逐项对照）。
+- 表格 φ 列、测量页签 φ、状态栏 φ 三处**同一口径**，不会出现一处 −7.0、另一处 173.0。

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.11.6"
+APP_VERSION = "0.11.7"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -57,12 +57,22 @@ class EngineConfig:
 class AppConfig:
     data_roots: list[str] = field(default_factory=lambda: list(DEFAULT_DATA_ROOTS))
     mfast_root: str = "/mnt/wdblue3t/mfast_in"
+    # ⚠ 生产口径是 snrmax=2（2026-11-12 用户拍板），它的「重选后」结果在这里：
+    #     <root>/<血缘>/<STA>/selroseAB.<STA>.summ  ← 与生产表 mfast_ab_measurements.tsv 逐行一致
+    # mfast_root 里的 *.res 是 snrmax=3 旧口径 ⇒ 回放要用这个目录，否则 φ/δt 与生产表对不上。
+    mfast_resel_root: str = "/mnt/wdblue3t/mfast_in_snrmax2_resel"
     # 全评级表（A/B/C/D/N）：mfast_ab_measurements.tsv 只有 AB 级，人眼核算 C/D 要用它
+    # ⚠ 必须用 **snr2 版**（生产口径 snrmax=2）；旧的无后缀版是 snrmax=3 旧口径。
     mfast_all_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                          "mfast_all_grades.tsv")
-    # 无评级成因表（snr_gate / grader_crash / pre_reject）：给「—」加提示用
+                          "mfast_all_grades_snr2.tsv")
+    # 无评级成因表（snr_gate / grader_crash / pre_reject）：给「—」加提示用（同上，snr2 版）
     mfast_nograde_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                              "nograde_diagnosis.tsv")
+                              "nograde_diagnosis_snr2.tsv")
+    # ⚠ MFAST 的 snrmax 闸门在宏文件里：全局安装是 snrmax=3（**旧口径**），
+    #   生产用的是 shim（MACRODIR 指自己的 macros/sn_rms_filtprod，snrmax 3→2）。
+    #   mfast_mfm 等脚本是 `source mfast_config` ⇒ **PATH 里谁排在前面谁生效**。
+    #   把这个目录放最前 ⇒ GUI 里 Ctrl+M 重跑与生产口径一致（不改全局安装）。
+    mfast_config_shim: str = "/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2"
     demo_workspace: str = str(DEMO_DATA_DIR)
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)
@@ -143,6 +153,12 @@ class AppConfig:
         parts = [self.mfast_bin, self.split_bin, self.taup_bin, self.sac_bin,
                  self.gmt_bin, "/home/ljl/src/PROGRAMS.330/bin", "/home/ljl/bin",
                  "/home/ljl/.local/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        # ⚠ snrmax shim 必须排在 mfast_bin **前面**：mfast_mfm 脚本头是
+        #   `source mfast_config` ⇒ 它按 PATH 找配置，shim 里的副本 MACRODIR 指向
+        #   自己那份 macros（sn_rms_filtprod 里 snrmax 3→2）⇒ 与生产口径一致。
+        shim = str(self.mfast_config_shim or "")
+        if shim and Path(shim).is_dir():
+            parts.insert(0, shim)
         env["PATH"] = ":".join([p for p in parts if p] + [env.get("PATH", "")])
         env.pop("GMT6HOME", None)
         env["SACHOME"] = self.sachome

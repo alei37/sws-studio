@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -32,6 +33,16 @@ from .ev_fast import _align
 
 ENGINE_ID = "mfast"
 
+
+_BAND_RE = re.compile(r"\.(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\.fb\d+$")
+
+
+def _band_from_record(record: str) -> tuple[float, float] | None:
+    """从 MFAST 记录名（``<event>.<lo>-<hi>.fb<N>``）解析滤波带。"""
+    m = _BAND_RE.search(record or "")
+    if not m:
+        return None
+    return (float(m.group(1)), float(m.group(2)))
 
 def _parse_summ(workdir: Path, base: str) -> list[dict]:
     rows: list[dict] = []
@@ -86,7 +97,10 @@ def _parse_res(workdir: Path, base: str) -> list[dict]:
                     record=parts[0],
                     wbeg=float(parts[15]), wend=float(parts[16]),
                     snr=float(parts[19]), tlag=float(parts[20]),
-                    phi=float(parts[22]) % 180.0,
+                    # ⚠ 保留 MFAST **原生有符号 ±90°**（生产表 mfast_ab_measurements.tsv
+                    #   的 phi_deg 就是这个口径，如 −7.0）⇒ 审核面板数字与生产表逐位一致。
+                    #   _align() 对 φ 与 φ+180 等价（实测 rect 都是 0.9859），故不影响快慢波分解。
+                    phi=float(parts[22]),
                     grade=parts[30].strip(),
                     band_lo=float(parts[31]), band_hi=float(parts[32]),
                     ttime=float(parts[39]) if parts[39] not in ("", "nan") else None,
@@ -210,7 +224,15 @@ class MFASTEngine(Engine):
                    base: str, t_start: float) -> list[Measurement]:
         from ...config import AppConfig
 
-        cfg = AppConfig.load()
+        # ⚠ 用**引擎自己的** config 构造环境（UI 传进来的 AppConfig 已经含 shim 路径、
+        #   自定义 mfast_bin 等）；只有拿不到时才回落到用户全局 config.json。
+        #   这样 Ctrl+M 重跑才会走 snrmax=2 的 shim ⇒ 与生产表同口径。
+        cfg = AppConfig()
+        for key, val in (self.config or {}).items():
+            if key != "engine" and hasattr(cfg, key):
+                setattr(cfg, key, val)
+        if not (self.config or {}).get("mfast_bin"):
+            cfg = AppConfig.load()
         env = cfg.mfast_env(workdir)
         self._write_inputs(wf, workdir, base)
         base = base
@@ -299,8 +321,14 @@ class MFASTEngine(Engine):
             q = dict(snr=r["snr"], dfast_deg=r["dfast"], dtlag_s=r["dtlag"],
                      anginc_deg=r["anginc"], baz_deg=r["baz"], dist_km=r["dist"],
                      depth_km=r["dep"])
-            phi = float(r["phi"]) % 180.0
+            # 生产口径：φ 用 MFAST 原生有符号值（不折 180），δt 为正（慢波滞后）。
+            # MFAST 的 (φ, δt<0) 与 (φ+90, |δt|) 是同一个解的两种写法；实测 tlag 全 ≥0，
+            # 但仍做归一：tlag<0 ⇒ 快轴其实在 φ+90（实测 (83°, −0.045) 与 (−7°, +0.045) 等价）。
+            phi = float(r["phi"])
             dt = float(r["tlag"])
+            if dt < 0:
+                phi += 90.0
+                dt = -dt
             art = self._viz_artifacts(wf, req, phi, dt) if not is_null else \
                 self._viz_artifacts(wf, req, None, None)
             wins = getattr(self, "_res_rows", []) or []
@@ -315,7 +343,8 @@ class MFASTEngine(Engine):
                 engine=self.id, variant=self.variant, mode="auto",
                 status="null" if is_null else "ok",
                 phi_deg=phi, dt_s=dt, window=req.window,
-                band=(0.0, 0.0), quality=q, grade=grade,
+                band=_band_from_record(r["record"]) or (0.0, 0.0),
+                quality=q, grade=grade,
                 note=f"snr={r['snr']:.3g} Dfast={r['dfast']:.2f}° Dtlag={r['dtlag'] * 1000:.0f} ms"
                      f" anginc={r['anginc']:.1f}° rec={r['record']}",
                 runtime_s=runtime, created_at=iso_now(), artifacts=art,

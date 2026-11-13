@@ -172,7 +172,12 @@ GUI 里勾「**只看 QUEUE 优先**」即只显示这 293 条；导出时判定
 
 ## 5. 口径与可信度
 
-- **φ**：快轴方位，自正北顺时针，折到 `[0,180)`（轴向观测量）；跨程序比较需统一约定。
+- **φ**：快轴方位，自正北顺时针。
+  - **MFAST 保留原生有符号值（−90…+90）** —— 与生产表 `mfast_ab_measurements.tsv` 的
+    `phi_deg` 逐位一致（例：`real BAS 2023.334.16.24.BAS` 是 **−7.0°**）。审核时面板数字可以
+    直接和表/论文表格对。
+  - EV 快核输出 `[0,180)`（自有约定）。两者相差 180° 是同一个轴（`φ` 与 `φ+180` 等价），
+    跨程序/跨统计比较时统一折到 `[0,180)`。
 - **测量状态**：`ok / null / no_measure / error / timeout`；MFAST 的 `N` 开头 grade = `null`。
 - **MFAST grade**：A/B/C/D/N（来自生产链 grader；A>B>C>D，N=null）。
 - **已验证**：
@@ -181,6 +186,29 @@ GUI 里勾「**只看 QUEUE 优先**」即只显示这 293 条；导出时判定
   - demo 记录 EV 恢复 φ=92.5°/δt=350 ms，与真值一致（`scripts/selfcheck.py`）。
 - **历史 MFAST 关联**按 `(lineage, station, event)`——`event` 是完整 basename（如 `2023.334.16.24.BAS`），
   不是去掉站码的短名。
+
+### 5.1 生产口径（snrmax=2）与「数字能不能直接对表」
+
+2026-11-12 起，主项目的 MFAST 生产口径是 **`snrmax=2` + 自建重选**（不是 MFAST 安装包默认的 3）：
+
+| 环节 | 具体做法 | 位置 |
+|---|---|---|
+| SNR 闸门 | `sn_rms_filtprod` 宏里 `setbb snrmax 2`（全局安装仍是 3，**不动**） | `/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2/macros/sn_rms_filtprod` |
+| 让闸门生效 | 把 shim 目录放在 `PATH` **最前面**（`mfast_mfm` 按 PATH 顺序 `source mfast_config`） | `scripts/mfast_snrmax2/mfast_config`；GUI 里由 `AppConfig.mfast_config_shim` 自动注入 |
+| 重选 | 同一条记录多个滤波带/多条测量里，**优先 A/B，同级取 SNR 最大，再取 \|Dfast\| 最小** | 主项目 `scripts/mfast_snr_reselect.py` |
+| 结果表 | `mfast_in_snrmax2_resel/<血缘>/<STA>/selroseAB.<STA>.summ` → `mfast_ab_measurements.tsv`（4837 条） | `/mnt/wdblue3t/mfast_in_snrmax2_resel/` |
+
+GUI 只用生产口径：
+- 「历史 MFAST」优先读上面那个 **resel 目录**（`cfg.mfast_resel_root`），读不到才回落旧 `.res`；
+- `Ctrl+M` 重跑的 MFAST 也走同一个 shim（`cfg.mfast_config_shim`）⇒ 与表同口径；
+- 全评级/无评级两张表默认指向 `results/mfast_quality/*_snr2.tsv`。
+
+**锚点记录验收**（`scripts/realcheck.py` 每次跑）：
+`real|p1+2|BAS|2023.334.16.24.BAS` → **ACl φ=−7.0° δt=45 ms**、自选窗 1–5 Hz / 8.00–8.93 s、
+SNR 2.399、lambdamax 26.51，与 `mfast_ab_measurements.tsv` 那一行**逐位相同**。
+
+当前 8341 条记录的评级覆盖（`scan_workspace` 实测）：A 4655 / B 182 / C 108 / D 338 / N 1128 /
+**无评级 1930**（其中 `snr_gate` 1862、`grader_crash` 38、`pre_reject` 30）。
 
 ## 6. 架构与扩展
 
@@ -420,6 +448,7 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 | 版本 | 症状 | 根因 | 修法 |
 |---|---|---|---|
+| v0.11.7 | 审核面板的 φ/δt 与主项目生产表对不上（同一个轴差 180°）；同一记录重跑后只剩 −8.0°，生产表那条 −7.0° 没了 | ① `_parse_res`/`_to_measurements` 把 φ 折了 180；② `_run_chain` 重新 `AppConfig.load()` 读用户 config.json，snrmax=2 的 shim 不保证生效；③ `_merge_rows` 按 `(engine,variant,mode,grade)` 逐行合并，两条同为 ACl 的行互相覆盖 | ① φ 保留 MFAST 原生有符号（与生产表逐位一致）；② 环境改用引擎自身 config（含 `mfast_config_shim`）；③ 合并改为**按批次替换**（新批次有成功行才清旧批次同槽位） |
 | v0.2 | `--dataset config` 仍是 demo 数据 | `MainWindow.__init__` 写死 `load_dataset("demo")` | 构造参数 `dataset=`，app.py 传入 |
 | v0.2 | 真实目录 16682 条、每条重复两遍 | 默认数据根含 `mfast_in`（MFAST 改写过的拷贝） | 数据根只留 `cut_m95` |
 | v0.2 | selfcheck 报「demo 记录数: 0」 | 扫描线程未完成就打印行数 | 先等 `current is not None` |

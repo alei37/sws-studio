@@ -1,7 +1,7 @@
 """历史 MFAST 结果回放：直接读盘上 ``*.res``，不重跑 MFAST。
 
-用途（审核场景）：生产跑过 MFAST 的记录，``/mnt/wdblue3t/mfast_in/<血缘>/<STA>/*.res`` 里
-已经存了 MFAST **自己**选的窗（``wbeg``/``wend``）、滤波带、φ、δt、评级。把这些读出来就能：
+用途（审核场景）：生产跑过 MFAST 的记录，盘上已经存了 MFAST **自己**选的窗
+（``wbeg``/``wend``）、滤波带、φ、δt、评级。把这些读出来就能：
 
 * 在波形上画出 MFAST 实际用的窗（橙色虚线带）；
 * 用它的 φ/δt 做快慢波分解、质点运动校正（纯线性代数，不需要跑程序）；
@@ -9,6 +9,17 @@
 
 ⇒ 审核一条记录是**瞬时**的，不用等 3–10 s 的 MFAST 重算。
 重算仍然有价值（换参数、验证可重复性），走 ``Ctrl+M``。
+
+⚠ **口径必须与生产一致**（2026-11-13 修）：
+生产测量表 ``mfast_ab_measurements.tsv`` 用的是 **snrmax=2** 口径，其上游是
+
+* ``<root>/<血缘>/<STA>/selroseAB.<STA>.summ``（**重选后**的结果，每条记录一行 = 生产那一行）
+* ``<root>/<血缘>/<STA>/*.res``（各候选滤波带的原始结果）
+
+而 ``/mnt/wdblue3t/mfast_in/`` 里的 ``*.res`` 是 **snrmax=3 旧口径**（备份
+``mfast_ab_measurements.tsv.bak_snrmax3``）⇒ 若回放旧目录，审核人看到的 φ/δt 会与
+生产表对不上（实测 BAS 2023.334.16.24：表里 −7°/45 ms，旧 .res 是 19°/55 ms）。
+⇒ 本模块按「重选 summ 优先 → 同口径 .res」的顺序回放，且在结果里标注口径来源。
 """
 from __future__ import annotations
 
@@ -41,12 +52,24 @@ def station_dir(mfast_root: str | Path, lineage: str | None, station: str) -> Pa
 
 
 def find_rows(mfast_root: str | Path, lineage: str | None, station: str,
-              event: str) -> list[dict]:
-    """找 ``<event>.<STA>*.res`` 并解析（跨血缘：先找本血缘，找不到再扫其它血缘）。
+              event: str, resel_root: str | Path | None = None) -> list[dict]:
+    """找该记录的生产口径 MFAST 结果并解析。
+
+    顺序（**口径优先**）：
+
+    1. ``resel_root``（snrmax=2 重选目录）里的 ``selroseAB.<STA>.summ``
+       —— 每条记录一行，正是生产表 ``mfast_ab_measurements.tsv`` 那一行；
+    2. ``mfast_root`` 下的 ``<event>.<STA>*.res``（各候选滤波带）。
 
     ``event`` 是记录基名（``2023.334.16.24.BAS``），``.res`` 名是
-    ``2023.334.16.24.BAS.<band>.fb1.<月>.res``。
+    ``2023.334.16.24.BAS.<band>.fb1.<月>.res``；summ 里的记录列是
+    ``2023.334.16.24.BAS.1-5.fb3``（带频带后缀）。
     """
+    rows: list[dict] = []
+    if resel_root:
+        rows = _rows_from_resel(Path(resel_root).expanduser(), lineage, station, event)
+        if rows:
+            return rows
     roots: list[Path] = []
     primary = station_dir(mfast_root, lineage, station)
     roots.append(primary)
@@ -60,9 +83,32 @@ def find_rows(mfast_root: str | Path, lineage: str | None, station: str,
         files = sorted(glob.glob(str(d / f"{event}*.res")))
         if not files:
             continue
-        rows: list[dict] = []
+        rows = []
         for path in files:
             rows.extend(_parse_res_file(Path(path), event, d.parent.name))
+        if rows:
+            return rows
+    return []
+
+
+def _rows_from_resel(resel_root: Path, lineage: str | None, station: str,
+                      event: str) -> list[dict]:
+    """从 ``<resel_root>/<血缘>/<STA>/selroseAB.<STA>.summ`` 取该记录的生产那一行。"""
+    names = []
+    lin = lineage_dir_name(lineage)
+    for cand in (lin,) + LINEAGE_DIRS:
+        if cand not in names:
+            names.append(cand)
+    for cand in names:
+        d = resel_root / cand / station
+        summ = d / f"selroseAB.{station}.summ"
+        if not summ.is_file():
+            continue
+        rows = [r for r in _parse_res_file(summ, event, cand)
+                if r.get("grade")]
+        for r in rows:
+            r["source"] = "resel"
+            r["resel_file"] = str(summ)
         if rows:
             return rows
     return []
@@ -78,15 +124,21 @@ def _parse_res_file(path: Path, base: str, lineage: str) -> list[dict]:
         parts = [x.strip() for x in line.rstrip().split(",")]
         if len(parts) < 40 or not parts[0]:
             continue
+        if parts[0].startswith("1event"):   # .res 的表头行
+            continue
         if base and not parts[0].startswith(base):
             continue
         try:
             rows.append(dict(
                 record=parts[0], lineage=lineage, res_file=str(path),
+                source="res",
                 wbeg=float(parts[15]), wend=float(parts[16]),
                 snr=float(parts[19]), tlag=float(parts[20]),
                 dphi=float(parts[23]) if parts[23] not in ("", "nan") else None,
-                phi=float(parts[22]) % 180.0,
+                # ⚠ φ 保留 MFAST **原生有符号 ±90°** 值（不折到 [0,180)）：
+                #   生产表 mfast_ab_measurements.tsv 的 phi_deg 就是这个口径（如 −7.0），
+                #   审核时面板数字必须与生产表逐位一致 ⇒ 这里不做 %180。
+                phi=float(parts[22]),
                 grade=parts[30].strip(),
                 band_lo=float(parts[31]), band_hi=float(parts[32]),
                 ttime=float(parts[39]) if parts[39] not in ("", "nan") else None,
@@ -139,7 +191,9 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             grade=str(r.get("grade", "")).strip(),
             quality={"snr": r.get("snr"), "res_file": r.get("res_file"),
                      "lineage": r.get("lineage")},
-            note=f"历史 MFAST 结果（读自 {Path(str(r.get('res_file'))).name}，未重跑）",
+            note=("历史 MFAST 结果（生产口径·重选 summ，未重跑）"
+                  if r.get("source") == "resel" else
+                  f"历史 MFAST 结果（读自 {Path(str(r.get('res_file'))).name}，未重跑）"),
             runtime_s=0.0, created_at=iso_now(), artifacts=art,
         ))
     return out
@@ -153,7 +207,8 @@ def summarize(rows: Iterable[dict]) -> str:
     order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
     best = sorted(rows, key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
                                        -float(r.get("snr") or 0.0)))[0]
-    return (f"历史 MFAST：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
+    caliber = "生产口径(snrmax=2 重选)" if any(r.get("source") == "resel" for r in rows) else "旧口径 .res"
+    return (f"历史 MFAST〔{caliber}〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
             f"φ={float(best.get('phi') or 0):.1f}° δt={abs(float(best.get('tlag') or 0)) * 1000:.0f} ms "
             f"（{best.get('band_lo')}–{best.get('band_hi')} Hz，窗 {float(best.get('wbeg') or 0):.2f}–"
             f"{float(best.get('wend') or 0):.2f} s）")
