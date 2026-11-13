@@ -184,8 +184,12 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             phi=phi, dt_s=dt, grade=str(r.get("grade", "")).strip(),
             snr=r.get("snr"), source="res",
         )]
+        # ⚠ 来源不同，标签必须不同：resel = 生产口径（snrmax=2 重选，与生产表逐行一致），
+        #   res = mfast_in 里 snrmax=3 的旧 .res（φ/δt 可能对不上表）。
+        src = r.get("source")
+        variant = ("历史 MFAST（生产重选）" if src == "resel" else "历史 MFAST（旧 .res）")
         out.append(Measurement(
-            engine="mfast", variant="历史 .res", mode="history", status="ok",
+            engine="mfast", variant=variant, mode="history", status="ok",
             phi_deg=phi, dt_s=dt, window=(wbeg, wend),
             band=(float(r.get("band_lo") or 0.0), float(r.get("band_hi") or 0.0)),
             grade=str(r.get("grade", "")).strip(),
