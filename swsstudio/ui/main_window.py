@@ -2055,14 +2055,25 @@ class MainWindow(QMainWindow):
                 item.setToolTip("")
                 continue
             bits = []
-            for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt", "_flags", "_priority"):
+            for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt",
+                        "_flags", "_priority"):
                 if q.row.get(key):
                     bits.append(f"{key}={q.row[key]}")
+            if not bits:
+                # 审核表（如 review_index.tsv）列名不同 ⇒ 退到通用字段
+                for key, label in (("grade", "评级"), ("phi_deg", "φ"), ("dt_s", "δt"),
+                                   ("phi_err_deg", "φ误差"), ("dt_err_s", "δt误差"),
+                                   ("snr", "SNR"), ("anginc_deg", "入射角"),
+                                   ("panel_match", "拼版"), ("page", "页"),
+                                   ("status", "状态"), ("seg", "段")):
+                    if q.row.get(key):
+                        bits.append(f"{label}={q.row[key]}")
             siblings = by_group.get(q.group_key, [])
             if len(siblings) > 1:
-                bits.append(f"同事件 {len(siblings)} 条血缘: "
-                            + ",".join(f"{s.lineage}:φ{s.row.get('phi_cluster', '')}"
-                                       f"/dt{s.row.get('dt_cluster', '')}" for s in siblings))
+                phis = [f"{s.lineage}:φ{s.row.get('phi_cluster', '') or s.row.get('phi_deg', '')}"
+                        f"/dt{s.row.get('dt_cluster', '') or s.row.get('dt_s', '')}"
+                        for s in siblings]
+                bits.append(f"同事件 {len(siblings)} 条血缘: " + ",".join(phis))
             item.setToolTip("队列：" + "  ".join(bits))
         self._apply_filter()
         self._refresh_stats()
