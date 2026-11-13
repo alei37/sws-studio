@@ -9,7 +9,9 @@ from .models import Waveform
 
 def taper(n: int, frac: float = 0.05) -> np.ndarray:
     frac = max(0.0, min(0.5, frac))
-    k = max(1, int(round(n * frac)))
+    if n < 4:                       # 太短没法锥化 ⇒ 原样返回（原来 k=1 会把整道清零）
+        return np.ones(max(n, 0), dtype=float)
+    k = min(max(1, int(round(n * frac))), n // 2)
     w = np.ones(n, dtype=float)
     ramp = 0.5 * (1 - np.cos(np.linspace(0, np.pi, k)))
     w[:k] = ramp
@@ -27,34 +29,55 @@ def butter_bandpass(data: np.ndarray, fs: float, fmin: float, fmax: float,
     sos = butter(order, [fmin / nyq, fmax / nyq], btype="bandpass", output="sos")
     x = np.asarray(data, dtype=float)
     x = x - np.mean(x)
-    if x.size < 3 * order:
-        return x
+    # ⚠ sosfiltfilt 的默认 padlen = 3×(2×阶数+1) = 27（4 阶）⇒ 数据太短会 ValueError。
+    #   原来这里 `if x.size < 3*order: return x` 直接返回**未滤波**数据（静默降级）。
+    padlen = 3 * (2 * order + 1)
+    if x.size <= padlen:
+        raise ValueError(f"数据太短，无法带通（{x.size} 点 ≤ padlen {padlen}）")
     return sosfiltfilt(sos, x)
 
 
 def preprocess_components(e: np.ndarray, n: np.ndarray, z: np.ndarray, fs: float,
                           band: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """对三分量做锥化 + 带通（返回 float64 副本）。"""
+    """对三分量做锥化 + 带通（返回 float64 副本）。
+
+    ⚠ 带通失败**不再静默降级**（2026-11-13 修）：原来 `except: pass` 会让人在
+    **未滤波**的数据上「测出」一个结果，界面/质量标志里看不出任何异常 ⇒
+    现在直接抛 ValueError，由引擎转成 error 测量（宁可报错也不要给假数）。
+    """
     out = []
-    for x in (e, n, z):
+    for name, x in (("E", e), ("N", n), ("Z", z)):
         x = np.asarray(x, dtype=float).copy()
         x -= np.mean(x)
         x *= taper(x.size)
         try:
             x = butter_bandpass(x, fs, band[0], band[1])
-        except Exception:                        # noqa: BLE001  频带异常时退化为去均值
-            pass
+        except ValueError as exc:
+            raise ValueError(f"{name} 分量带通失败（band={band}, fs={fs}）: {exc}") from exc
         out.append(x)
     return out[0], out[1], out[2]
 
 
 def window_indices(wf: Waveform, t_start: float, t_end: float,
                    min_samples: int = 20) -> tuple[int, int]:
+    i0, i1, _ = window_indices_clipped(wf, t_start, t_end, min_samples)
+    return i0, i1
+
+
+def window_indices_clipped(wf: Waveform, t_start: float, t_end: float,
+                           min_samples: int = 20) -> tuple[int, int, bool]:
+    """返回 (i0, i1, clipped)。
+
+    ⚠ 越界的窗会被**静默夹到**记录范围内 ⇒ 调用方可能以为测的是请求窗，
+    实际测的是被夹过的一段（历史 .res 的 wbeg/wend 可能超出本地记录）。
+    这里把「有没有被夹」显式告诉调用方。
+    """
     i0 = int(round((t_start - wf.t0) * wf.fs))
     i1 = int(round((t_end - wf.t0) * wf.fs))
-    i0 = max(0, min(i0, wf.npts - min_samples))
-    i1 = max(i0 + min_samples, min(i1, wf.npts))
-    return i0, i1
+    j0 = max(0, min(i0, wf.npts - min_samples))
+    j1 = max(j0 + min_samples, min(i1, wf.npts))
+    clipped = (j0 != i0) or (j1 != i1)
+    return j0, j1, clipped
 
 
 def rms(x: np.ndarray) -> float:

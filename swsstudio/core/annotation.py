@@ -89,10 +89,11 @@ QUALITY_EMPTY = ""      # 未判（可空）
 
 DEFAULT_MARGIN_S = 0.10
 
-#: 建表/导出/训练的权威列序
+#: 建表/导出/训练的权威列序（23 列）
 EXPORT_COLUMNS: list[str] = [
     "id",
     "record_id",
+    "record_id_short",     # 派生列：短血缘 id（与 reviews/measurements 同一口径），不落库
     "lineage",
     "period",
     "station",
@@ -143,6 +144,15 @@ CREATE TABLE IF NOT EXISTS annotations (
 """
 
 _REAL_COLUMNS = {"id", "s_pick", "t_fast", "t_slow", "win_start", "win_end", "confidence"}
+
+#: 导出列名 → 库列名（``comment`` 是导出别名，库里列名是 ``note``）
+_EXPORT_TO_DB = {"comment": "note"}
+#: 只在导出里出现的**派生列**（不建 DB 列）：``record_id_short`` 由 record_id 算出来
+_DERIVED_COLUMNS = ("record_id_short",)
+#: 落库时写入的列（导出列去掉自增 id 与派生列；名字换成库列名）
+_DB_EXPORT_NAMES = [c for c in EXPORT_COLUMNS
+                    if c != "id" and c not in _DERIVED_COLUMNS]
+_DB_COL_NAMES = [_EXPORT_TO_DB.get(c, c) for c in _DB_EXPORT_NAMES]
 
 
 def _now_iso() -> str:
@@ -215,6 +225,13 @@ class Annotation:
             except (TypeError, ValueError):
                 n = None
             self.split_confidence = n if (n is not None and 1 <= n <= 5) else None
+        # 点级 confidence 是 0–1 实数；旧库/外部导入可能留了 v1 的 1–5 口径 ⇒ 越界置空
+        if self.confidence is not None:
+            try:
+                c = float(self.confidence)
+            except (TypeError, ValueError):
+                c = None
+            self.confidence = c if (c is not None and 0.0 <= c <= 1.0) else None
         return self
 
     def derived_window(self, margin_s: float = DEFAULT_MARGIN_S
@@ -227,9 +244,15 @@ class Annotation:
                 return None, None
             start, end = self.t_fast - float(margin_s), self.t_slow + float(margin_s)
         else:  # window_best
-            if self.t_fast is None or self.t_slow is None:
+            # 契约允许两种存法：①直接给窗（win_start/win_end）②给两个点（t_fast/t_slow）
+            # 显式窗优先，缺一个就回退到点。
+            if (self.win_start is not None and self.win_end is not None
+                    and self.win_end > self.win_start):
+                start, end = self.win_start, self.win_end
+            elif self.t_fast is not None and self.t_slow is not None:
+                start, end = self.t_fast, self.t_slow
+            else:
                 return None, None
-            start, end = self.t_fast, self.t_slow
         if end <= start:
             return None, None
         return max(0.0, float(start)), float(end)
@@ -245,6 +268,8 @@ class Annotation:
         return {
             "id": self.id,
             "record_id": self.record_id,
+            # 派生列：短血缘 id（剥掉 _std_m95），与 reviews/measurements 的 id 同一口径
+            "record_id_short": normalize_record_id(self.record_id),
             "lineage": self.lineage,
             "period": self.period,
             "station": self.station,
@@ -327,12 +352,12 @@ class AnnotationStore:
             "CREATE INDEX IF NOT EXISTS idx_annotations_record ON annotations(record_id)")
         if existed:
             cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(annotations)")}
-            for col in EXPORT_COLUMNS:
+            for col in _DB_COL_NAMES:          # 只补真库列（comment→note、record_id_short 不建列）
                 if col in cols:
                     continue
-                if col == "comment":
-                    continue          # 导出别名，库里列名是 note
-                if col == "split_confidence":
+                if col == "record_id":
+                    sqltype = "TEXT NOT NULL DEFAULT ''"
+                elif col == "split_confidence":
                     sqltype = "INTEGER"
                 elif col in _REAL_COLUMNS:
                     sqltype = "REAL"
@@ -340,6 +365,36 @@ class AnnotationStore:
                     sqltype = "TEXT"
                 self.conn.execute(
                     f"ALTER TABLE annotations ADD COLUMN {col} {sqltype}")
+            self._tighten_record_id()
+        self.conn.commit()
+
+    def _tighten_record_id(self) -> None:
+        """老库的 ``record_id`` 可能是 nullable TEXT；契约要求 ``NOT NULL`` ⇒ 重建表。
+
+        SQLite 不能直接改列约束，只能重建 + 拷贝（老表多余的列不带走）。
+        """
+        info = list(self.conn.execute("PRAGMA table_info(annotations)"))
+        rid = next((r for r in info if r["name"] == "record_id"), None)
+        if rid is None or rid["notnull"]:
+            return
+        old_cols = [r["name"] for r in info]
+        keep = [c for c in _DB_COL_NAMES if c in old_cols]
+        if not keep:
+            return
+        self.conn.commit()
+        self.conn.execute(_CREATE_SQL.replace(
+            "CREATE TABLE IF NOT EXISTS annotations",
+            "CREATE TABLE annotations_rebuild"))
+        cols_sql = ", ".join(keep)
+        # record_id 可能是 NULL ⇒ 拷贝时补空串，别撞 NOT NULL 约束
+        sel_sql = ", ".join(("COALESCE(record_id, '')" if c == "record_id" else c)
+                            for c in keep)
+        self.conn.execute(f"INSERT INTO annotations_rebuild ({cols_sql}) "
+                          f"SELECT {sel_sql} FROM annotations")
+        self.conn.execute("DROP TABLE annotations")
+        self.conn.execute("ALTER TABLE annotations_rebuild RENAME TO annotations")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_annotations_record ON annotations(record_id)")
         self.conn.commit()
 
     # ---- 写
@@ -351,12 +406,11 @@ class AnnotationStore:
             ann.created_at = now
         ann.updated_at = now
         row = ann.to_row()
-        # 导出列名 comment ↔ 库里列名 note
-        cols = ["note" if c == "comment" else c
-                for c in EXPORT_COLUMNS if c != "id"]
+        # 导出列名 ↔ 库列名（comment→note）；record_id_short 是派生列，不落库
+        cols = list(_DB_COL_NAMES)
         sql = (f"INSERT INTO annotations ({', '.join(cols)}) "
                f"VALUES ({', '.join('?' for _ in cols)})")
-        values = [row["comment"] if c == "note" else row[c] for c in cols]
+        values = [row[c] for c in _DB_EXPORT_NAMES]
         cur = self.conn.execute(sql, values)
         self.conn.commit()
         ann.id = int(cur.lastrowid)
@@ -364,7 +418,10 @@ class AnnotationStore:
 
     def clear(self, record_id: str, annotator: str = "") -> int:
         """清除某记录的标注：追加一条 ``decision=cleared`` 的行（历史保留）。"""
-        ann = self.latest_for(record_id) or Annotation(record_id=record_id)
+        ann = self.latest_for(record_id)
+        if ann is None:
+            # 从来没标过 ⇒ 没有可清除的东西，也不该在库里留一条空行
+            return 0
         ann.id = None
         ann.decision = DECISION_CLEARED
         ann.annotator = annotator or ann.annotator
@@ -480,11 +537,34 @@ def canonical_record_id(lineage: str, period: str, station: str, basename: str) 
                      station or "na", basename or "na"])
 
 
+def normalize_record_id(record_id: str) -> str:
+    """把规范 record_id 的血缘段剥成**短血缘**（与 reviews/measurements 同一口径）。
+
+    ``real_std_m95|p1+2|BAS|2023.334.16.24.BAS`` → ``real|p1+2|BAS|2023.334.16.24.BAS``。
+    只动第一段（血缘），其余原样保留；没有 ``|`` 或本来就没有 ``_std_m95`` 时原样返回
+    （``single`` / ``na`` 也不动）。
+    """
+    rid = (record_id or "").strip()
+    if not rid:
+        return ""
+    parts = rid.split("|")
+    if len(parts) < 2:
+        return rid
+    lineage = parts[0]
+    for suffix in ("_std_m95", "_std"):
+        if lineage.endswith(suffix):
+            lineage = lineage[: -len(suffix)]
+            break
+    parts[0] = lineage
+    return "|".join(parts)
+
+
 __all__ = [
     "LABEL_FAST_SLOW", "LABEL_WINDOW", "LABEL_TYPES", "LABEL_TYPE_LABELS",
     "CONFIDENCE_LEVELS", "DEFAULT_CONFIDENCE", "DEFAULT_MARGIN_S",
     "DECISION_OK", "DECISION_NULL", "DECISION_UNSURE", "DECISION_CLEARED",
     "DECISIONS", "DECISION_LABELS", "EXPORT_COLUMNS",
     "Annotation", "annotation_from_row", "AnnotationStore",
-    "infer_lineage_dir", "infer_period", "canonical_record_id", "write_table",
+    "infer_lineage_dir", "infer_period", "canonical_record_id",
+    "normalize_record_id", "write_table",
 ]

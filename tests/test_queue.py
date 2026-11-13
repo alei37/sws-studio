@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import csv
 
+import pytest
+
 from swsstudio.core.queue import dedupe_items, export_queue, load_queue
 
 HEADER = [
@@ -218,3 +220,82 @@ def test_resolve_to_records_matches_review_index_without_period():
     assert out[0].record_id == "real|p1+2|BAS|2023.334.16.24.BAS"
     assert out[0].period == "p1+2"          # 期次被反查写回
     assert out[0].group_key == ("p1+2", "BAS", "2023.334.16.24.BAS")
+
+
+# ---------------------------------------------------------------- v0.12.0：导出安全
+def test_resolve_to_records_keeps_private_keys_out_of_row():
+    """反查出来的期次/血缘放属性，**不塞进 row**（否则会被写进导出表）。"""
+    from types import SimpleNamespace
+
+    from swsstudio.core.queue import QueueItem, resolve_to_records
+
+    rec = SimpleNamespace(id="real|p1+2|BAS|2023.334.16.24.BAS", lineage="real",
+                          station="BAS", basename="2023.334.16.24.BAS",
+                          period="p1+2")
+    it = QueueItem(record_id="real|na|BAS|2023.334.16.24.BAS",
+                   row={"lineage": "real", "station": "BAS",
+                        "event": "2023.334.16.24.BAS",
+                        "record": "2023.334.16.24.BAS"})
+    resolve_to_records([it], [rec])
+    assert it.resolved_period == "p1+2"
+    assert it.resolved_lineage == "real"
+    assert not [k for k in it.row if k.startswith("_")]      # row 里没有私有键
+
+
+def test_export_queue_column_set_matches_source(tmp_path):
+    """反查过之后导出，列集必须与源 TSV 完全一致（不多不少）。"""
+    from types import SimpleNamespace
+
+    from swsstudio.core.queue import resolve_to_records
+
+    p = _write(tmp_path)
+    src_header = p.read_text(encoding="utf-8").splitlines()[0].split("\t")
+    items = load_queue(p)
+    rec = SimpleNamespace(id="nlloc|p1+2|DSC|2023.350.06.26.DSC", lineage="nlloc",
+                          station="DSC", basename="2023.350.06.26.DSC",
+                          period="p1+2")
+    resolve_to_records(items, [rec])
+    out = tmp_path / "out.tsv"
+    export_queue(items, out, {items[0].record_id: "ok"})
+    out_header = out.read_text(encoding="utf-8").splitlines()[0].split("\t")
+    assert out_header == src_header
+
+
+def test_export_queue_does_not_touch_source_file(tmp_path):
+    """导出后源文件字节不变（原件是人工判定的唯一来源）。"""
+    p = _write(tmp_path)
+    before = p.read_bytes()
+    items = load_queue(p)
+    export_queue(items, tmp_path / "out.tsv", {items[0].record_id: "ok"})
+    assert p.read_bytes() == before
+
+
+def test_export_queue_tsv_has_no_bom(tmp_path):
+    """队列导出是 TSV ⇒ utf-8 无 BOM（主项目脚本按 utf-8 直接读）。"""
+    p = _write(tmp_path)
+    items = load_queue(p)
+    out = tmp_path / "out.tsv"
+    export_queue(items, out, {items[0].record_id: "ok"})
+    assert not out.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_export_queue_rejects_same_path(tmp_path):
+    """目标 == 载入来源 ⇒ 拒绝原地覆盖（原件不能被改写）。"""
+    p = _write(tmp_path)
+    items = load_queue(p)
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        export_queue(items, p, {items[0].record_id: "ok"})
+    assert p.read_bytes() == before
+
+
+def test_export_queue_backs_up_existing_target(tmp_path):
+    """目标已存在 ⇒ 先备份成 .bak 再写（与主项目 mfast_review_apply.py 一致）。"""
+    p = _write(tmp_path)
+    items = load_queue(p)
+    out = tmp_path / "out.tsv"
+    out.write_text("旧内容\n", encoding="utf-8")
+    export_queue(items, out, {items[0].record_id: "ok"})
+    bak = tmp_path / "out.tsv.bak"
+    assert bak.exists()
+    assert bak.read_text(encoding="utf-8") == "旧内容\n"

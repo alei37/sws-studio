@@ -246,12 +246,16 @@ v1（23 列平表 + 三种 label_type）已作废，代码仍兼容读旧库（`
 |---|---|---|---|
 | `onset_fast_slow`（默认） | 快波起跳 / 慢波起跳 | `t_fast`（快波起跳）/ `t_slow`（慢波起跳） | `[t_fast − margin, t_slow + margin]` |
 | `energy_span` | 直达 S 能量簇起止 | `t_fast`（簇起）/ `t_slow`（簇止） | `[t_fast, t_slow]`（不加 margin） |
-| `window_best` | 看不出分裂、只标一个最佳窗 | 直接 `win_start`/`win_end`（`t_fast`/`t_slow` 可空） | `[t_fast, t_slow]` |
+| `window_best` | 看不出分裂、只标一个最佳窗 | 直接 `win_start`/`win_end`（`t_fast`/`t_slow` 可空） | `[win_start, win_end]`；缺一端才回退 `[t_fast, t_slow]` |
 
 - `margin` 默认 0.10 s，**只对 `onset_fast_slow` 生效**；保存时把派生窗写进 `win_start/win_end`，
   原始点永远保留在 `t_fast/t_slow`（换 margin 可重算，不必重标）。
 - 旧名兼容：`fast_slow_onset`→`onset_fast_slow`、`s_energy_extent`→`energy_span`、`window`→`window_best`
   （读旧库/旧 CSV 时自动归一）。
+- **记录 id 两套口径**（2026-11-13 加）：`record_id` 是**规范 id**（血缘段带 `_std_m95`，
+  如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`），`record_id_short` 是**短 id**（血缘段剥掉 `_std_m95`，
+  如 `real|p1+2|BAS|2023.334.16.24.BAS`）—— 后者与 `reviews` / `measurements` 表里的 id 同一口径，
+  两边 join 用它（`record_id_short` 是**纯导出派生列**，库里不建列）。
 
 ### 6.2 表结构（DDL 原样，`~/.config/swsstudio/review.sqlite`）
 
@@ -260,22 +264,26 @@ CREATE TABLE annotations (
     id INTEGER PRIMARY KEY, record_id TEXT NOT NULL, lineage TEXT, period TEXT,
     station TEXT, event TEXT, basename TEXT, sac_path TEXT, s_pick REAL,
     label_type TEXT, t_fast REAL, t_slow REAL, win_start REAL, win_end REAL,
-    decision TEXT, confidence REAL, annotator TEXT, note TEXT,
-    created_at TEXT, updated_at TEXT);
+    decision TEXT, confidence REAL, quality_label TEXT, split_confidence INTEGER,
+    annotator TEXT, note TEXT, created_at TEXT, updated_at TEXT);
 ```
+
+（库里列名 `note` = 导出列名 `comment`；`record_id_short` 是导出派生列，**不建库列**。）
 
 口径：
 - **时间一律相对文件起点**（与工具栏 `窗起/窗止` spin 同口径，不存相对 `s_pick` 的偏移）。
 - `record_id = <lineage>|<period>|<station>|<basename>`，lineage 用**带 `_std_m95` 的目录名**
   （如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`）；单条 SAC 打开时为 `single|<period>|STA|...`。
+  导出另给一列 `record_id_short`（剥掉 `_std_m95`，与 `reviews`/`measurements` 的 id 同口径）。
 - `lineage`/`period` 列单独存一份（训练脚本按期次分层抽样不必解析 id）。
 - `s_pick` = PhaseNet 拾取（相对文件起点，秒），与 GUI 一致。
 - `decision` ∈ `ok`（可用）/ `null`（不可用、无分裂）/ `unsure`（存疑）/ `no_s`（**无有效 S 拾取，排除**）；
   `cleared` 是**删除留痕行**，导出时**跳过**。
   `null` 与 `no_s` 都不派生窗（`win_start/win_end` 为空），且**照样导出**（训练侧可单独分桶）。
-- `confidence` 实数：高=0.9、中=0.6、低=0.3。
-- **追加式**：同一记录改标/撤销都写新行，**保留全部历史**；训练取 `updated_at` 最大的一条
-  （`AnnotationStore.latest_by_record()` 已实现；`decision='cleared'` 表示已清除、不回传）。
+- `confidence` 实数：高=0.9、中=0.6、低=0.3；**超出 [0,1] 的值一律置空**（v1 的 1–5 档位不认）。
+- **追加式**：同一记录改标/撤销都写新行，**保留全部历史**；训练取
+  **`ORDER BY updated_at DESC, id DESC` 的第一条**（`updated_at` 只到秒，同秒多条靠 `id` 兜底；
+  `AnnotationStore.latest_by_record()` 已实现；`decision='cleared'` 表示已清除、不回传）。
 - 不写 `measurements` 表（那是引擎测量结果，语义不同）。
 
 ### 6.2b 记录级质量标签（v2.2，2026-11-12 第 4 条需求）
@@ -289,14 +297,25 @@ CREATE TABLE annotations (
 判据（训练侧口径，写进 SPEC §4）：`good` 两道能看清快/慢波分离；`weak` 勉强/慢波弱；
 `null` 只有一组到时（指波形，不是 MFAST 的 `N` 前缀）；`unusable` 削顶/缺分量/S 不在窗内/事件错/噪声淹没。
 
-导出列表名：`quality_label`、`split_confidence`、`comment`（= 库里 `note`），共 22 列。
+导出列表名：`quality_label`、`split_confidence`、`comment`（= 库里 `note`），加上派生列
+`record_id_short`，共 **23 列**。
 
 ### 6.3 导出
 
 菜单「文件 → 导出标注 CSV…（全部）」/「（当前目录）」，CSV `UTF-8-SIG`、逗号分隔，
-表头**就是**上面 20 列（顺序一致）：`id,record_id,lineage,period,station,event,basename,sac_path,
-s_pick,label_type,t_fast,t_slow,win_start,win_end,decision,confidence,annotator,note,created_at,updated_at`。
-一行 = 一条记录的最新标注；`.tsv` 同内容制表符分隔。
+表头**就是**下面 23 列（顺序一致，以代码 `EXPORT_COLUMNS` 为准）：
+
+```
+id,record_id,record_id_short,lineage,period,station,event,basename,sac_path,
+s_pick,label_type,t_fast,t_slow,win_start,win_end,decision,confidence,
+quality_label,split_confidence,annotator,comment,created_at,updated_at
+```
+
+- `record_id` = 规范 id（带 `_std_m95`）；`record_id_short` = 短 id（剥掉 `_std_m95`，
+  与 `reviews`/`measurements` 表的 id 同口径，**两边 join 用它**）。
+- `comment` = 库里 `note` 列（训练侧的注释列名）。
+- 一行 = 一条记录的最新标注（`ORDER BY updated_at DESC, id DESC` 取第一条，
+  `decision='cleared'` 不导出）；`.tsv` 同内容制表符分隔（**utf-8 无 BOM**）。
 
 ### 6.4 与训练侧约定的差异对照
 
@@ -305,6 +324,7 @@ s_pick,label_type,t_fast,t_slow,win_start,win_end,decision,confidence,annotator,
 | `t_fast`/`t_slow` 相对文件起点 | ✅ 同 | 与 spin 一致，无偏移换算 |
 | `win_*` = 起跳 ± margin | ✅ 保存时算好 | 换 margin 请用 `t_fast/t_slow` 重算 |
 | `record_id` 带 `real_std_m95` 前缀 | ✅ | 由 SAC 路径 `*_std_m95` 段推断 |
-| 同一记录多次标注保留全部行 | ✅ 追加式 | 取 `updated_at` 最大 |
+| 与 reviews/measurements 的 id 对齐 | ✅ 多给一列 `record_id_short` | 短 id 剥掉 `_std_m95`，join 用它 |
+| 同一记录多次标注保留全部行 | ✅ 追加式 | 取 `ORDER BY updated_at DESC, id DESC` 的第一条 |
 | `decision` 而非 `null_flag` | ✅ | `ok/null/unsure/no_s`，`cleared` 不导出 |
 | UTF-8 逗号 CSV，表头=列名 | ✅ `utf-8-sig` | Excel 打开中文不乱码 |

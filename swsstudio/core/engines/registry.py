@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import logging
 import os
@@ -38,7 +39,8 @@ def register_external(cls: type[Engine], source: str = "") -> None:
     _EXTERNAL[cls.id] = cls
 
 
-def get_engine(engine_id: str, config: dict | None = None) -> Engine:
+def get_engine(engine_id: str, config: dict | None = None) -> Engine | None:
+    """取内核实例；未知 id 返回 **None**（调用方必须判空）。"""
     cls = _BUILTINS.get(engine_id) or _EXTERNAL.get(engine_id)
     if cls is None:
         LOG.warning("未知内核: %s（可用: %s）", engine_id, sorted(all_ids()))
@@ -54,7 +56,12 @@ def engine_info(engine_id: str) -> dict:
     cls = _BUILTINS.get(engine_id) or _EXTERNAL.get(engine_id)
     if cls is None:
         return {}
-    ok, why = cls.available()
+    # ⚠ available() 已是**实例方法**（要读用户配置的 mfast_bin）⇒ 这里必须先实例化
+    try:
+        eng = cls(config=None)
+        ok, why = eng.available()
+    except Exception as exc:                      # noqa: BLE001
+        ok, why = False, f"内核初始化失败: {exc}"
     return dict(
         id=cls.id, name=cls.name, version=cls.version, kind=cls.kind,
         description=cls.description, capabilities=tuple(cls.capabilities),
@@ -86,7 +93,10 @@ def discover_external(extra_dirs: list[Path] | tuple[Path, ...] = ()) -> list[st
         for mod_path in sorted(d.glob("*.py")):
             if mod_path.name.startswith("_"):
                 continue
-            name = f"swsstudio_ext_{mod_path.stem}_{abs(hash(str(mod_path))) % 10000}"
+            # ⚠ 原来用 abs(hash(...))：PYTHONHASHSEED 每次运行都变 ⇒ 模块名不稳定，
+            #   插件多时可能撞名覆盖 sys.modules。改成确定性 sha1 摘要。
+            digest = hashlib.sha1(str(mod_path).encode("utf-8")).hexdigest()[:10]
+            name = f"swsstudio_ext_{mod_path.stem}_{digest}"
             try:
                 spec = importlib.util.spec_from_file_location(name, mod_path)
                 mod = importlib.util.module_from_spec(spec)

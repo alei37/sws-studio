@@ -33,6 +33,28 @@ DECISION_LABELS = {
 
 
 
+def mfast_row_rank(row: dict) -> tuple:
+    """生产重选规则的排序键：**AB 优先（A 与 B 同级）→ SNR 最大 → |Dfast| 最小**。
+
+    ⚠ A 与 B **同级**（不是「A 优先于 B」）：生产脚本
+    `scripts/mfast_snr_reselect.py` 的 pick() 用 key = (is_AB, snr, -|dfast|) 取 max。
+    早期版本按评级字母排序（A<B<C<D），会在「同记录既有 ACl 又有 BCl」时
+    取到**不是生产表那一条** ⇒ 面板数字与生产表对不上（审核锚点就废了）。
+    用 max() 取最大 ⇒ 调用方别反着排。
+    """
+    grade = str(row.get("grade", "") or "").strip().upper()
+    is_ab = 1 if grade[:1] in ("A", "B") else 0
+    try:
+        snr = float(row.get("snr") or 0.0)
+    except (TypeError, ValueError):
+        snr = 0.0
+    try:
+        dfast = abs(float(row.get("dfast_deg", row.get("phi_err_deg", row.get("dfast"))) or 0.0))
+    except (TypeError, ValueError):
+        dfast = 0.0
+    return (is_ab, snr, -dfast)
+
+
 def fold180(deg: float) -> float:
     """把角度折到 [0, 180)（轴向角，自正北顺时针）。"""
     return float(deg) % 180.0

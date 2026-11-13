@@ -96,6 +96,22 @@ def _read_native(path: Path) -> tuple[np.ndarray, dict]:
 
 
 
+def check_file_size(path: Path, npts: int) -> tuple[bool, int, int]:
+    """校验 SAC 文件大小是否与头段 npts 一致。
+
+    SAC 二进制布局固定：``632 字节头段 + npts × 4 字节 float32``。
+    ⚠ 上游 prework 截断过的文件会**头段说 npts、文件却更短** ⇒ 按头段读会越界，
+    轻则读到垃圾、重则静默少数据（库里 5 期就有一个 11.8 h 的截断文件）。
+    返回 (ok, 文件实际字节, 期望字节)。
+    """
+    try:
+        actual = path.stat().st_size
+    except OSError:
+        return False, 0, 632 + 4 * int(npts)
+    expect = 632 + 4 * int(npts)
+    return actual == expect, actual, expect
+
+
 def read_header_fast(path: Path) -> dict:
     """只读 632 字节头段（批量扫描用，比 obspy 快一个量级）。"""
     path = Path(path)

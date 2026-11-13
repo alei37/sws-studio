@@ -26,8 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..models import Measurement, Waveform, iso_now
-from ..preprocess import window_indices
+from ..models import Measurement, Waveform, iso_now, mfast_row_rank
+from ..preprocess import window_indices, window_indices_clipped
 from .base import Engine, MeasureRequest, error_measurement
 from .ev_fast import _align
 
@@ -64,9 +64,13 @@ def _parse_summ(workdir: Path, base: str) -> list[dict]:
                     record=parts[0], sta=parts[1],
                     evla=float(parts[7]), evlo=float(parts[8]),
                     dist=float(parts[9]), dep=float(parts[10]), baz=float(parts[12]),
+                    # ⚠ summ 里也有 MFAST 自选窗（15=wbeg 16=wend）——MFAST 不用我们传的窗
+                    wbeg=float(parts[15]), wend=float(parts[16]),
                     snr=float(parts[19]), tlag=float(parts[20]), dtlag=float(parts[21]),
                     phi=float(parts[22]), dfast=float(parts[23]),
                     anginc=float(parts[24]), grade=parts[30].strip(),
+                    band_lo=float(parts[31]) if len(parts) > 31 else 0.0,
+                    band_hi=float(parts[32]) if len(parts) > 32 else 0.0,
                 ))
             except (ValueError, IndexError):
                 continue
@@ -147,18 +151,27 @@ class MFASTEngine(Engine):
         self.variant = str(self.config.get("variant")
                            or engine_cfg.get("mfast_variant") or "gradepick_fb")
 
-    @classmethod
-    def available(cls) -> tuple[bool, str]:
+    def available(self) -> tuple[bool, str]:
+        """MFAST 是否可用。
+
+        ⚠ 2026-11-13：原来是 classmethod，**读不到用户配置的 mfast_bin**
+        （只能查 PATH 和硬编码的 /home/ljl/mfast/...）⇒ 用户把 MFAST 装在别处时
+        会误报「不可用」。现在用实例的配置（self.mfast_bin / self.config["mfast_bin"]）。
+        """
         import shutil as _sh
 
-        missing = [b for b in ("mfast_checkspick_gradepick", "mfast_mfm", "mfast_logfiles")
-                   if _sh.which(b) is None]
+        bins = ("mfast_checkspick_gradepick", "mfast_mfm", "mfast_logfiles")
+        missing = [b for b in bins if _sh.which(b) is None]
+        # 用户配置的 mfast_bin 优先
+        cfg_bin = str(self.config.get("mfast_bin") or "").strip()
+        cand_dirs = [Path(cfg_bin)] if cfg_bin else []
         # 注意：本机 MFAST 不在默认 PATH，用常见位置兜底判断
-        fallback = Path("/home/ljl/mfast/mfast2.2/mfast/bin")
-        if fallback.is_dir():
-            for b in ("mfast_checkspick_gradepick", "mfast_mfm", "mfast_logfiles"):
-                if (fallback / b).exists():
-                    missing = [m for m in missing if m != b]
+        cand_dirs.append(Path("/home/ljl/mfast/mfast2.2/mfast/bin"))
+        for d in cand_dirs:
+            if d.is_dir():
+                for b in bins:
+                    if (d / b).exists():
+                        missing = [m for m in missing if m != b]
         if missing:
             return False, f"缺少可执行文件: {', '.join(missing)}"
         return True, ""
@@ -294,11 +307,18 @@ class MFASTEngine(Engine):
         )
 
     def _viz_artifacts(self, wf: Waveform, req: MeasureRequest,
-                       phi: float | None, dt: float | None) -> dict:
-        i0, i1 = window_indices(wf, req.window[0], req.window[1])
+                       phi: float | None, dt: float | None,
+                       window: tuple[float, float] | None = None) -> dict:
+        """画图用的原始片段。
+
+        ⚠ `window` = **MFAST 自己选的窗**（wbeg/wend）。MFAST 不用我们请求的窗
+        （它只拿 S 拾取自己搜窗）⇒ 用请求窗画 fast/slow 会与它实际测的窗不符。
+        """
+        win = window or req.window
+        i0, i1, clipped = window_indices_clipped(wf, win[0], win[1])
         t = wf.t0 + np.arange(i1 - i0) / wf.fs
         art = dict(t=t, e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(),
-                   z_raw=wf.z[i0:i1].copy())
+                   z_raw=wf.z[i0:i1].copy(), window_clipped=bool(clipped))
         if phi is not None and dt is not None:
             ew = wf.e[i0:i1] - np.mean(wf.e[i0:i1])
             nw = wf.n[i0:i1] - np.mean(wf.n[i0:i1])
@@ -312,13 +332,15 @@ class MFASTEngine(Engine):
                          rows: list[dict], runtime: float, t_start: float,
                          logs: list[str]) -> list[Measurement]:
         out: list[Measurement] = []
-        order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
-        rows = sorted(rows, key=lambda r: (order.get((r["grade"] or "Z")[0].upper(), 5),
-                                           r["dtlag"]))
-        for r in rows[:6]:                      # 最多保留 6 行，避免 UI 过载
+        # ⚠ 排序必须与生产重选规则一致（AB 同级 → SNR 最大 → |Dfast| 最小），
+        #   否则「当前显示/状态栏」那条可能不是生产表那条 ⇒ 审核锚点对不上。
+        rows = sorted(rows, key=mfast_row_rank, reverse=True)
+        res_by_record = {w.get("record"): w for w in (getattr(self, "_res_rows", []) or [])}
+        for r in rows:                          # ⚠ 不再截断（截断会静默丢行）
             grade = r["grade"] or ""
             is_null = bool(grade) and grade[0].upper() == "N"
             q = dict(snr=r["snr"], dfast_deg=r["dfast"], dtlag_s=r["dtlag"],
+                     snr_kind="mfast_filtered",   # 与 EV 的 raw_rms 口径不同，别混用
                      anginc_deg=r["anginc"], baz_deg=r["baz"], dist_km=r["dist"],
                      depth_km=r["dep"])
             # 生产口径：φ 用 MFAST 原生有符号值（不折 180），δt 为正（慢波滞后）。
@@ -329,20 +351,39 @@ class MFASTEngine(Engine):
             if dt < 0:
                 phi += 90.0
                 dt = -dt
-            art = self._viz_artifacts(wf, req, phi, dt) if not is_null else \
-                self._viz_artifacts(wf, req, None, None)
-            wins = getattr(self, "_res_rows", []) or []
-            if wins:
-                art["mfast_windows"] = [
-                    dict(wbeg=w["wbeg"], wend=w["wend"], band_lo=w["band_lo"],
-                         band_hi=w["band_hi"], phi=w["phi"], dt_s=w["tlag"],
-                         grade=w["grade"])
-                    for w in wins
+            # ⚠ 本行对应的 MFAST 自选窗：优先用同名 .res 行（逐位一致），
+            #   退化到 summ 自带的 wbeg/wend，再退化到请求窗。
+            w = res_by_record.get(r.get("record"))
+            if w and w.get("wbeg") is not None:
+                win = (float(w["wbeg"]), float(w["wend"]))
+            elif r.get("wbeg") is not None:
+                win = (float(r["wbeg"]), float(r["wend"]))
+            else:
+                win = tuple(req.window)
+            art = self._viz_artifacts(wf, req, phi, dt, window=win) if not is_null else \
+                self._viz_artifacts(wf, req, None, None, window=win)
+            # 本行的窗（UI 只显示这一条 ⇒ 不会再「显示另一个滤波带的窗」）
+            art["mfast_windows"] = [dict(
+                wbeg=win[0], wend=win[1],
+                band_lo=(w or {}).get("band_lo", r.get("band_lo", 0.0)),
+                band_hi=(w or {}).get("band_hi", r.get("band_hi", 0.0)),
+                phi=phi, dt_s=dt, grade=grade,
+                snr=r.get("snr"), dfast_deg=r.get("dfast"),
+                record=r.get("record", ""),
+            )]
+            # 全部滤波带的窗（仅供对照，不参与显示）
+            all_wins = getattr(self, "_res_rows", []) or []
+            if all_wins:
+                art["all_mfast_windows"] = [
+                    dict(wbeg=x["wbeg"], wend=x["wend"], band_lo=x["band_lo"],
+                         band_hi=x["band_hi"], phi=x["phi"], dt_s=x["tlag"],
+                         grade=x["grade"], record=x.get("record", ""))
+                    for x in all_wins
                 ]
             out.append(Measurement(
                 engine=self.id, variant=self.variant, mode="auto",
                 status="null" if is_null else "ok",
-                phi_deg=phi, dt_s=dt, window=req.window,
+                phi_deg=phi, dt_s=dt, window=win,
                 band=_band_from_record(r["record"]) or (0.0, 0.0),
                 quality=q, grade=grade,
                 note=f"snr={r['snr']:.3g} Dfast={r['dfast']:.2f}° Dtlag={r['dtlag'] * 1000:.0f} ms"

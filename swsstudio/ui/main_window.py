@@ -20,7 +20,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -53,13 +53,13 @@ from ..config import (
 )
 from ..core.annotation import (DECISION_CLEARED, AnnotationStore, canonical_record_id,
                               infer_lineage_dir, infer_period, write_table)
-from ..core.catalog import best_grade, load_nograde_tsv
+from ..core.catalog import best_grade, best_row, load_nograde_tsv
 from ..core.catalog import scan_workspace
 from ..core.engines import all_engines, discover_external, get_engine
 from ..core.engines.base import MeasureRequest
 from ..core.models import (
     DECISION_FAIL, DECISION_FLAG, DECISION_LABELS, DECISION_PASS, DECISION_PENDING,
-    Record, Waveform,
+    Record, Waveform, mfast_row_rank,
 )
 from ..core.preprocess import preprocess_components
 from ..core.queue import (REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue,
@@ -90,11 +90,11 @@ _ANNO_COALESCE_TAGS = frozenset({"type", "spin_a", "spin_b", "margin",
 
 
 class _KeyFilter(QObject):
-    """app 级事件过滤器：把方向键 / Ctrl+Z 交给 MainWindow 处理。
+    """app 级事件过滤器：把**全部快捷键 + 方向键**交给 MainWindow 处理。
 
     为什么不用 QShortcut：装 "Left" 快捷键时，Ctrl+Left / Shift+Left **也会**
-    触发它（QShortcut 分不清修饰键），没法做"标注模式微调 / 测量模式切记录"。
-    app 级过滤器能拿到 `event.modifiers()`，且在快捷键之前拿到事件。
+    触发它（QShortcut 分不清修饰键），没法做"标注模式微调 / 测量模式切记录"；
+    而且 QShortcut 会抢走文本框的按键。app 级过滤器能拿到 `event.modifiers()`。
     """
 
     def __init__(self, app):
@@ -152,10 +152,12 @@ class MainWindow(QMainWindow):
         self._mode = MODE_MEASURE
         self._last_key_event = None                     # 同一按键事件的传播副本护栏
         self._measure_thread: MeasureThread | None = None
-        self._auto_pending = False
-        self._history_record_id: str | None = None   # 当前显示的是历史 .res 结果          # 上一次测量期间还有待测请求（换记录/改窗）
+        self._auto_pending = False                    # 上一次测量期间还有待测请求（换记录/改窗）
+        self._history_record_id: str | None = None   # 当前显示的是历史 .res 结果
         self._scan_thread: ScanThread | None = None
-        self._pending_scan: tuple[list[str], str | None, str] | None = None
+        self._pending_scans: list[tuple[list[str], str | None, str]] = []
+        self._row_ids: list[str] = []                 # 与表格行平行
+        self._row_index: dict[str, int] = {}          # record_id → 行号（O(1) 定位）
         self._latest_by_record: dict[str, list] = {}
         self.queue_items: list = []          # 核验队列（外部 TSV）
         self.queue_path: str = ""
@@ -550,22 +552,15 @@ class MainWindow(QMainWindow):
         m_help.addAction(act_about)
 
     def _install_shortcuts(self) -> None:
-        # 注意：方向键（←/→）**不在这里**装 QShortcut —— QShortcut 分不清修饰键
-        # （装 "Left" 时 Ctrl+Left / Shift+Left 也会触发它），没法做"标注模式微调 /
-        # 测量模式切记录"。方向键统一由 app 级事件过滤器 _handle_key_event 处理。
-        for keys, slot in (
-            (("Space",), self._space_measure),
-            (("1", "P"), lambda: self.set_decision(DECISION_PASS)),
-            (("2",), lambda: self.set_decision(DECISION_FAIL)),
-            (("3", "U"), lambda: self.set_decision(DECISION_FLAG)),
-            (("F",), self._on_f_key),
-            (("W",), lambda: self.wave_panel.focus_window()),
-            (("R",), lambda: self.wave_panel.reset_zoom()),
-            (("Ctrl+M",), self._measure_with_mfast),
-        ):
-            for key in keys:
-                sc = QShortcut(QKeySequence(key), self)
-                sc.activated.connect(slot)
+        """⚠ 快捷键**不再**用 QShortcut —— 全部挪到 app 级事件过滤器。
+
+        原因有二：
+        1) QShortcut 分不清修饰键（装 "Left" 时 Ctrl+Left / Shift+Left 也会触发它），
+           没法做「标注模式微调 / 测量模式切记录」；
+        2) QShortcut 会抢走文本框的按键 —— 在备注框里按 "1" 会直接判定合格并跳下一条。
+        真正实现在 :meth:`_handle_key_event`（见 :meth:`_resolve_key_action`）。
+        """
+        return
 
     def _remember_current_window(self) -> None:
         """显式把当前窗存成默认窗（相对 S 拾取）。"""
@@ -680,8 +675,8 @@ class MainWindow(QMainWindow):
     def _scan_roots(self, roots: list[str], mfast_root: str | None, label: str) -> None:
         if self._scan_thread is not None and self._scan_thread.isRunning():
             # 首次启动的 demo 扫描可能还没结束；此时切数据源不能静默丢弃请求，
-            # 记下来等当前扫描结束再跑（否则用户看到的还是旧记录，且没有任何提示）。
-            self._pending_scan = (roots, mfast_root, label)
+            # 排队等当前扫描结束再跑（先进先出，别互相覆盖）。
+            self._pending_scans.append((roots, mfast_root, label))
             self.status_left.setText(f"已排队扫描：{label}（等待当前扫描结束）")
             return
         self.status_left.setText(f"扫描中：{label} …")
@@ -691,22 +686,26 @@ class MainWindow(QMainWindow):
         th.progress.connect(lambda n, total: self.status_left.setText(
             f"扫描中：{label} … 已收录 {n} 条 / 文件名 {total}"))
         th.ok.connect(lambda recs, stats: self._on_scanned(recs, stats, label))
-        th.failed.connect(lambda msg: (
-            self.status_left.setText(f"扫描失败：{msg}"),
-            self.reload_btn.setEnabled(True),
-            self._run_pending_scan()))
+        th.failed.connect(lambda msg: self.status_left.setText(f"扫描失败：{msg}"))
+        th.finished.connect(self._on_scan_finished)
         th.finished.connect(th.deleteLater)
         self._scan_thread = th
         th.start()
 
+    def _on_scan_finished(self) -> None:
+        """扫描线程结束（成功 / 失败 / 被取消）：复位按钮 + 跑队列里的下一个。"""
+        self._scan_thread = None
+        self.reload_btn.setEnabled(True)
+        self._run_pending_scan()
+
     def _run_pending_scan(self) -> None:
-        pend = self._pending_scan
-        self._pending_scan = None
-        if pend is not None:
-            QTimer.singleShot(0, lambda: self._scan_roots(*pend))
+        """跑队列里的下一个扫描请求（先进先出）。"""
+        if not self._pending_scans:
+            return
+        pend = self._pending_scans.pop(0)
+        QTimer.singleShot(0, lambda: self._scan_roots(*pend))
 
     def _on_scanned(self, records: list[Record], stats: dict, label: str) -> None:
-        self._scan_thread = None
         self.reload_btn.setEnabled(True)
         self.records = sorted(records, key=lambda r: (r.station, r.event, r.period or ""))
         self.rec_by_id = {r.id: r for r in self.records}
@@ -717,20 +716,10 @@ class MainWindow(QMainWindow):
         self.reviews = self.store.get_reviews()
         self._rebuild_facets()
         self._populate_table()
-        self._run_pending_scan()
         if not self.records:
             # 空目录：必须清掉 current —— 否则判定/测量会作用在上一个数据集的旧记录上
-            self.current = None
-            self.current_wf = None
-            self.current_s_pick = None
-            self.wave_panel.clear()
-            self.result_panel.clear()
-            self.annotate_panel.set_context(None, None)
-            self.annotate_panel.load_annotation(None)
-            self.header_label.setText("（没有记录）")
-            self.truth_label.setText("")
-            self.measure_hint.setText("该目录没有可用的三分量记录（需要同名 .e/.n/.z）。")
-            self.table.clearSelection()
+            self._clear_current(
+                "该目录没有可用的三分量记录（需要同名 .e/.n/.z）。")
         # 自动选中第一条，界面一打开就有波形/预览（测量在后台跑）
         elif self.current is None:
             self.table.selectRow(0)
@@ -766,16 +755,20 @@ class MainWindow(QMainWindow):
 
     def _populate_table(self) -> None:
         self.table.blockSignals(True)
+        self.table.setUpdatesEnabled(False)
         self.table.setRowCount(0)
         self._row_ids: list[str] = []
+        self._row_index: dict[str, int] = {}      # record_id → 行号（O(1) 定位）
         for rec in self.records:
             self._append_row(rec)
+        self.table.setUpdatesEnabled(True)
         self.table.blockSignals(False)
         self._apply_filter()
 
-    def _append_row(self, rec: Record) -> None:
-        row = self.table.rowCount()
-        self.table.insertRow(row)
+    def _append_row(self, rec: Record, row: int | None = None) -> None:
+        if row is None:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
         best = self.best_mfast(rec)
         review = self.reviews.get(rec.id)
         decision = review.decision if review else DECISION_PENDING
@@ -786,7 +779,8 @@ class MainWindow(QMainWindow):
             "" if not best else f"{float(best.get('phi_deg', 0)):.1f}",
             "" if not best else f"{float(best.get('dt_s', 0)) * 1000:.0f}",
             DECISION_LABELS.get(decision, decision),
-            "✓" if rec.id in getattr(self, "_anno_ids", ()) else "—",
+            # ⚠ 标注库里存的是**规范长 id**（canonical_record_id），不是 catalog 的短 id
+            "✓" if self._anno_key(rec) in getattr(self, "_anno_ids", ()) else "—",
         ]
         for col, v in enumerate(vals):
             item = QTableWidgetItem(str(v))
@@ -808,15 +802,20 @@ class MainWindow(QMainWindow):
                 else:
                     item.setToolTip("历史 MFAST 无测量（未在成因表里，可能未被送测）")
             self.table.setItem(row, col, item)
-        self._row_ids.append(rec.id)
+        # _row_ids 与表格行平行；_row_index 供 O(1) 查行号
+        while len(self._row_ids) <= row:
+            self._row_ids.append("")
+        self._row_ids[row] = rec.id
+        self._row_index[rec.id] = row
 
     @staticmethod
     def best_mfast(rec: Record) -> dict | None:
-        rows = rec.mfast or []
-        if not rows:
-            return None
-        order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
-        return sorted(rows, key=lambda r: order.get(str(r.get("grade", "Z"))[0].upper(), 5))[0]
+        """表格 φ/δt/评级 显示的那条历史测量 —— 必须与生产表一致。
+
+        口径统一到 `catalog.best_row()`：有生产表行就用它（下游统计用的就是它），
+        否则按重选规则取最优。旧的「按评级字母排序」会在 143 条上取错行。
+        """
+        return best_row(rec)
 
     @staticmethod
     def _decision_color(decision: str) -> str:
@@ -919,6 +918,21 @@ class MainWindow(QMainWindow):
         shown = sum(1 for r in range(self.table.rowCount()) if not self.table.isRowHidden(r))
         self._refresh_stats(shown=shown)      # 显示条数会随过滤/去重变化
 
+    def _clear_current(self, hint: str = "") -> None:
+        """清掉当前记录（右栏、标注、测量结果都复位）。"""
+        self.current = None
+        self.current_wf = None
+        self.current_s_pick = None
+        self.wave_panel.clear()
+        self.result_panel.clear()
+        self.annotate_panel.set_context(None, None)
+        self.annotate_panel.load_annotation(None)
+        self.header_label.setText("（没有记录）")
+        self.truth_label.setText("")
+        if hint:
+            self.measure_hint.setText(hint)
+        self.table.clearSelection()
+
     def _ensure_current_visible(self) -> None:
         """过滤/去重后，若当前记录已被隐藏 ⇒ 自动切到第一条可见记录。
 
@@ -933,6 +947,9 @@ class MainWindow(QMainWindow):
             return
         visible = [r for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)]
         if not visible:
+            # 一条可见行都没有 ⇒ 当前记录必然是隐藏的 ⇒ 清掉，
+            # 否则右栏还停在一条看不见的记录上（判定/测量会作用在看不见的行）。
+            self._clear_current()
             return
         row = visible[0]
         if row >= len(self._row_ids):
@@ -1105,6 +1122,12 @@ class MainWindow(QMainWindow):
                 start = max(0.0, end - 0.1)
         self.wave_panel.set_window(start, end)
         self._sync_window_spins((start, end))
+        if self._annotate_mode():
+            # 标注模式：双击只改测量窗，**不**触发自动测量（标注时别让内核抢 CPU）
+            self.status_left.setText(
+                f"窗起点 {start:.2f} s / 终点 {end:.2f} s（双击设置，Shift=终点 Ctrl=起点）"
+                "｜标注模式不自动测量")
+            return
         self.status_left.setText(
             f"窗起点 {start:.2f} s / 终点 {end:.2f} s（双击设置，Shift=终点 Ctrl=起点）")
         self._schedule_auto_measure()
@@ -1130,54 +1153,97 @@ class MainWindow(QMainWindow):
         self.run_measure()
 
     @staticmethod
-    def _focus_is_text_editor() -> bool:
-        """当前焦点是不是文本框（输入框 / spinbox 的行编辑）。"""
+    def _focus_is_text_editor(widget: QWidget | None = None) -> bool:
+        """当前焦点是不是「会吃字符」的控件（文本框 / 数字框 / 可编辑下拉）。
+
+        快捷键统一在 app 级事件过滤器里处理 ⇒ 打字时绝不能被判合格/不合格。
+        （原来的 QShortcut 会在备注框里按下 "1" 就直接判定 + 跳下一条。）
+        """
         fw = QApplication.focusWidget()
+        if fw is None:
+            fw = widget            # 离屏测试里可能没有焦点控件，用事件接收者兜底
         if fw is None:
             return False
         if isinstance(fw, (QLineEdit, QAbstractSpinBox)):
             return True
+        if isinstance(fw, QComboBox):
+            return bool(fw.isEditable())
         cls = fw.metaObject().className()
         return cls in ("QTextEdit", "QPlainTextEdit")
 
+    def _resolve_key_action(self, key: int, ctrl: bool, shift: bool):
+        """把一次按键映射成动作（返回可调用对象；None = 不处理这个键）。"""
+        # ---- 方向键：测量模式切记录；标注模式微调当前点（Ctrl 仍切记录）----
+        if key == Qt.Key.Key_Left:
+            if self._annotate_mode() and not ctrl:
+                delta = -(0.1 if shift else 0.01)
+                return lambda: self._nudge_current_point(delta)
+            return lambda: self.move_record(-1)
+        if key == Qt.Key.Key_Right:
+            if self._annotate_mode() and not ctrl:
+                delta = 0.1 if shift else 0.01
+                return lambda: self._nudge_current_point(delta)
+            return lambda: self.move_record(1)
+        # ---- 带 Ctrl 的组合键 ----
+        if ctrl:
+            if key == Qt.Key.Key_Z and self._annotate_mode():
+                return self._undo_annotation
+            if key == Qt.Key.Key_M:
+                return self._measure_with_mfast
+            return None
+        # ---- 普通键 ----
+        if key == Qt.Key.Key_Space:
+            fw = QApplication.focusWidget()
+            if isinstance(fw, QComboBox):
+                return None          # 让下拉框自己弹出
+            return self._space_measure
+        if key in (Qt.Key.Key_1, Qt.Key.Key_P):
+            return lambda: self.set_decision(DECISION_PASS)
+        if key == Qt.Key.Key_2:
+            return lambda: self.set_decision(DECISION_FAIL)
+        if key in (Qt.Key.Key_3, Qt.Key.Key_U):
+            return lambda: self.set_decision(DECISION_FLAG)
+        if key == Qt.Key.Key_F:
+            return self._on_f_key
+        if key == Qt.Key.Key_W:
+            return lambda: self.wave_panel.focus_window()
+        if key == Qt.Key.Key_R:
+            return lambda: self.wave_panel.reset_zoom()
+        return None
+
     def _handle_key_event(self, obj, event) -> bool:
-        """app 级事件过滤器：方向键 + Ctrl+Z。
+        """app 级事件过滤器：**全部快捷键 + 方向键**（不再用 QShortcut）。
+
+        为什么不用 QShortcut：它分不清修饰键（装 "Left" 时 Ctrl+Left / Shift+Left
+        也会触发它），而且会抢走文本框的按键（在备注框里按 "1" 就直接判定合格）。
 
         测量模式：←/→ 切记录（与 v0.7 完全一致 —— 原来的 QShortcut 对任何修饰键都触发）。
         标注模式：←/→ 微调当前点 ±0.01 s（Shift ±0.1 s）；Ctrl+←/→ 仍切记录；
                   Ctrl+Z 撤销（焦点在文本框时交给文本框自己的撤销）。
         """
-        if event.type() != QEvent.Type.KeyPress:
+        if event is None or event.type() != QEvent.Type.KeyPress:
             return False
         if not (isinstance(obj, QWidget) and obj.window() is self):
             return False
         if event is self._last_key_event:
             return True        # 同一按键事件向父控件传播的副本 —— 忽略
+        # 焦点在文本框 / 数字框 ⇒ 放行给控件（打字不能触发判定！）
+        if self._focus_is_text_editor():
+            return False
         key = event.key()
         mods = event.modifiers()
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-            self._last_key_event = event
-            step = -1 if key == Qt.Key.Key_Left else 1
-            if self._annotate_mode() and not ctrl:
-                if self._focus_is_text_editor():
-                    return False       # 输入框自己处理光标移动 / spin 步进
-                self._nudge_current_point((0.1 if shift else 0.01) * step)
-            else:
-                if self._focus_is_text_editor():
-                    return False       # 窗起止 spin / 备注框：方向键归它们自己
-                self.move_record(step)
-            return True
-        if key == Qt.Key.Key_Z and ctrl:
-            if not self._annotate_mode():
-                return False
-            if self._focus_is_text_editor():
-                return False           # 文本框原生撤销优先
-            self._last_key_event = event
-            self._undo_annotation()
-            return True
-        return False
+        action = self._resolve_key_action(key, ctrl, shift)
+        if action is None:
+            return False
+        # 真正消费（return True）之前才记 event —— 免得没吃掉的按键被当成"处理过"
+        self._last_key_event = event
+        try:
+            action()
+        finally:
+            self._last_key_event = None
+        return True
 
     # ---- 模式切换 ----
     def _on_mode_changed(self, idx: int) -> None:
@@ -1258,26 +1324,43 @@ class MainWindow(QMainWindow):
         rec = self.current
         if rec is None:
             return
-        stack = self._anno_undo.setdefault(rec.id, [])
+        # ⚠ 撤销栈的键与标注库一致（长血缘 record_id），别用 catalog 的短 id
+        key = self._anno_key(rec)
+        stack = self._anno_undo.setdefault(key, [])
         if stack and stack[-1]["tag"] == tag and tag in _ANNO_COALESCE_TAGS:
             return           # 同类连续改动合并成一步（保留最早的快照）
         stack.append({
             "tag": tag,
             "draft": self.annotate_panel.snapshot(),
-            "stored": self.anno_store.latest_for(self._anno_key(rec)),
+            "stored": self.anno_store.latest_for(key),
         })
         if len(stack) > 200:
             stack.pop(0)
 
     @staticmethod
     def _same_annotation(a, b) -> bool:
+        """两条标注是否**完全**一样（排除时间戳/id）。
+
+        ⚠ 必须全字段比：只比一部分的话，改了「记录级质量 / 拆分置信度 / 派生窗」
+        之后按 Ctrl+Z，库不会回滚 ⇒ 面板草稿和库里对不上。
+        """
         if a is None or b is None:
             return a is None and b is None
-        return (a.label_type == b.label_type and a.t_fast == b.t_fast
-                and a.t_slow == b.t_slow
+
+        def _f(v):
+            return None if v is None else round(float(v), 6)
+
+        return (a.label_type == b.label_type
+                and _f(a.t_fast) == _f(b.t_fast)
+                and _f(a.t_slow) == _f(b.t_slow)
+                and _f(a.win_start) == _f(b.win_start)
+                and _f(a.win_end) == _f(b.win_end)
                 and a.decision == b.decision
-                and a.confidence == b.confidence
-                and (a.note or "") == (b.note or ""))
+                and _f(a.confidence) == _f(b.confidence)
+                and (a.quality_label or "") == (b.quality_label or "")
+                and _f(a.split_confidence) == _f(b.split_confidence)
+                and (a.note or "") == (b.note or "")
+                and bool(a.null_flag) == bool(b.null_flag))
 
     # ---- 保存 / 清除 / 撤销 ----
     def _save_annotation(self) -> None:
@@ -1369,7 +1452,7 @@ class MainWindow(QMainWindow):
         rec = self.current
         if rec is None:
             return
-        stack = self._anno_undo.get(rec.id) or []
+        stack = self._anno_undo.get(self._anno_key(rec)) or []
         if not stack:
             self.status_left.setText("没有可撤销的标注操作")
             return
@@ -1399,11 +1482,13 @@ class MainWindow(QMainWindow):
     def _update_row_annotation(self, rec) -> None:
         """刷新该记录行「标注」列的 ✓/—（键用长血缘 record_id，行用短 id 定位）。"""
         record_id = rec.id
-        row = None
-        for i, rid in enumerate(getattr(self, "_row_ids", []) or []):
-            if rid == record_id:
-                row = i
-                break
+        row = getattr(self, "_row_index", {}).get(record_id)
+        if row is None:
+            # 兜底：行索引还没建（单条 SAC 直接插入时）⇒ 线性找一次
+            for i, rid in enumerate(getattr(self, "_row_ids", []) or []):
+                if rid == record_id:
+                    row = i
+                    break
         if row is None:
             return
         item = self.table.item(row, 9)
@@ -1528,8 +1613,9 @@ class MainWindow(QMainWindow):
         if not sac:
             return 0
         prefix = str(Path(sac).parent)
+        # ⚠ 别用 startswith：/…/BAS 会把 /…/BAS-2 也算进来 ⇒ 改成「父目录相等」
         rows = [r for r in self.anno_store.export_rows()
-                if str(r.get("sac_path") or "").startswith(prefix)]
+                if str(Path(str(r.get("sac_path") or "")).parent) == prefix]
         return write_table(rows, path, fmt=fmt)
 
     def export_annotation_rows(self, path: str | Path, fmt: str = "csv",
@@ -1773,18 +1859,23 @@ class MainWindow(QMainWindow):
 
         def rank(m):
             q = m.quality or {}
-            grade = (m.grade or "")[:1].upper()
+            # ⚠ 历史 .res 行的 quality 里可能没有 dfast_deg ⇒ 回退用 dphi（老口径）
+            raw_d = q.get("dfast_deg")
+            if raw_d is None:
+                raw_d = q.get("dphi")
             try:
-                snr = float(q.get("snr")) if q.get("snr") is not None else -1.0
+                dfast = float(raw_d) if raw_d is not None else None
             except (TypeError, ValueError):
-                snr = -1.0
-            try:
-                dfast = abs(float(q.get("dfast_deg"))) if q.get("dfast_deg") is not None else 999.0
-            except (TypeError, ValueError):
-                dfast = 999.0
+                dfast = None
+            # 用 core 的共享排序键（生产重选规则：A/B 同级 → SNR 最大 → |Dfast| 最小）
+            # ⚠ 缺 |Dfast| 时当成"最差"（999°），core 的默认值 0 会被当成"最好"
+            is_ab, snr, neg_dfast = mfast_row_rank({
+                "grade": m.grade or "",
+                "snr": q.get("snr"),
+                "dfast_deg": 999.0 if dfast is None else abs(dfast),
+            })
             has_fs = 1 if (m.artifacts or {}).get("fast") is not None else 0
-            return (has_fs, -self._GRADE_ORDER_UI.get(grade, 5), snr, -dfast,
-                    m.created_at or "")
+            return (is_ab, snr, neg_dfast, has_fs, m.created_at or "")
 
         return max(rows, key=rank)
 
@@ -1799,7 +1890,7 @@ class MainWindow(QMainWindow):
         wins = []
         if meas is not None and getattr(meas, "artifacts", None):
             wins = meas.artifacts.get("mfast_windows") or []
-        # 同一条记录若已有多条测量，取第一条带窗的（通常是 MFAST）
+        # 画的是**当前选中那条**测量的 MFAST 自选窗（不是"第一条带窗的"）
         if not wins and meas is None:
             self.wave_panel.clear_mfast_windows()
             return
@@ -1857,13 +1948,19 @@ class MainWindow(QMainWindow):
         row = self.table.currentRow()
         if row < 0:
             row = 0
-        for _ in range(len(self._row_ids)):
-            row = (row + step) % len(self._row_ids)
+        n = len(self._row_ids)
+        for _ in range(n):
+            row = (row + step) % n
+            # ⚠ 跳过被过滤/去重隐藏的行：不然 ←/→ 会切到表格里看不见的记录
+            if self.table.isRowHidden(row):
+                continue
             if not next_pending:
                 break
             rec = self.rec_by_id.get(self._row_ids[row])
             if rec is not None and rec.id not in self.reviews:
                 break
+        else:
+            return          # 一条可见行都没有 ⇒ 不动
         self.table.selectRow(row)
 
     # ==================================================================
@@ -2081,35 +2178,40 @@ class MainWindow(QMainWindow):
         by_group: dict[tuple[str, str, str], list] = {}
         for it in items:
             by_group.setdefault(it.group_key, []).append(it)
-        for row, rid in enumerate(self._row_ids):
-            item = self.table.item(row, 0)
-            if item is None:
-                continue
-            q = by_id.get(rid)
-            if q is None:
-                item.setToolTip("")
-                continue
-            bits = []
-            for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt",
-                        "_flags", "_priority"):
-                if q.row.get(key):
-                    bits.append(f"{key}={q.row[key]}")
-            if not bits:
-                # 审核表（如 review_index.tsv）列名不同 ⇒ 退到通用字段
-                for key, label in (("grade", "评级"), ("phi_deg", "φ"), ("dt_s", "δt"),
-                                   ("phi_err_deg", "φ误差"), ("dt_err_s", "δt误差"),
-                                   ("snr", "SNR"), ("anginc_deg", "入射角"),
-                                   ("panel_match", "拼版"), ("page", "页"),
-                                   ("status", "状态"), ("seg", "段")):
+        # 8341 行逐个 setToolTip ⇒ 关掉刷新，最后统一开（否则一行一次重绘）
+        self.table.setUpdatesEnabled(False)
+        try:
+            for row, rid in enumerate(self._row_ids):
+                item = self.table.item(row, 0)
+                if item is None:
+                    continue
+                q = by_id.get(rid)
+                if q is None:
+                    item.setToolTip("")
+                    continue
+                bits = []
+                for key in ("phi_cluster", "dt_cluster", "mfast_phi", "mfast_dt",
+                            "_flags", "_priority"):
                     if q.row.get(key):
-                        bits.append(f"{label}={q.row[key]}")
-            siblings = by_group.get(q.group_key, [])
-            if len(siblings) > 1:
-                phis = [f"{s.lineage}:φ{s.row.get('phi_cluster', '') or s.row.get('phi_deg', '')}"
-                        f"/dt{s.row.get('dt_cluster', '') or s.row.get('dt_s', '')}"
-                        for s in siblings]
-                bits.append(f"同事件 {len(siblings)} 条血缘: " + ",".join(phis))
-            item.setToolTip("队列：" + "  ".join(bits))
+                        bits.append(f"{key}={q.row[key]}")
+                if not bits:
+                    # 审核表（如 review_index.tsv）列名不同 ⇒ 退到通用字段
+                    for key, label in (("grade", "评级"), ("phi_deg", "φ"), ("dt_s", "δt"),
+                                       ("phi_err_deg", "φ误差"), ("dt_err_s", "δt误差"),
+                                       ("snr", "SNR"), ("anginc_deg", "入射角"),
+                                       ("panel_match", "拼版"), ("page", "页"),
+                                       ("status", "状态"), ("seg", "段")):
+                        if q.row.get(key):
+                            bits.append(f"{label}={q.row[key]}")
+                siblings = by_group.get(q.group_key, [])
+                if len(siblings) > 1:
+                    phis = [f"{s.lineage}:φ{s.row.get('phi_cluster', '') or s.row.get('phi_deg', '')}"
+                            f"/dt{s.row.get('dt_cluster', '') or s.row.get('dt_s', '')}"
+                            for s in siblings]
+                    bits.append(f"同事件 {len(siblings)} 条血缘: " + ",".join(phis))
+                item.setToolTip("队列：" + "  ".join(bits))
+        finally:
+            self.table.setUpdatesEnabled(True)
         self._apply_filter()
         self._refresh_stats()
         self.status_left.setText(
@@ -2177,19 +2279,50 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self, "关于 / 快捷键",
             f"{APP_NAME} {APP_VERSION}\n\n"
-            "快捷键：\n"
+            "快捷键（测量模式）：\n"
             "  Space   测量\n"
             "  1 / P   合格\n"
-            "  2 / F   不合格\n"
+            "  2       不合格\n"
             "  3 / U   待复核\n"
             "  ← →     上一条 / 下一条\n"
             "  W       聚焦测量窗\n"
-            "  R       重置缩放\n\n"
+            "  R       重置缩放\n"
+            "  Ctrl+M  用 MFAST 重测当前记录\n\n"
+            "快捷键（标注模式）：\n"
+            "  ← →     微调当前标注点 ±0.01 s（Shift ±0.1 s）\n"
+            "  Ctrl+←→ 仍然切记录\n"
+            "  F       切换待标点（A 快波起跳 / B 慢波起跳）\n"
+            "  Space   不触发测量\n"
+            "  Ctrl+Z  撤销上一步标注操作\n"
+            "  （鼠标：左键单击设点，Shift+单击强制 B，Ctrl+单击强制 A）\n\n"
             "内核：MFAST 2.2（生产链）+ 快速 EV（Silver & Chan）；"
             "可通过 ~/.config/swsstudio/engines/ 放置外部内核（ENGINES=[...]）。")
         QTimer.singleShot(0, lambda: None)
 
+    def _stop_threads(self, timeout_ms: int = 3000) -> None:
+        """关窗前把后台线程停干净。
+
+        QThread 还活着而窗口被析构 ⇒ `QThread: Destroyed while thread is still running`
+        ⇒ 进程直接 abort（退出码 134）。所以必须先 requestInterruption + wait。
+        """
+        for name in ("_scan_thread", "_measure_thread"):
+            th = getattr(self, name, None)
+            if th is None:
+                continue
+            try:
+                th.requestInterruption()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if th.isRunning():
+                    th.wait(timeout_ms)
+            except Exception:  # noqa: BLE001
+                pass
+            setattr(self, name, None)
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        # ⚠ 先停线程：线程还活着而窗口被析构 ⇒ 直接 abort（退出码 134）
+        self._stop_threads()
         try:
             self._save_config(silent=True)
         except Exception:  # noqa: BLE001

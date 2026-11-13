@@ -280,3 +280,16 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - **`Ctrl+M` 重跑走 snrmax=2 的 shim**，所以重跑结果与表同口径；重跑完成后「测量」页签里会同时有
   「历史 .res」与「gradepick_fb」两类行（历史不会被覆盖，方便逐项对照）。
 - 表格 φ 列、测量页签 φ、状态栏 φ 三处**同一口径**，不会出现一处 −7.0、另一处 173.0。
+
+### 2.18 v0.12.0 的交互变化
+
+| 变化 | 说明 |
+|---|---|
+| **快捷键改为 app 级事件过滤器** | Space/1/P/2/3/U/F/W/R 不再是 QShortcut ⇒ **焦点在备注框/输入框/spin 里时不会触发测量或判定**（打字安全）。Ctrl+M 仍保留为 QShortcut |
+| **←/→ 跳过隐藏行** | 过滤/去重后被 `setRowHidden` 的行不再被选中；一条可见行都没有时清空当前记录（避免判定写到看不见的行） |
+| **标注列用长 id** | 「标注」列改为 `_anno_key(rec)`（`real_std_m95|…`）⇒ 重建表格后不再恒为「—」 |
+| **单/双击延迟 200 ms** | 波形上单击 = 落一个标注点，双击 = 设窗。200 ms 内收到双击则撤销那次单击（否则双击会多落一个点）。延迟值：`waveform_panel.CLICK_DELAY_MS` |
+| **标注模式双击不自动测量** | 标注模式下双击只改测量窗并提示，**不**触发自动 EV 测量（否则会同时跑测量 + 落点） |
+| **撤销比对全字段** | `label_type / t_fast / t_slow / win_start / win_end / decision / confidence / quality_label / split_confidence / note / null_flag` 全比 ⇒ 只改质量也能撤销 |
+| **margin 由已存窗反推** | 标注面板的 margin 不单独入库；切回一条标注时用 `t_fast − win_start` 反推回填（只有窗没有 onset 的历史标注反推不出 ⇒ 退回默认 0.10 s） |
+| **关窗安全** | 关闭时先中断并等待扫描/测量线程（原来会 `QThread: Destroyed while thread is still running` ⇒ SIGABRT） |

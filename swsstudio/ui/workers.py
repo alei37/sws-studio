@@ -1,18 +1,31 @@
 """后台测量线程：把（可能耗时的）内核测量放到 QThread，避免卡界面。"""
 from __future__ import annotations
 
+import threading
 import traceback
 
 from PySide6.QtCore import QThread, Signal
 
+# ⚠ import 必须放模块顶层：worker 线程里**首次** import 会撞 importlib 锁
+#   （Fatal Python error: Aborted）。catalog 已经会被 main_window 顶层 import，
+#   这里提前 import 只是保证「谁先起线程都行」。
+from ..core.catalog import scan_workspace
 from ..core.engines.base import Engine, MeasureRequest
 from ..core.models import Measurement
+
+
+class ScanCancelled(Exception):
+    """扫描被取消（关窗 / 请求切换）—— 不是错误，不弹提示。"""
 
 
 class MeasureThread(QThread):
     """执行一次 engine.measure(req)。
 
     约定：内核自身不抛异常；这里再兜一层，任何异常都转成 failed 信号。
+
+    取消：``requestInterruption()`` 会同时置位一个 :class:`threading.Event`，
+    并把它挂到 ``req.cancelled`` ⇒ 内核（EV/MFAST）能在测量中途真的停下来
+    （MFAST 一次最长 900 s，只靠 QThread 的 interruption 标志是停不下来的）。
     """
 
     ok = Signal(str, list)          # record_id, list[Measurement]
@@ -24,22 +37,46 @@ class MeasureThread(QThread):
         self.engine = engine
         self.req = req
         self.record_id = record_id
+        self._cancel_ev = threading.Event()
+        if req is not None:
+            # 内核通过 req.is_cancelled() 看到取消信号
+            req.cancelled = self.is_cancelled
+
+    def is_cancelled(self) -> bool:
+        """已请求取消？（QThread 标志 + 事件，两者任一成立即取消）"""
+        return self._cancel_ev.is_set() or self.isInterruptionRequested()
+
+    def requestInterruption(self) -> None:  # noqa: N802
+        """QThread.requestInterruption 的加强版：同时置位取消事件。"""
+        self._cancel_ev.set()
+        super().requestInterruption()
 
     def run(self) -> None:  # noqa: D401
         try:
+            if self.is_cancelled():
+                return              # 关窗前已取消：什么都不做
             self.req.progress = lambda frac, msg="": self.progress.emit(str(msg), float(frac))
             rows: list[Measurement] = self.engine.measure(self.req)
+            if self.is_cancelled():
+                return              # 窗口已关：别再往已销毁的窗口发结果
             if not rows:
                 rows = [self.engine.error_measurement(
                     self.req, RuntimeError("内核没有返回任何测量"), variant="")]
             self.ok.emit(self.record_id, rows)
         except Exception as exc:  # noqa: BLE001
+            if self.is_cancelled():
+                return
             tb = traceback.format_exc(limit=6)
             self.failed.emit(self.record_id, f"{type(exc).__name__}: {exc}\n{tb}")
 
 
 class ScanThread(QThread):
-    """扫描数据目录（可能几千条记录），结果回到 UI 线程。"""
+    """扫描数据目录（可能几千条记录），结果回到 UI 线程。
+
+    可取消：``requestInterruption()`` 之后，progress 回调里抛 :class:`ScanCancelled`
+    ⇒ ``scan_workspace`` 的 per-root try/except 会把这一根目录的**已扫部分**丢掉，
+    整个扫描提前结束（不给 UI 发 ok，UI 保持旧表）。
+    """
 
     ok = Signal(list, dict)         # list[Record], stats
     failed = Signal(str)
@@ -52,14 +89,24 @@ class ScanThread(QThread):
         self.mfast_root = mfast_root
         self.all_grades_tsv = all_grades_tsv
 
+    def _on_progress(self, n: int, total: int) -> None:
+        if self.isInterruptionRequested():
+            raise ScanCancelled("扫描已取消")
+        self.progress.emit(n, total)
+
     def run(self) -> None:  # noqa: D401
         try:
-            from ..core.catalog import scan_workspace
             records, stats = scan_workspace(
                 self.roots, self.mfast_root,
-                progress=lambda n, total: self.progress.emit(n, total),
+                progress=self._on_progress,
                 all_grades_tsv=self.all_grades_tsv,
             )
+            if self.isInterruptionRequested():
+                return              # 已取消：保持旧表，不覆盖
             self.ok.emit(records, stats)
+        except ScanCancelled:
+            return
         except Exception as exc:  # noqa: BLE001
+            if self.isInterruptionRequested():
+                return
             self.failed.emit(f"{type(exc).__name__}: {exc}")

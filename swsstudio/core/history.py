@@ -182,7 +182,8 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
         art["mfast_windows"] = [dict(
             wbeg=wbeg, wend=wend, band_lo=r.get("band_lo"), band_hi=r.get("band_hi"),
             phi=phi, dt_s=dt, grade=str(r.get("grade", "")).strip(),
-            snr=r.get("snr"), source="res",
+            snr=r.get("snr"), dfast_deg=r.get("dphi"),
+            source=str(r.get("source") or "res"),
         )]
         # ⚠ 来源不同，标签必须不同：resel = 生产口径（snrmax=2 重选，与生产表逐行一致），
         #   res = mfast_in 里 snrmax=3 的旧 .res（φ/δt 可能对不上表）。
@@ -193,7 +194,10 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             phi_deg=phi, dt_s=dt, window=(wbeg, wend),
             band=(float(r.get("band_lo") or 0.0), float(r.get("band_hi") or 0.0)),
             grade=str(r.get("grade", "")).strip(),
-            quality={"snr": r.get("snr"), "res_file": r.get("res_file"),
+            # ⚠ dfast_deg 必须带上：main_window 的「挑哪条显示」用 |Dfast| 最小做决胜，
+            #   历史行缺这个键 ⇒ 该规则恒失效（只剩 created_at 同秒的并列）。
+            quality={"snr": r.get("snr"), "dfast_deg": r.get("dphi"),
+                     "res_file": r.get("res_file"),
                      "lineage": r.get("lineage")},
             note=("历史 MFAST 结果（生产口径·重选 summ，未重跑）"
                   if r.get("source") == "resel" else

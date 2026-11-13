@@ -27,6 +27,7 @@ from swsstudio.core.annotation import (
     canonical_record_id,
     infer_lineage_dir,
     infer_period,
+    normalize_record_id,
     write_table,
 )
 
@@ -42,13 +43,15 @@ def test_label_constants_match_contract():
 
 
 def test_export_columns_match_v2_table():
+    # 23 列：record_id 后面插 record_id_short（短血缘 id，与 reviews/measurements 同口径）
     assert EXPORT_COLUMNS == [
-        "id", "record_id", "lineage", "period", "station", "event",
-        "basename", "sac_path", "s_pick", "label_type", "t_fast", "t_slow",
-        "win_start", "win_end", "decision", "confidence",
+        "id", "record_id", "record_id_short", "lineage", "period", "station",
+        "event", "basename", "sac_path", "s_pick", "label_type", "t_fast",
+        "t_slow", "win_start", "win_end", "decision", "confidence",
         "quality_label", "split_confidence", "annotator", "comment",
         "created_at", "updated_at",
     ]
+    assert len(EXPORT_COLUMNS) == 23
 
 
 # ---------------------------------------------------------------- 模型
@@ -117,9 +120,13 @@ def test_store_clear_appends_cleared_row(tmp_path: Path):
 
 def test_store_schema_has_contract_columns(tmp_path: Path):
     st = _store(tmp_path)
-    cols = [r["name"] for r in st.conn.execute("PRAGMA table_info(annotations)")]
-    # 库里列名是 note，导出列名叫 comment（训练侧约定），其余一一对应
-    assert cols == [("note" if c == "comment" else c) for c in EXPORT_COLUMNS]
+    cols = {r["name"] for r in st.conn.execute("PRAGMA table_info(annotations)")}
+    # 按列名取值，不绑死库内列序；库里列名是 note（导出叫 comment），
+    # record_id_short 是纯导出派生列 ⇒ 不建 DB 列
+    expect = {"note" if c == "comment" else c
+              for c in EXPORT_COLUMNS if c != "record_id_short"}
+    assert cols == expect
+    assert "record_id_short" not in cols
     st.close()
 
 
@@ -300,4 +307,93 @@ def test_quality_only_annotation_needs_no_points(tmp_path: Path):
     row = st.export_rows()[0]
     assert row["t_fast"] is None and row["win_start"] is None
     assert row["quality_label"] == "null"
+    st.close()
+
+
+# ---------------------------------------------------------------- v0.12.0 修复
+def test_window_best_explicit_window_wins_over_points():
+    """window_best：显式 win_start/win_end 优先，缺一才回退 t_fast/t_slow。"""
+    explicit = Annotation(label_type=LABEL_WINDOW, win_start=10.0, win_end=12.0,
+                          t_fast=99.0, t_slow=100.0)
+    assert explicit.derived_window(0.10) == pytest.approx((10.0, 12.0))
+    explicit.fill_window(0.10)               # 落库不能把显式窗抹掉
+    assert explicit.win_start == pytest.approx(10.0)
+    assert explicit.win_end == pytest.approx(12.0)
+    # 只有一个端点 ⇒ 视为没有显式窗，回退到两个点
+    half = Annotation(label_type=LABEL_WINDOW, win_start=10.0,
+                      t_fast=9.0, t_slow=9.5)
+    assert half.derived_window(0.10) == pytest.approx((9.0, 9.5))
+    # 两个点也没有 ⇒ 没有窗
+    assert Annotation(label_type=LABEL_WINDOW).derived_window(0.10) == (None, None)
+
+
+def test_confidence_out_of_range_is_dropped():
+    """点级 confidence 是 0–1 实数；越界（v1 的 1–5 口径）置空，不夹到边界。"""
+    assert Annotation(confidence=0.9).normalize().confidence == pytest.approx(0.9)
+    assert Annotation(confidence=0.0).normalize().confidence == pytest.approx(0.0)
+    assert Annotation(confidence=1.5).normalize().confidence is None
+    assert Annotation(confidence=5).normalize().confidence is None      # v1 档位
+    assert Annotation(confidence=-0.1).normalize().confidence is None
+    assert Annotation(confidence="high").normalize().confidence is None
+
+
+def test_clear_on_never_annotated_record_inserts_nothing(tmp_path: Path):
+    """没标过的记录调用 clear()：不插空行、库里仍是 0 行。"""
+    st = _store(tmp_path)
+    assert st.clear("never-seen", annotator="ljl") == 0
+    assert st.count() == 0
+    assert st.all() == []
+    st.close()
+
+
+def test_normalize_record_id_strips_std_m95_suffix():
+    assert normalize_record_id("real_std_m95|p1+2|BAS|2023.334.16.24.BAS") == \
+        "real|p1+2|BAS|2023.334.16.24.BAS"
+    assert normalize_record_id("nlloc_std_m95|p5|BAS|x") == "nlloc|p5|BAS|x"
+    assert normalize_record_id("velest_std|p1+2|BAS|x") == "velest|p1+2|BAS|x"
+    # 本来就没有后缀 / 不是规范 id ⇒ 原样
+    assert normalize_record_id("real|p1+2|BAS|x") == "real|p1+2|BAS|x"
+    assert normalize_record_id("na|na|BAS|x") == "na|na|BAS|x"
+    assert normalize_record_id("") == ""
+    assert normalize_record_id("裸串") == "裸串"
+
+
+def test_export_row_has_record_id_short_column(tmp_path: Path):
+    """record_id_short 是派生列：长 id → 短 id，导出 CSV 里也有这一列。"""
+    st = _store(tmp_path)
+    st.add(Annotation(record_id=f"{LINEAGE_DIR}|p1+2|BAS|{BASENAME}", station="BAS"))
+    row = st.export_rows()[0]
+    assert row["record_id"] == f"{LINEAGE_DIR}|p1+2|BAS|{BASENAME}"
+    assert row["record_id_short"] == f"real|p1+2|BAS|{BASENAME}"
+    out = tmp_path / "a.csv"
+    st.export_csv(out)
+    with out.open(encoding="utf-8-sig", newline="") as fh:
+        rd = csv.DictReader(fh)
+        assert rd.fieldnames == EXPORT_COLUMNS
+        rows = list(rd)
+    assert rows[0]["record_id_short"] == f"real|p1+2|BAS|{BASENAME}"
+    st.close()
+
+
+def test_migration_tightens_nullable_record_id_and_keeps_rows(tmp_path: Path):
+    """老库 record_id 是 nullable ⇒ 迁移后收紧成 NOT NULL，老行不丢。"""
+    import sqlite3
+    db = tmp_path / "old_v2.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("""CREATE TABLE annotations (
+        id INTEGER PRIMARY KEY, record_id TEXT, lineage TEXT, period TEXT,
+        station TEXT, event TEXT, basename TEXT, sac_path TEXT, s_pick REAL,
+        label_type TEXT, t_fast REAL, t_slow REAL, win_start REAL, win_end REAL,
+        decision TEXT, confidence REAL, annotator TEXT, note TEXT,
+        created_at TEXT, updated_at TEXT)""")
+    conn.execute("INSERT INTO annotations (record_id, lineage, t_fast, note) "
+                 "VALUES (NULL, 'x', 1.0, '旧行')")
+    conn.commit()
+    conn.close()
+    st = AnnotationStore(db)
+    info = {r["name"]: r["notnull"] for r in st.conn.execute(
+        "PRAGMA table_info(annotations)")}
+    assert info["record_id"] == 1               # NOT NULL
+    assert st.count() == 1                      # 老行还在
+    assert st.all()[0].note == "旧行"
     st.close()

@@ -533,3 +533,127 @@ def test_history_mfast_skips_auto_ev(win, tmp_path: Path):
     win.auto_ev_check.setChecked(True)
     win._auto_measure()
     assert win._measure_thread is None, "有历史结果时不该启动 EV 线程"
+
+
+# ==================================================================
+# v0.12.0 修复回归（UI 层审查条目）
+# ==================================================================
+class _FakeSceneEv:
+    """够用的 QGraphicsSceneMouseEvent 替身（只给面板用到的几个方法）。"""
+
+    def __init__(self, pos, double: bool = False,
+                 mods=Qt.KeyboardModifier.NoModifier):
+        self._pos = pos
+        self._double = double
+        self._mods = mods
+
+    def double(self) -> bool:
+        return self._double
+
+    def button(self):
+        return Qt.MouseButton.LeftButton
+
+    def scenePos(self):
+        return self._pos
+
+    def modifiers(self):
+        return self._mods
+
+
+def test_annotation_column_survives_table_rebuild(win):
+    """重建表格后「标注」列仍是 ✓（之前用短 id 查库 ⇒ 恒为「—」）。"""
+    _enter_annotate(win)
+    rec = win.current
+    win.annotate_panel.set_point("A", 1.0)
+    win.annotate_panel.set_point("B", 2.0)
+    win._save_annotation()
+    win._populate_table()
+    row = win._row_ids.index(rec.id)
+    assert win.table.item(row, 9).text() == "✓"
+
+
+def test_annotate_mode_double_click_does_not_auto_measure(win):
+    """标注模式双击只改窗，**不**触发自动测量。"""
+    calls: list[int] = []
+    win._schedule_auto_measure = lambda *a, **k: calls.append(1)  # type: ignore[assignment]
+    _enter_annotate(win)
+    win._on_double_click_set(3.0, "start")
+    assert calls == [], "标注模式双击不该自动测量"
+    win.mode_combo.setCurrentIndex(0)
+    win._on_double_click_set(3.0, "start")
+    assert calls == [1], "测量模式双击仍然要自动测量"
+
+
+def test_double_click_does_not_emit_extra_single_click(win):
+    """双击不能顺手多落一个标注点（单击延迟 200 ms，双击时取消）。"""
+    from PySide6.QtCore import QPointF
+
+    hits: list[float] = []
+    win.wave_panel.clickedAt.connect(hits.append)
+    vb = win.wave_panel.plots["e"].vb
+    pos = vb.mapViewToScene(QPointF(12.0, 0.0))
+    # 先来一次单击（延迟未到）
+    win.wave_panel._on_scene_clicked_single(_FakeSceneEv(pos))
+    assert hits == []
+    # 紧接着双击 ⇒ 取消那次待发的单击
+    win.wave_panel._on_scene_clicked(_FakeSceneEv(pos, double=True))
+    assert win.wave_panel._pending_click is None
+    win.wave_panel._emit_pending_click()
+    assert hits == [], "双击后不该再补一个单击（会多落一个 A/B 点）"
+
+
+def test_single_click_is_delayed_then_emitted(win):
+    """单击延迟到期后才发 clickedAt（延迟判定）。"""
+    from PySide6.QtCore import QPointF
+
+    hits: list[float] = []
+    win.wave_panel.clickedAt.connect(hits.append)
+    vb = win.wave_panel.plots["e"].vb
+    pos = vb.mapViewToScene(QPointF(9.0, 0.0))
+    win.wave_panel._on_scene_clicked_single(_FakeSceneEv(pos))
+    assert hits == [], "单击不能立刻发（要等双击判定）"
+    win.wave_panel._emit_pending_click()
+    assert len(hits) == 1
+
+
+def test_same_annotation_compares_all_fields(win):
+    """_same_annotation 必须比全字段（否则撤销不回滚「记录级质量」等）。"""
+    from swsstudio.core.annotation import Annotation
+
+    a = Annotation(record_id="x", label_type=LABEL_FAST_SLOW, t_fast=1.0, t_slow=2.0,
+                   decision="ok", confidence=0.6, quality_label="A", split_confidence=0.5,
+                   note="n")
+    b = Annotation(record_id="x", label_type=LABEL_FAST_SLOW, t_fast=1.0, t_slow=2.0,
+                   decision="ok", confidence=0.6, quality_label="B", split_confidence=0.5,
+                   note="n")
+    assert MainWindow._same_annotation(a, a) is True
+    assert MainWindow._same_annotation(a, b) is False, "quality_label 变了必须判为不同"
+    c = Annotation(record_id="x", label_type=LABEL_FAST_SLOW, t_fast=1.0, t_slow=2.0,
+                   decision="ok", confidence=0.6, quality_label="A", split_confidence=0.9,
+                   note="n")
+    assert MainWindow._same_annotation(a, c) is False, "split_confidence 变了必须判为不同"
+
+
+def test_margin_backfilled_from_stored_annotation(win):
+    """core 库里没有 margin 字段 ⇒ 载入已有标注时从已存窗反推回填。"""
+    _enter_annotate(win)
+    rec = win.current
+    win.annotate_panel.set_point("A", 5.0)
+    win.annotate_panel.set_point("B", 6.0)
+    win.annotate_panel.margin_spin.setValue(0.25)
+    win._save_annotation()
+    row = win._row_ids.index(rec.id)
+    other = 1 if row == 0 else 0
+    win.table.selectRow(other)      # 切走
+    win.table.selectRow(row)        # 切回 ⇒ 自动载入已有标注
+    assert win.annotate_panel.margin_spin.value() == pytest.approx(0.25, abs=1e-6)
+    assert "反推" in win.annotate_panel.margin_hint.text()
+
+
+def test_undo_stack_keyed_by_canonical_record_id(win):
+    """撤销栈用规范长 id（和标注库一致），不能混用 catalog 短 id。"""
+    _enter_annotate(win)
+    rec = win.current
+    win.annotate_panel.set_point("A", 1.0)
+    win._save_annotation()
+    assert win._anno_key(rec) in win._anno_undo

@@ -34,6 +34,8 @@ ENGINE_ID = "ev_fast"
 def _scan_phi_lag(fast: np.ndarray, slow: np.ndarray, maxlag: int) -> np.ndarray:
     """返回归一化 λ2 面，shape (n_phi, maxlag+1)（越小越接近线偏振）。"""
     n_phi, nw = fast.shape
+    # ⚠ 防越界：lag 必须 < 窗长，否则 cs_s[:, lag] 越界（子窗比 maxlag 短时必炸）。
+    maxlag = max(0, min(int(maxlag), nw - 1))
     cs_f = np.concatenate([np.zeros((n_phi, 1)), np.cumsum(fast * fast, axis=1)], axis=1)
     cs_s = np.concatenate([np.zeros((n_phi, 1)), np.cumsum(slow * slow, axis=1)], axis=1)
     surf = np.empty((n_phi, maxlag + 1), dtype=float)
@@ -44,7 +46,8 @@ def _scan_phi_lag(fast: np.ndarray, slow: np.ndarray, maxlag: int) -> np.ndarray
         r = np.einsum("ij,ij->i", fast[:, :m], slow[:, lag:])
         lam2 = 0.5 * (a + c) - 0.5 * np.sqrt(np.maximum((a - c) ** 2 + 4.0 * r * r, 0.0))
         denom = 0.5 * (a + c)
-        surf[:, lag] = np.where(denom > 1e-12, lam2 / denom, 1.0)
+        # ⚠ 别先除后选（0/0 会刷 RuntimeWarning: invalid value encountered in divide）
+        surf[:, lag] = np.divide(lam2, denom, out=np.ones_like(lam2), where=denom > 1e-12)
     return surf
 
 
@@ -122,8 +125,17 @@ class FastEVEngine(Engine):
         ew, nw = e[i0:i1], n[i0:i1]
         if ew.size < 20:
             raise ValueError("窗口太短（<20 采样）")
-        maxlag = max(1, int(round(float(req.tlag_max) * wf.fs)))
-        maxlag = min(maxlag, ew.size - 1)
+        # ⚠ δt 的可分辨性：lag 越大，重叠样点越少 ⇒ λ2 面在重叠极少处系统性偏低
+        #   ⇒ argmin 会被顶到 tlag_max（伪分裂，status 仍是 ok）。
+        #   ⇒ 强制保留 min_overlap 个重叠样点；不够就报错，而不是给一个假 δt。
+        maxlag_req = max(1, int(round(float(req.tlag_max) * wf.fs)))
+        min_overlap = max(20, int(round(0.25 * ew.size)))
+        maxlag = min(maxlag_req, ew.size - min_overlap)
+        if maxlag < 1:
+            raise ValueError(
+                f"窗太短，无法分辨 tlag_max={req.tlag_max}s："
+                f"窗长 {ew.size / wf.fs:.2f}s 至少要 {2 * float(req.tlag_max):.2f}s")
+        underdetermined = maxlag < maxlag_req
         phi_step = float(req.options.get("phi_step", 1.0))
         req.report(0.2, "扫描 φ–δ 面")
         core = _measure_core(ew, nw, wf.fs, phi_step, maxlag)
@@ -137,7 +149,12 @@ class FastEVEngine(Engine):
             "rel_min": core["rel_min"],
             "rect_before": float(rectilinearity(ew, nw)),
             "rect_after": float(rectilinearity(e_rec, n_rec)),
+            "snr_kind": "raw_rms",          # EV 的 SNR 是**未滤波**原始分量的 RMS 比
         }
+        if underdetermined:
+            # tlag_max 被窗长截断 ⇒ δt 可能顶到上限（不是真分裂）
+            q["underdetermined"] = 1.0
+            q["tlag_max_effective_s"] = float(maxlag / wf.fs)
         snr = snr_estimate(wf.e, wf.n, wf.z, wf.fs, req.options.get("s_pick") or wf.sac_meta.get("t5"),
                            wf.t0)
         if snr is not None:
@@ -151,7 +168,13 @@ class FastEVEngine(Engine):
             b = a + int(frac * nw_len)
             if b - a < 20:
                 continue
-            c2 = _measure_core(ew[a:b], nw[a:b], wf.fs, max(2.0, phi_step), maxlag)
+            # ⚠ 子窗比整窗短 ⇒ maxlag 必须按子窗重算（原来沿用整窗的 ⇒ 越界 IndexError）
+            sub_size = b - a
+            sub_min_overlap = max(20, int(round(0.25 * sub_size)))
+            sub_maxlag = min(maxlag, sub_size - sub_min_overlap)
+            if sub_maxlag < 1:
+                continue
+            c2 = _measure_core(ew[a:b], nw[a:b], wf.fs, max(2.0, phi_step), sub_maxlag)
             stab_phi.append(c2["phi"])
             stab_dt.append(c2["dt"])
         if len(stab_phi) >= 2:

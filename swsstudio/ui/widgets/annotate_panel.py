@@ -14,7 +14,7 @@
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QGridLayout,
@@ -77,6 +77,7 @@ class AnnotatePanel(QWidget):
         self._point_a: float | None = None
         self._point_b: float | None = None
         self._margin: float = DEFAULT_MARGIN_S
+        self._margin_from_store = False    # 当前 margin 是从已存标注反推出来的？
         self._confidence: float = DEFAULT_CONFIDENCE   # 0–1 实数（训练侧直接可用）
         self._note: str = ""
         self._decision: str = DECISION_OK
@@ -150,7 +151,9 @@ class AnnotatePanel(QWidget):
         self.conf_combo = QComboBox()
         for label, value in CONFIDENCE_LEVELS:
             self.conf_combo.addItem(f"{label}（{value:.1f}）", float(value))
-        self.conf_combo.setCurrentIndex(1)
+        # 默认档位跟着 core 的 DEFAULT_CONFIDENCE 走（别硬编码索引 1）
+        idx = self.conf_combo.findData(DEFAULT_CONFIDENCE)
+        self.conf_combo.setCurrentIndex(idx if idx >= 0 else self._conf_index(DEFAULT_CONFIDENCE))
         row3.addWidget(self.conf_combo)
         lay.addLayout(row3)
 
@@ -162,7 +165,7 @@ class AnnotatePanel(QWidget):
         row4 = QGridLayout()
         row4.addWidget(QLabel("备注"), 0, 0)
         self.note_edit = QLineEdit()
-        self.note_edit.setPlaceholderText("note（导出到 note 列）")
+        self.note_edit.setPlaceholderText("note（导出到 comment 列）")
         row4.addWidget(self.note_edit, 0, 1)
         lay.addLayout(row4)
 
@@ -272,6 +275,8 @@ class AnnotatePanel(QWidget):
                 self._decision = DECISION_OK
                 self._quality = ""
                 self._split_conf = None
+                self._margin = DEFAULT_MARGIN_S
+                self._margin_from_store = False
             else:
                 self._label_type = ann.label_type or LABEL_ONSET
                 self._point_a = ann.t_fast
@@ -282,6 +287,8 @@ class AnnotatePanel(QWidget):
                 self._decision = ann.decision or DECISION_OK
                 self._quality = ann.quality_label or ""
                 self._split_conf = ann.split_confidence
+                # core 库里没有 margin 字段 ⇒ 从已存窗反推（onset: win_start = t_fast − margin）
+                self._margin, self._margin_from_store = self._margin_from_annotation(ann)
             self._sync_widgets()
         finally:
             self._loading = False
@@ -290,6 +297,28 @@ class AnnotatePanel(QWidget):
         self._update_rel_label()
         self._update_status()
         self.draftChanged.emit()
+
+    def _margin_from_annotation(self, ann: Annotation | None) -> tuple[float, bool]:
+        """从已存标注反推 margin（core schema 不带 margin 字段）。
+
+        onset 类型：``win_start = t_fast − margin`` ⇒ ``margin = t_fast − win_start``；
+        其它类型 margin 不参与派生窗 ⇒ 用默认值。返回 (margin, 是否反推得来)。
+        """
+        default = float(DEFAULT_MARGIN_S)
+        if ann is None:
+            return default, False
+        if ann.label_type != LABEL_ONSET:
+            return default, False
+        if ann.win_start is None or ann.t_fast is None:
+            return default, False
+        try:
+            margin = float(ann.t_fast) - float(ann.win_start)
+        except (TypeError, ValueError):
+            return default, False
+        if margin < 0:
+            return default, False
+        hi = float(self.margin_spin.maximum())
+        return min(round(margin, 2), hi), True
 
     def current_annotation(self, record_id: str, annotator: str = "ljl") -> Annotation:
         """把草稿打包成 core 层的 Annotation（不落库）。"""
@@ -314,6 +343,7 @@ class AnnotatePanel(QWidget):
             "point_a": self._point_a,
             "point_b": self._point_b,
             "margin": self._margin,
+            "margin_from_store": self._margin_from_store,
             "confidence": self._confidence,
             "note": self._note,
             "decision": self._decision,
@@ -330,6 +360,7 @@ class AnnotatePanel(QWidget):
             self._point_a = snap.get("point_a")
             self._point_b = snap.get("point_b")
             self._margin = float(snap.get("margin", DEFAULT_MARGIN_S))
+            self._margin_from_store = bool(snap.get("margin_from_store", False))
             self._confidence = float(snap.get("confidence", DEFAULT_CONFIDENCE))
             self._note = snap.get("note", "")
             self._decision = snap.get("decision", DECISION_OK)
@@ -515,6 +546,8 @@ class AnnotatePanel(QWidget):
             return
         self.willChange.emit("margin")
         self._margin = float(value)
+        self._margin_from_store = False   # 用户改了 ⇒ 不再是「反推值」
+        self._update_margin_hint()
         self._update_status()
         self.draftChanged.emit()
 
@@ -570,6 +603,14 @@ class AnnotatePanel(QWidget):
         self.label_b.setText(f"{lb} (s)")
         # margin 只在 onset_fast_slow 参与派生窗计算
         self.margin_spin.setEnabled(self._label_type == LABEL_ONSET)
+        self._update_margin_hint()
+
+    def _update_margin_hint(self) -> None:
+        """margin 说明；如果是从已存标注反推出来的，标出来。"""
+        text = "margin 仅 onset_fast_slow 参与派生窗计算"
+        if self._margin_from_store:
+            text += f"；本条标注的 margin = {self._margin:.2f} s（由已存窗反推）"
+        self.margin_hint.setText(text)
 
     def _update_rel_label(self) -> None:
         parts = []

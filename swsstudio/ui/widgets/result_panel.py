@@ -27,6 +27,9 @@ FS_HINT_NODATA = "（空白：这条测量没有快/慢波分量 —— 测量�
 MOTION_HINT = "E–N 水平面；颜色由深到亮表示时间先后。校正后应接近线偏振（若单层假设成立）。"
 MOTION_HINT_EMPTY = "（空白：当前记录还没有成功的测量 —— 按 Space 测量，或等自动 EV 完成后显示）"
 
+#: 质点运动配色缓存（按唯一 RGB 值）—— 一个测量几千个点，别每次新建 QColor
+_COLOR_CACHE: dict[tuple[int, int, int], "pg.QtGui.QColor"] = {}
+
 
 def _style(plot: pg.PlotItem, xlabel: str = "", ylabel: str = "") -> None:
     plot.showGrid(x=True, y=True, alpha=0.1)
@@ -65,7 +68,15 @@ class MotionPlot(pg.PlotItem):
         e = np.asarray(e) / m
         n = np.asarray(n) / m
         frac = np.linspace(0.0, 1.0, len(e))
-        colors = [pg.mkColor(int(60 + 180 * f), int(170 - 90 * f), int(240 - 140 * f)) for f in frac]
+        # 颜色按**唯一色值**缓存：一条记录几千个点 ⇒ 不再每个采样点新建 QColor
+        colors = []
+        for f in frac:
+            rgb = (int(60 + 180 * f), int(170 - 90 * f), int(240 - 140 * f))
+            col = _COLOR_CACHE.get(rgb)
+            if col is None:
+                col = pg.mkColor(*rgb)
+                _COLOR_CACHE[rgb] = col
+            colors.append(col)
         self.scatter.setData(e, n, brushes=colors)
         self.curve.setData(e, n)
 
@@ -195,27 +206,39 @@ class ResultPanel(QWidget):
         self.table.setRowCount(0)
 
     def set_measurements(self, rows: list[Measurement]) -> None:
-        self.table.setRowCount(len(rows))
-        for i, m in enumerate(rows):
-            quality = m.quality or {}
-            qtxt = " ".join(f"{k}={quality[k]:.3g}" for k in ("rel_min", "rect_after", "snr")
-                            if k in quality)
-            if not qtxt and "snr" in quality:
-                qtxt = f"snr={quality['snr']:.3g}"
-            vals = [
-                m.engine, m.variant or m.mode, m.status,
-                "" if m.phi_deg is None else f"{m.phi_deg:.1f}",
-                "" if m.dt_s is None else f"{m.dt_s * 1000:.0f}",
-                m.grade or "",
-                qtxt,
-                "" if m.runtime_s is None else f"{m.runtime_s:.2f}",
-                (m.note or "")[:120],
-            ]
-            for j, v in enumerate(vals):
-                item = QTableWidgetItem(str(v))
-                if j == 2:
-                    item.setForeground(pg.mkColor(T.OK if m.is_ok else T.WARN))
-                self.table.setItem(i, j, item)
+        """填测量表（**差量更新**：复用已有行，只改变化的单元格）。"""
+        n = len(rows)
+        if self.table.rowCount() != n:
+            self.table.setRowCount(n)
+        self.table.setUpdatesEnabled(False)
+        try:
+            for i, m in enumerate(rows):
+                quality = m.quality or {}
+                qtxt = " ".join(f"{k}={quality[k]:.3g}" for k in ("rel_min", "rect_after", "snr")
+                                if k in quality)
+                if not qtxt and "snr" in quality:
+                    qtxt = f"snr={quality['snr']:.3g}"
+                vals = [
+                    m.engine, m.variant or m.mode, m.status,
+                    "" if m.phi_deg is None else f"{m.phi_deg:.1f}",
+                    "" if m.dt_s is None else f"{m.dt_s * 1000:.0f}",
+                    m.grade or "",
+                    qtxt,
+                    "" if m.runtime_s is None else f"{m.runtime_s:.2f}",
+                    (m.note or "")[:120],
+                ]
+                for j, v in enumerate(vals):
+                    item = self.table.item(i, j)
+                    if item is None:
+                        item = QTableWidgetItem()
+                        self.table.setItem(i, j, item)
+                    text = str(v)
+                    if item.text() != text:
+                        item.setText(text)
+                    if j == 2:
+                        item.setForeground(pg.mkColor(T.OK if m.is_ok else T.WARN))
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def _describe(self, m: Measurement) -> str:
         """一行说明「当前页签画的是谁的测量」。"""

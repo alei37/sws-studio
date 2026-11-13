@@ -50,15 +50,17 @@
 
 ---
 
-## 4. 导出字段（= `annotations` 表 20 列，定稿）
+## 4. 导出字段（= `annotations` 表 23 列，定稿）
 
-一行 = 一条记录的**最新**标注（`updated_at` 最大；`decision='cleared'` 的行不导出）。
-CSV `utf-8-sig`（Excel 友好），TSV 用 `\t`。
+一行 = 一条记录的**最新**标注（取 `ORDER BY updated_at DESC, id DESC` 的第一条；
+`decision='cleared'` 的行不导出）。
+CSV `utf-8-sig`（Excel 友好），TSV 用 `\t`（**utf-8 无 BOM**）。
 
 | 列 | 含义 |
 |---|---|
 | `id` | 自增主键（追加式，仅用于排序/排查） |
-| `record_id` | `<lineage>|<period>|<station>|<basename>`，lineage 带 `_std_m95`（如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`） |
+| `record_id` | **规范 id**：`<lineage>|<period>|<station>|<basename>`，lineage 带 `_std_m95`（如 `real_std_m95|p1+2|BAS|2023.334.16.24.BAS`） |
+| `record_id_short` | **短 id**（血缘段剥掉 `_std_m95`，如 `real|p1+2|BAS|2023.334.16.24.BAS`）—— 与 `reviews`/`measurements` 表的 id 同一口径，**两边 join 用它**；纯导出派生列，库里不存 |
 | `lineage` | 长血缘目录名（`real_std_m95` / `nlloc_std_m95` / `velest_std_m95` / `single`） |
 | `period` | `p1+2` / `p3+4` / `p5`（读不到填 `na`） |
 | `station` | 台站码，如 `BAS` |
@@ -89,7 +91,7 @@ CSV `utf-8-sig`（Excel 友好），TSV 用 `\t`。
 
 `split_confidence`：1–5 整数，表示「这条记录能测出可靠分裂」的主观把握（5 最高）；留空=未判。
 记录级标签与起跳点标注**独立**：可以只标质量不标点（此时 `t_fast`/`win_start` 为空），
-导出仍是**每条记录一行**（取 `updated_at` 最新）。
+导出仍是**每条记录一行**（取 `ORDER BY updated_at DESC, id DESC` 的第一条）。
 
 > **默认测量窗 = S−0.5 … S+0.9（1.4 s）**。不要用文献里的 0.5 s 窗：本数据上 0.5 s 窗 δt 饱和 24–29 %、
 > φ 与 1.5 s 窗差 36–38°；最优固定窗是 1.25 s，MFAST 自己选的窗几何是 S−1.1 … S+0.69（中位长 1.64 s）。
@@ -119,11 +121,15 @@ nulls = df[df.decision == "null"]                 # null 头单独一批
 
 切训练/验证**按事件（`event` 或 `basename`）分组**，不要按记录 —— 同事件不同台波形高度相似。
 
+与 `reviews` / `measurements` 表 join 时用 **`record_id_short`**（短 id）——
+`record_id` 是带 `_std_m95` 的规范 id，两边口径不同。
+
 ---
 
 ## 5. 与测量/判定的关系
 
-- 标注（`annotations`）：**训练标签**，追加式 —— 同一记录可有多行历史，取 `updated_at` 最新。
+- 标注（`annotations`）：**训练标签**，追加式 —— 同一记录可有多行历史，
+  取 `ORDER BY updated_at DESC, id DESC` 的第一条（`updated_at` 只到秒，同秒多条靠 `id` 兜底）。
 - 测量（`measurements`）：引擎测量结果（每测一次一行），与标注**互不干扰**；
   标注**不写** `measurements` 表。
 - 判定（`reviews`）：人眼筛查结论（合格/不合格/待复核），与标注独立。

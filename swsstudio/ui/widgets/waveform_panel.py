@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QTimer, Qt, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ...core.models import Waveform
 from .. import theme as T
+
+#: 单击/双击判定的等待时间（ms）：单击先等这么久，没等到双击才发 clickedAt
+CLICK_DELAY_MS = 200
+
 
 def _rgb(color: str) -> tuple[int, int, int]:
     """'#rrggbb' → (r, g, b)。"""
@@ -39,6 +43,13 @@ class WaveformPanel(QWidget):
         self.last_click_modifiers: int = 0
         self._anno_a: float | None = None
         self._anno_b: float | None = None
+        # 单击/双击判定：单击先按住不发，等 CLICK_DELAY_MS 没等到双击再发
+        # （否则双击会先落一个 A 点、再改测量窗 —— 标注模式里多出一个点）。
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(CLICK_DELAY_MS)
+        self._click_timer.timeout.connect(self._emit_pending_click)
+        self._pending_click: tuple[float, int] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -202,6 +213,10 @@ class WaveformPanel(QWidget):
         if x is None:
             return
         mods = ev.modifiers()
+        # 双击也要更新修饰键（否则 Shift/Ctrl+双击读到的是上一次单击的旧值）
+        self.last_click_modifiers = int(getattr(mods, "value", mods))
+        # 双击 ⇒ 取消那次待发的单击（不多落一个标注点）
+        self._cancel_pending_click()
         if mods & Qt.KeyboardModifier.ShiftModifier:
             which = "end"
         elif mods & Qt.KeyboardModifier.ControlModifier:
@@ -212,7 +227,11 @@ class WaveformPanel(QWidget):
         self.doubleClickSet.emit(x, which)
 
     def _on_scene_clicked_single(self, ev) -> None:
-        """场景级左键单击 → 换算成时间 → 发 clickedAt（标注模式用）。"""
+        """场景级左键单击 → 换算成时间 → 发 clickedAt（标注模式用）。
+
+        单击先**延迟** CLICK_DELAY_MS 再发：万一用户是在双击，就取消这次单击
+        （双击要改测量窗，不能顺手多落一个 A/B 点）。
+        """
         if self._wf is None:
             return
         try:
@@ -225,10 +244,27 @@ class WaveformPanel(QWidget):
             return
         try:
             mods = ev.modifiers()
-            self.last_click_modifiers = int(getattr(mods, "value", mods))
+            mod_bits = int(getattr(mods, "value", mods))
         except Exception:  # noqa: BLE001
-            self.last_click_modifiers = 0
+            mod_bits = 0
+        self.last_click_modifiers = mod_bits
+        self._pending_click = (x, mod_bits)
+        self._click_timer.start()
+
+    def _emit_pending_click(self) -> None:
+        """延迟到期的单击 → 发 clickedAt。"""
+        pending = self._pending_click
+        self._pending_click = None
+        if pending is None:
+            return
+        x, mod_bits = pending
+        self.last_click_modifiers = mod_bits
         self.clickedAt.emit(x)
+
+    def _cancel_pending_click(self) -> None:
+        """取消待发的单击（双击 / 清空波形时）。"""
+        self._click_timer.stop()
+        self._pending_click = None
 
     # ------------------------------------------------------------------
     def set_waveform(self, wf: Waveform, s_pick: float | None = None,
@@ -324,6 +360,7 @@ class WaveformPanel(QWidget):
 
     def clear(self) -> None:
         self._wf = None
+        self._cancel_pending_click()
         for comp in self.curves:
             self.curves[comp].setData([], [])
         self.clear_annotation()

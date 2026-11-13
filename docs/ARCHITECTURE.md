@@ -262,7 +262,7 @@ class MyEngine(Engine):
   另带 v1 兼容属性 `point_a/point_b/null_flag`）+ `normalize() / derived_window(margin) /
   fill_window(margin) / to_row()`；`AnnotationStore`（同库 `annotations` 表，**追加式**
   `add/clear/get/all/latest_for/latest_by_record/count`，v1 库自动 `RENAME TO annotations_v1` 留档）；
-  `write_table(rows, path, fmt)`（csv 用 utf-8-sig / tsv）+ `EXPORT_COLUMNS`（20 列）
+  `write_table(rows, path, fmt)`（csv 用 utf-8-sig / tsv）+ `EXPORT_COLUMNS`（23 列，含派生的 `record_id_short`）
   + `canonical_record_id / infer_lineage_dir / infer_period`（从 SAC 路径重建长血缘 id）。
   口径见 [ANNOTATION_CONTRACT.md](ANNOTATION_CONTRACT.md) §6。
 - **UI 层**：`ui/widgets/annotate_panel.py`（纯展示 + 信号 `draftChanged / willChange /
@@ -276,7 +276,7 @@ class MyEngine(Engine):
   `load_single_sac/open_single_sac`、`export_annotation_rows/export_annotation_table/
   export_annotation_dir`（全部/当前目录两个菜单项）。
 - **数据流**：波形点击 → 面板点值 → `current_annotation()`（顺带 `fill_window(margin)`）→
-  SQLite 追加一行 → 导出器 `store.export_csv` 直接写 20 列表头（一行=一条记录最新标注，
+  SQLite 追加一行 → 导出器 `store.export_csv` 直接写 23 列表头（一行=一条记录最新标注，
   `cleared` 跳过）。`record_id` 由 `_anno_key` 按 SAC 路径重建，与导出列一致、可与扫描记录 join。
 - **默认窗口径**：`config.AppConfig.default_window_pre/post = 0.5 / 0.9`（共 1.4 s）。
   依据 2026-11-12 窗长正交试验：窗长是**主导误差项**（0.5 s vs 1.5 s 的 |Δφ| 中位 44°，噪声地板 20°），
@@ -284,7 +284,7 @@ class MyEngine(Engine):
   测量与标注默认窗，改完请跑 `scripts/realcheck.py`。
 - **记录级质量**（v2.2）：`quality_label`（good/weak/null/unusable）+ `split_confidence`（1–5）
   两列，与点标注独立；导出列名 `quality_label/split_confidence/comment`（库里是 `note`）。
-- **测试**：`tests/test_annotation.py`（26）+ `tests/test_annotate_gui.py`（27）⇒ 全套 109 项。
+- **测试**：`tests/test_annotation.py`（26）+ `tests/test_annotate_gui.py`（27）⇒ 全套 162 项。
 
 ### 3.9 主题（v0.11）
 
@@ -360,3 +360,37 @@ MFAST **不使用**我们传给 `MeasureRequest.window` 的窗（引擎只把 S 
 验收：`scripts/realcheck.py` 在锚点记录上要求「本次重跑」复现生产表
 （**ACl、φ=−7.0°、δt=0.045 s、1–5 Hz、8.00–8.93 s**；注意它现在会跳过 `mode="history"` 的历史回放行，
 否则等于拿历史跟历史比）。
+
+### 3.14 code review 后的加固（v0.12.0）
+
+**判定的持久性（`core/review_store.py`）**——原先判定只绑 `record_id`
+（`<lineage>|<period>|<station>|<stem>`），而 `record_id` 里的血缘/期次段**会随扫描范围变**
+（扫子目录时是 `na|na|…`）⇒ 换个数据根，旧的合格/不合格判定就「消失」了。
+现在：
+
+- `records.stable_key` / `reviews.stable_key` = `stable_key(station, basename)`（台站 + 记录基名，**与扫描范围无关**）；
+- 每次 `upsert_records()` 会把同一 `stable_key` 的旧判定**迁到**新 `record_id`（不覆盖已有判定）；
+- 本次没出现的记录/判定标 `stale=1`（**不删**，只是「这次没扫到」）；
+- 每次改判定先写 `reviews_history`（追加式）⇒ 可以回滚/追溯，`review_history(record_id)` 可查。
+
+**引擎护栏（`core/engines/ev_fast.py`、`core/preprocess.py`）**
+
+- EV 的 `maxlag` 被「最小重叠样点」约束（≥ 窗长 25 % 且 ≥ 20 点）⇒ δt 不会被顶到 `tlag_max`
+  形成**伪分裂**；不够时直接 `ValueError`（宁可报错也不给假数），并在 `quality` 里给
+  `underdetermined=1.0` / `tlag_max_effective_s`。
+- `preprocess_components()` 的带通失败**抛 ValueError**（原来 `except: pass` 会在**未滤波**数据上出结果）；
+  `butter_bandpass()` 在数据长度 ≤ `sosfiltfilt` 的 `padlen` 时抛错（原来静默返回未滤波数据）。
+- `window_indices_clipped()` 显式告诉调用方「窗被夹过」（历史 `.res` 的 wbeg/wend 可能超出本地记录）。
+
+**排序口径统一（`core/models.py::mfast_row_rank`）**
+
+生产重选规则是 **AB 同级** → SNR 最大 → |Dfast| 最小（`scripts/mfast_snr_reselect.py` 的 `pick()`）。
+原先引擎按评级字母序（A<B<C<D）、UI 的 `_pick_active` 又有另一套 ⇒ 同一记录既有多条 A/B 时，
+面板显示的可能**不是生产表那条**。现在引擎、目录索引、UI 三处共用同一个 `mfast_row_rank`
+⇒ 全库 4837 条与生产表逐位一致。
+
+**MFAST 的窗语义（v0.12.0）**
+
+`Measurement.window` 现在写 **MFAST 自己的自选窗**（`.summ`/`.res` 的 `wbeg/wend`），
+artifacts 只挂**本行**那条窗（另存 `all_mfast_windows` 供对照）——原来写的是我们请求的窗，
+UI 还会从全部滤波带里挑一条显示 ⇒ 提示条上的 φ/δt 可能是**另一个滤波带**的。

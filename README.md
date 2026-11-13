@@ -151,6 +151,20 @@ GUI 里勾「**只看 QUEUE 优先**」即只显示这 293 条；导出时判定
 （同事件的三条血缘一起写 `review`）。
 
 
+### 3.11 v0.12.0：一次 code review 修了什么（2026-11-13）
+
+四路只读审查（数学/口径、数据/性能、UI、标注/队列）共提 50+ 条，按严重度分诊后全部处理：
+
+| 主题 | 关键修复 | 影响的正确性问题 |
+|---|---|---|
+| **数值口径** | 引擎与 UI 共用 `mfast_row_rank`（AB **同级** → SNR 最大 → \|Dfast\| 最小）；MFAST 的 `Measurement.window` 改成**它自己的自选窗**；artifacts 只挂本行那条窗 | 面板数字与生产表 `mfast_ab_measurements.tsv` **4837/4837 条逐位一致**（此前 136 条不一致） |
+| **EV 快核护栏** | 最小重叠样点（≥25 % 且 ≥20 点）；窗太短**报错**而不是顶到 tlag_max；子窗 maxlag 按子窗重算（原来越界 IndexError）；带通失败**抛错**（原来在未滤波数据上照出结果） | 避免「假分裂」与「静默降级」两类假数 |
+| **线程与生命周期** | 关窗先中断并等待两个 QThread；MeasureThread 接上 `threading.Event`（`req.is_cancelled()` 真能停 900 s 的 MFAST） | 关窗 SIGABRT（退出码 134）已消除 |
+| **交互** | 快捷键挪进 app 级事件过滤器（输入框焦点时放行）；隐藏行不再被选中；标注列用长 id；标注模式双击不再多落点；撤销比对全字段；margin 由已存窗反推回填 | 「备注框里打字触发判定」「点一下跳到看不见的行」「撤销不回滚」三类误操作 |
+| **存储与队列** | 判定加**稳定键**（台站+记录基名）+ `stale` 标记 + `reviews_history` 归档（换数据根不丢判定）；队列导出列集=源表头、同路径保护、覆盖前 `.bak`；`_parse_summ` 修好（原来 100 % 失败 ⇒ 历史 MFAST 全显示为无） | 判定的持久性 + 历史 MFAST 能正确挂上 |
+
+> 审查报告原文存档：`/home/ljl/dsh/dsh_workflow/.tmp/sws_compare/eng/sws_gui_review_2026-11-13.md`
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -240,10 +254,10 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 135 passed
+.venv/bin/python -m pytest -q                 # 162 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
-.venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
+.venv/bin/python scripts/scan_bench.py --with-gui-index   # 真实目录扫描性能（含 MFAST 索引）
 .venv/bin/python scripts/queue_check.py       # 核验队列与扫描记录的对齐率
 ```
 
@@ -269,6 +283,9 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 - ⚠ **PySide6 6.9.2 的 `QComboBox.findData` 对模块级常量 tuple 会返回 -1**（字面量 tuple 正常）
   ⇒ 频带下拉一律用「遍历 `itemData` 比对」的下标法，别用 `findData((lo, hi))`（已在代码里标注）。
 - 已在 X11/离屏（offscreen）验证；Wayland 与高 DPI 缩放未系统测试。
+- ⚠ **EV 快核对窗长敏感**：窗太短（重叠样点不足 25 % 或 < 20 点）会**直接报错**而不是给一个
+  假 δt；MFAST 不受影响（它自己搜窗，与我们传的窗无关）。
+- ⚠ **带通失败不再静默降级**：频带非法或数据太短时测量会变成 error（原来会在未滤波数据上出结果）。
 
 ### 3.2 评级筛选与人眼核算 C/D（v0.6）
 
@@ -339,7 +356,7 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
   ⇒ 对应 `ok/null/unsure/no_s`；`null`、`no_s` 行**照样导出**（训练侧单独分桶），
   且都不派生窗。记录没有 S 拾取时界面会提示，别硬凑窗。
 - **导出**：菜单「**文件 → 导出标注 CSV…（全部）**」或「**（当前目录）**」，
-  一行一条记录、20 列（表头 = 表列名），字段与口径见
+  一行一条记录、23 列（表头 = 表列名；含 `record_id_short` 短 id 便于 join），字段与口径见
   [docs/ANNOTATION_CONTRACT.md](docs/ANNOTATION_CONTRACT.md) §6，
   给训练脚本的用法见 [docs/ANNOTATION_SPEC.md](docs/ANNOTATION_SPEC.md)。
 - **单条 SAC**：菜单「文件 → 打开单条 SAC…」可直接标一个不在扫描目录里的记录
@@ -448,6 +465,7 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 | 版本 | 症状 | 根因 | 修法 |
 |---|---|---|---|
+| **v0.12.0** | **① 关窗直接崩（SIGABRT / 退出码 134）**；② 备注框里按空格/1 会被当成「测量 / 判合格」；③ 波形页「标注」列永远显示「—」；④ ←/→ 会跳到被过滤隐藏的行；⑤ 标注模式下双击会同时改窗 + 跑 EV + 多落一个标注点；⑥ 改了质量后 Ctrl+Z 撤销不生效；⑦ EV 在短窗上可能给出「δt 顶到 tlag_max」的假分裂；⑧ 带通失败时仍照样出结果；⑨ 面板 φ/δt 与生产表在 136/4837 条上对不上；⑩ 换数据根后旧判定静默消失 | 四路独立 code review（数学/口径、数据/性能、UI、标注/队列）共 50+ 条 | ① 关窗先 `requestInterruption`+`wait` 两个线程（线程 run 里查中断）；② 快捷键全部挪进 app 级事件过滤器，输入框/spin 焦点时放行；③ 标注列改用长 id（`_anno_key`）；④ ←/→ 跳过隐藏行、无可见行时清空当前；⑤ 标注模式双击只改窗、不自动测量，单/双击用 200 ms 延迟区分；⑥ 撤销比对全字段；⑦ EV 强制保留最小重叠样点，不够就报错并给 `underdetermined` 标志；⑧ 带通失败**抛错**不再静默降级；⑨ 排序统一用生产重选规则（AB 同级 → SNR → \|Dfast\|），全库 4837 条与生产表逐位一致；⑩ 判定加稳定键 + stale 标记 + 归档表（换根不丢、不删） |
 | v0.11.7 | 审核面板的 φ/δt 与主项目生产表对不上（同一个轴差 180°）；同一记录重跑后只剩 −8.0°，生产表那条 −7.0° 没了 | ① `_parse_res`/`_to_measurements` 把 φ 折了 180；② `_run_chain` 重新 `AppConfig.load()` 读用户 config.json，snrmax=2 的 shim 不保证生效；③ `_merge_rows` 按 `(engine,variant,mode,grade)` 逐行合并，两条同为 ACl 的行互相覆盖 | ① φ 保留 MFAST 原生有符号（与生产表逐位一致）；② 环境改用引擎自身 config（含 `mfast_config_shim`）；③ 合并改为**按批次替换**（新批次有成功行才清旧批次同槽位） |
 | v0.2 | `--dataset config` 仍是 demo 数据 | `MainWindow.__init__` 写死 `load_dataset("demo")` | 构造参数 `dataset=`，app.py 传入 |
 | v0.2 | 真实目录 16682 条、每条重复两遍 | 默认数据根含 `mfast_in`（MFAST 改写过的拷贝） | 数据根只留 `cut_m95` |

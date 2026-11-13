@@ -42,6 +42,9 @@ def main(argv: list[str]) -> int:
     # （踩过一次：用户配置的 default_window_pre 被改成 0.0，导致 realcheck 比对失败）。
     tmp = Path(tempfile.mkdtemp(prefix="sws_queuecheck_"))
     cfg.set_path(tmp / "config.json")
+    # ⚠ 数据库也要隔离！只隔离配置不够：GUI 会往 cfg.db_path 写判定，
+    #   默认那正是用户的生产库 ~/.config/swsstudio/review.sqlite ⇒ 会写脏。
+    cfg.db_path = str(tmp / "review.sqlite")
     roots = [r for r in cfg.data_roots if r]
     print(f"扫描数据根：{roots}")
     records, stats = scan_workspace(roots, mfast_root=cfg.mfast_root or None)
@@ -58,7 +61,8 @@ def main(argv: list[str]) -> int:
     for qpath in queues:
         items = resolve_to_records(load_queue(qpath), records)
         hit = sum(1 for it in items if it.record_id in ids)
-        prio = [it for it in items if it.row.get("_queue") == "QUEUE"]
+        # ⚠ 用 is_priority（队列文件的 _queue 列可能叫别的名字，或不存在）
+        prio = [it for it in items if it.is_priority]
         prio_hit = sum(1 for it in prio if it.record_id in ids)
         print(f"\n队列 {qpath.name}：{len(items)} 条，对上 {hit} 条"
               f"（{100.0 * hit / max(len(items), 1):.1f}%）")

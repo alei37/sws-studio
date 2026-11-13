@@ -12,7 +12,8 @@
 * :func:`load_queue` —— 读队列 TSV，把每行映射成 GUI 的 ``record.id``
   （``<lineage>|<period>|<station>|<stem>``，与 :mod:`swsstudio.core.catalog` 一致）；
 * :func:`export_queue` —— 把 GUI 里的判定回写成一份**新** TSV（``review`` 列填
-  ``ok`` / ``bad`` / ``unsure``），**绝不覆盖原件**。
+  ``ok`` / ``bad`` / ``unsure``），**绝不覆盖原件**（目标与载入来源同路径时直接抛错；
+  目标已存在时先备份成 ``.bak``）。
 
 判定词表与主项目一致：``ok`` = 合格、``bad`` = 不合格、``unsure`` = 待复核。
 
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,6 +56,10 @@ _STATION_KEYS = ("sta", "station")
 _RECORD_KEYS = ("record", "basename")
 _EVENT_KEYS = ("event", "evt")
 _QUEUE_KEYS = ("_queue", "queue")
+
+#: 本模块的内部键前缀（反查结果）—— **绝不进导出表**。
+#: 注意：源表自己带的 ``_lineage`` / ``_period`` / ``_queue`` 是正经列，要原样保留。
+_INTERNAL_KEY_PREFIX = "_resolved"
 
 
 def normalize_record(name: str) -> str:
@@ -83,6 +89,13 @@ class QueueItem:
 
     record_id: str
     row: dict[str, str] = field(default_factory=dict)
+    #: 载入来源文件（导出时用来拒绝「原地覆盖」）
+    source_path: str = ""
+    #: 源 TSV 的表头（导出列集以它为准 ⇒ 与源表完全一致）
+    source_header: list[str] = field(default_factory=list)
+    #: 反查扫描记录后得到的期次/血缘 —— **放属性不放 row**，否则会被写进导出表
+    resolved_period: str = ""
+    resolved_lineage: str = ""
 
     @property
     def review_key(self) -> str:
@@ -95,8 +108,8 @@ class QueueItem:
 
     @property
     def period(self) -> str:
-        """期次：TSV 自带优先；否则用匹配时反查到的 ``_resolved_period``。"""
-        return _first(self.row, _PERIOD_KEYS) or self.row.get("_resolved_period", "")
+        """期次：TSV 自带优先；否则用匹配时反查到的期次。"""
+        return _first(self.row, _PERIOD_KEYS) or self.resolved_period
 
     @property
     def station(self) -> str:
@@ -158,6 +171,7 @@ def load_queue(path: str | Path) -> list[QueueItem]:
     items: list[QueueItem] = []
     with p.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh, delimiter="\t")
+        header = list(reader.fieldnames or [])
         for row in reader:
             if not row:
                 continue
@@ -168,7 +182,10 @@ def load_queue(path: str | Path) -> list[QueueItem]:
             lineage = _first(row, _LINEAGE_KEYS) or "na"
             period = _first(row, _PERIOD_KEYS) or "na"
             rid = f"{lineage}|{period}|{sta}|{rec}"
-            items.append(QueueItem(record_id=rid, row={k: (v or "") for k, v in row.items()}))
+            items.append(QueueItem(record_id=rid,
+                                   row={k: (v or "") for k, v in row.items() if k},
+                                   source_path=str(p),
+                                   source_header=list(header)))
     LOG.info("载入核验队列 %s: %d 条", p, len(items))
     return items
 
@@ -199,10 +216,27 @@ def export_queue(items: list[QueueItem], out_path: str | Path,
 
     ``group_fill=True``（默认）时，**同一 (期, 台站, 事件) 的其它血缘行也一起写入**同一判定 ——
     三条定位血缘切的是同一事件的三个样本，判定应当一致。
+
+    安全约定：
+
+    * **绝不原地覆盖** —— 目标路径与载入来源相同时直接抛错（请另存为新文件）；
+    * 目标文件已存在时先备份成 ``<名>.bak``（与主项目 ``mfast_review_apply.py`` 一致）；
+    * 导出列集 = 源 TSV 的列（源表自带的 ``_lineage`` 等列原样保留；只有本模块的内部键
+      ``_resolved*`` 会被滤掉），源表没有 ``review`` 列时补一个。
     """
     if not items:
         return 0
-    fieldnames = list(items[0].row.keys())
+    out = Path(out_path)
+    # 同路径保护：不能把判定写回载入的原件
+    sources = {Path(it.source_path).resolve() for it in items if it.source_path}
+    if sources and out.resolve() in sources:
+        raise ValueError(
+            f"拒绝原地覆盖队列原件：{out}；请另存为新文件（如 *.reviewed.tsv）")
+    # 导出列集 = 源 TSV 的表头（源表自带的 "_lineage" 等正经列原样保留；
+    # 本模块的内部键 "_resolved*" 绝不进导出）
+    header = list(items[0].source_header) or list(items[0].row.keys())
+    fieldnames = [k for k in header
+                  if k and not k.startswith(_INTERNAL_KEY_PREFIX)]
     if "review" not in fieldnames:
         fieldnames.append("review")
     group_dec: dict[tuple[str, str, str], str] = {}
@@ -211,8 +245,9 @@ def export_queue(items: list[QueueItem], out_path: str | Path,
             dec = decisions.get(item.record_id, "")
             if dec:
                 group_dec.setdefault(item.group_key, dec)
-    out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        shutil.copy2(out, str(out) + ".bak")     # 已存在 → 先备份
     filled = 0
     with out.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames, delimiter="\t",
@@ -256,6 +291,8 @@ def resolve_to_records(items: list[QueueItem], records) -> list[QueueItem]:
             rec = by_sta.get((it.station, it.record))
         if rec is not None:
             it.record_id = rec.id
-            it.row["_resolved_period"] = getattr(rec, "period", "") or ""
-            it.row.setdefault("_resolved_lineage", getattr(rec, "lineage", "") or "")
+            # 期次/血缘写在 QueueItem 属性上（**不塞进 row**）——
+            # 否则这些私有键会被 export_queue 写进导出表，列集就和源表对不上了
+            it.resolved_period = getattr(rec, "period", "") or ""
+            it.resolved_lineage = getattr(rec, "lineage", "") or ""
     return items

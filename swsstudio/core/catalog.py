@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from .models import Record
+from .models import Record, mfast_row_rank
 from .sacio import read_header_fast
 
 LOG = logging.getLogger(__name__)
@@ -141,15 +141,17 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None) -> 
     return records
 
 
+# ⚠ SNR 闸门值**随那次运行变**（旧口径 snrmax=3、生产口径 snrmax=2），
+#   所以文案里不写死数字：表里带 `snrmax` 列就用它，否则退化成通用说法。
 _REASON_TEXT = {
-    "snr_gate": "SNR 闸门：所有候选滤波带 SNR < 3（MFAST 打印 no good filter found）",
+    "snr_gate": "SNR 闸门：所有候选滤波带都没过闸（MFAST 打印 no good filter found）",
     "grader_crash": "测量阶段崩溃：zgrade_mfm.f:44 var_overall(0) 越界（有 .fb 无 .done）",
     "pre_reject": "MFAST 前置检查拒绝（.reject，如缺 Z 分量）",
 }
 
 # 列内短码（表格窄，长文本看不清）
 _REASON_CODE = {
-    "snr_gate": "SNR<3",
+    "snr_gate": "SNR",
     "grader_crash": "崩",
     "pre_reject": "拒",
 }
@@ -170,11 +172,18 @@ def load_nograde_tsv(path) -> dict[tuple[str, str, str], dict]:
             reason = row.get("reason", "")
             if not reason or reason == "ok":
                 continue
+            gate = (row.get("snrmax") or "").strip()
+            code = _REASON_CODE.get(reason, "—")
+            text = _REASON_TEXT.get(reason, reason)
+            if reason == "snr_gate" and gate:
+                code = f"SNR<{gate}"
+                text = f"SNR 闸门（snrmax={gate}）：所有候选滤波带都没过闸（MFAST 打印 no good filter found）"
             out[key] = {
                 "reason": reason,
-                "code": _REASON_CODE.get(reason, "—"),
-                "text": _REASON_TEXT.get(reason, reason),
+                "code": code,
+                "text": text,
                 "max_snr": row.get("max_snr", ""),
+                "snrmax": gate,
             }
     return out
 
@@ -182,27 +191,71 @@ def load_nograde_tsv(path) -> dict[tuple[str, str, str], dict]:
 _GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
 
 
+def _row_rank(row: dict) -> tuple:
+    """重选规则的排序键（**AB 优先 → SNR 最大 → |Dfast| 最小**，A/B 同级）。
+
+    与主项目 `scripts/mfast_snr_reselect.py` 的 `pick()` 一致；
+    实现放在 `core/models.py::mfast_row_rank`，引擎与 UI 共用同一把尺子。
+    """
+    return mfast_row_rank(row)
+
+
+def best_row(rec) -> dict | None:
+    """该记录**要显示的那一条**历史 MFAST 测量。
+
+    规则（v0.11.8，与生产表严格一致）：
+    1. 有生产表行（``source == "prod_ab"``）⇒ 就用它（下游方位角/φ 场统计用的就是它）；
+    2. 否则（只有全评级表的 C/D/N 记录）按重选规则取最优：AB 优先 → SNR 最大 → |Dfast| 最小。
+
+    ⚠️ 旧实现只按评级字母排序（A<B<C<D），会在 143 条记录上取到**不是生产表那条**
+       （prod=BCl vs all_grades=ACl，φ 能差 80°）⇒ 面板与表对不上。
+    """
+    rows = [r for r in (rec.mfast or []) if r.get("grade")]
+    if not rows:
+        return None
+    prod = [r for r in rows if r.get("source") == "prod_ab"]
+    pool = prod or rows
+    return max(pool, key=_row_rank)
+
+
 def best_grade(rec) -> str:
-    """记录最好的一档 MFAST 评级字母（A/B/C/D/N）；没有历史测量返回 ""。
+    """记录**显示出来那一条**的评级字母（A/B/C/D/N）；没有历史测量返回 ""。
 
     ⚠️ `N` 前缀 = null 测量（φ 与入射偏振夹角不在 20–70°）⇒ 平面上无可观测分裂，
     做统计要剔除，但人眼核验时值得单独看。
     """
-    best = None
-    for row in (rec.mfast or []):
-        g = str(row.get("grade", "")).strip().upper()
-        if not g:
-            continue
-        rank = _GRADE_ORDER.get(g[0], 5)
-        if best is None or rank < best[0]:
-            best = (rank, g[0])
-    return best[1] if best else ""
+    row = best_row(rec)
+    if not row:
+        return ""
+    g = str(row.get("grade", "")).strip().upper()
+    return g[0] if g else ""
 
 
-def load_mfast_tsv(tsv: Path) -> dict[tuple[str, str, str], list[dict]]:
+#: δt 单位判定阈值（秒）：超过它就认为原始值是毫秒
+DT_UNIT_THRESHOLD_S = 5.0
+
+
+def _as_seconds(value) -> float:
+    """把可能是毫秒的 δt 统一成秒（> 5 s 视为毫秒）。"""
+    try:
+        v = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v / 1000.0 if v > DT_UNIT_THRESHOLD_S else v
+
+
+def load_mfast_tsv(tsv: Path, source: str = "tsv") -> dict[tuple[str, str, str], list[dict]]:
     """读 MFAST 测量表 → {(lineage, station, event): [测量...]}。
 
     兼容两种列名：`station/event`（mfast_ab_measurements.tsv）与 `sta/evt`（全评级表）。
+
+    ⚠️ `source` 用来区分**这张表在口径里的地位**（v0.11.8）：
+      - ``prod_ab``   = 生产表 `mfast_ab_measurements.tsv`（snrmax=2 重选后的那一条）
+                        ⇒ **权威行**：面板 φ/δt/评级 必须显示它，才能与下游统计（方位角改正、
+                          φ 场）用的是同一个数；
+      - ``all_grades``= 全评级表（A/B/C/D/N，按 (台,事件) 取最好一档）⇒ 只补 prod 没有的
+                        C/D/N 记录（实测 446 条 C/D 全部不在 prod 表里）。
+    两表评级不同的有 143 条（prod=BCl vs all_grades=ACl）——那正是旧实现取错行的地方。
     """
     index: dict[tuple[str, str, str], list[dict]] = {}
     if not tsv.exists():
@@ -216,7 +269,10 @@ def load_mfast_tsv(tsv: Path) -> dict[tuple[str, str, str], list[dict]]:
                        row.get("event") or row.get("evt") or "")
                 item = {
                     "phi_deg": float(row["phi_deg"]),
-                    "dt_s": float(row["dt_s"]) / 1000.0 if float(row.get("dt_s") or 0) > 5 else float(row.get("dt_s") or 0),
+                    # ⚠ 单位：生产表 dt_s 是**秒**；有些历史表存的是**毫秒**。
+                    #   用一个显式阈值区分（>5 s 的「秒」值不可能是真实 δt），
+                    #   原来是一个裸魔数 5，看不出含义。
+                    "dt_s": _as_seconds(row.get("dt_s")),
                     "dt_err_s": float(row.get("dt_err_s") or 0),
                     "phi_err_deg": float(row.get("phi_err_deg") or 0),
                     "grade": row.get("grade", ""),
@@ -229,7 +285,7 @@ def load_mfast_tsv(tsv: Path) -> dict[tuple[str, str, str], list[dict]]:
                     "n_filters": int(float(row.get("n_filters") or 0)),
                     "has_null": int(float(row.get("has_null") or 0)),
                     "null_grade": row.get("null_grade", ""),
-                    "source": "tsv",
+                    "source": source,
                 }
             except (KeyError, TypeError, ValueError):
                 continue
@@ -247,37 +303,67 @@ def scan_mfast_summ(mfast_root: Path) -> dict[tuple[str, str, str], list[dict]]:
             summ_files = sorted(sta_dir.glob(f"selroseAB.{station}.summ")) or sorted(sta_dir.glob(f"*.{station}.summ"))
             for summ in summ_files[:1]:
                 try:
-                    for row in _parse_summ(summ):
+                    rows = _parse_summ(summ)
+                    if not rows:
+                        LOG.warning("summ 解析为空（列位/格式变了？）: %s", summ)
+                    for row in rows:
                         key = (lineage, station, row["event"])
                         index.setdefault(key, []).append(row)
                 except Exception as exc:  # noqa: BLE001
-                    LOG.debug("summ 解析失败 %s: %s", summ, exc)
+                    LOG.warning("summ 解析失败 %s: %s", summ, exc)
+    if not index:
+        LOG.warning("summ 兜底没解析出任何测量 —— 历史 MFAST 会全部显示为「无」")
     return index
 
 
+# MFAST summ/.res 的列位（0-based）—— 与 core/history.py 的 _parse_res_file 一致
+_SUMM_COL = dict(wbeg=15, wend=16, snr=19, tlag=20, dtlag=21, phi=22, dfast=23,
+                 anginc=24, grade=30, lo=31, hi=32, lambdamax=36, ttime=39)
+
+
 def _parse_summ(path: Path) -> list[dict]:
+    """解析 MFAST 的 ``selroseAB.<STA>.summ`` / ``<STA>.<NNN>.summ``。
+
+    ⚠ 三个坑（2026-11-13 修，之前这段**实测 100% 解析不出东西**）：
+      1. **必须按 "," 切、且保留空字段**：真实行里第 17/18 列是空的
+         （`...,7.995000,8.932225,,,2.39916,...`），用 `re.split(r"[,\s]+")` 会把空列
+         吃掉 ⇒ 后面所有列位左移 ⇒ `float("anginc_corr")` 逐行 ValueError。
+      2. **tlag 已经是秒**（0.045 = 45 ms），再除 1000 会变成 4.5e-5 s。
+      3. 记录名要取**前 5 段**（年.儒略日.时.分.台站），取前 4 段会把台码丢掉。
+    """
     out: list[dict] = []
-    for line in path.read_text(errors="replace").splitlines():
-        cols = [c for c in re.split(r"[,\s]+", line.strip()) if c]
-        if len(cols) < 25 or not cols[0]:
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        cols = [c.strip() for c in line.rstrip().split(",")]
+        if len(cols) < 40 or not cols[0]:
+            continue
+        if cols[0].startswith("1event"):   # .res 的表头行
             continue
         rec = cols[0]
-        parts = rec.split(".")
-        event = ".".join(parts[:4])
+        event = ".".join(rec.split(".")[:5])
         try:
-            tlag = float(cols[20])
-            dtlag = float(cols[21])
-            phi = float(cols[22])
-            dfast = float(cols[23])
-            grade = cols[30] if len(cols) > 30 else ""
-        except ValueError:
+            tlag = float(cols[_SUMM_COL["tlag"]])
+            dtlag = float(cols[_SUMM_COL["dtlag"]])
+            phi = float(cols[_SUMM_COL["phi"]])
+            dfast = float(cols[_SUMM_COL["dfast"]])
+            grade = cols[_SUMM_COL["grade"]]
+            snr = float(cols[_SUMM_COL["snr"]])
+            anginc = float(cols[_SUMM_COL["anginc"]])
+            lambdamax = float(cols[_SUMM_COL["lambdamax"]])
+            lo = float(cols[_SUMM_COL["lo"]])
+            hi = float(cols[_SUMM_COL["hi"]])
+        except (ValueError, IndexError):
             continue
         out.append({
-            "event": event, "phi_deg": phi, "dt_s": tlag / 1000.0,
-            "dt_err_s": dtlag / 1000.0, "phi_err_deg": dfast,
-            "grade": grade, "snr": 0.0, "anginc_deg": 0.0,
+            "event": event, "phi_deg": phi, "dt_s": tlag,
+            "dt_err_s": dtlag, "phi_err_deg": dfast,
+            "grade": grade, "snr": snr, "anginc_deg": anginc,
             "dist_km": 0.0, "depth_km": 0.0, "baz_deg": 0.0,
-            "lambdamax": 0.0, "n_filters": 0, "source": "summ",
+            "lambdamax": lambdamax, "n_filters": 0, "source": "summ",
+            "band_lo": lo, "band_hi": hi,
         })
     return out
 
@@ -292,9 +378,10 @@ def build_index(mfast_root: Optional[Path],
     """
     index: dict[tuple[str, str, str], list[dict]] = {}
     if mfast_root and Path(mfast_root).exists():
-        index.update(load_mfast_tsv(Path(mfast_root) / "mfast_ab_measurements.tsv"))
+        index.update(load_mfast_tsv(Path(mfast_root) / "mfast_ab_measurements.tsv",
+                                    source="prod_ab"))
     if all_grades_tsv:
-        extra = load_mfast_tsv(Path(all_grades_tsv))
+        extra = load_mfast_tsv(Path(all_grades_tsv), source="all_grades")
         for k, rows in extra.items():
             index.setdefault(k, []).extend(rows)
         LOG.info("历史 MFAST：全评级表 %s → %s 条记录", all_grades_tsv, len(extra))
@@ -324,7 +411,11 @@ def attach_mfast(records: list[Record], index: dict[tuple[str, str, str], list[d
                 if key not in seen:
                     seen.add(key)
                     uniq.append(row)
-            rec.mfast = sorted(uniq, key=lambda r: str(r.get("grade", "")))[:12]
+            # ⚠ 截断到 12 行时**必须保住生产表那一行**（面板要显示它）：
+            #   排序键先按「是不是 prod_ab」分层，再按评级字母。
+            rec.mfast = sorted(uniq,
+                               key=lambda r: (0 if r.get("source") == "prod_ab" else 1,
+                                              str(r.get("grade", ""))))[:12]
             n += 1
     return n
 

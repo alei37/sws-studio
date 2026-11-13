@@ -29,6 +29,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from swsstudio.config import AppConfig  # noqa: E402
+from swsstudio.core.models import mfast_row_rank
 from swsstudio.ui.main_window import MainWindow  # noqa: E402
 from swsstudio.ui.theme import apply_theme  # noqa: E402
 
@@ -111,7 +112,9 @@ def main(argv: list[str] | None = None) -> int:
     # 实测 3859 条双来源记录里 15.4 % 两值差 >10°（p90 23°、max 90°）⇒ 不能盲取 [0]。
     # 这里取 lambdamax 最大的那条（与全评级表口径一致），并打印全部候选。
     hist_all = list(rec.mfast or [])
-    hist = max(hist_all, key=lambda h: h.get("lambdamax") or 0.0) if hist_all else None
+    # ⚠ 挑选口径必须与生产重选规则一致（AB 同级 → SNR 最大 → |Dfast| 最小），
+    #   原来按 lambdamax 最大 ⇒ 可能挑到**不是生产表那条**（审核锚点就错了）。
+    hist = max(hist_all, key=mfast_row_rank) if hist_all else None
     if len(hist_all) > 1:
         print(f"[realcheck] 历史 MFAST 候选 {len(hist_all)} 条：")
         for h in hist_all:

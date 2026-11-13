@@ -23,14 +23,22 @@ CREATE TABLE IF NOT EXISTS records (
     record_id TEXT PRIMARY KEY,
     station TEXT, event TEXT, lineage TEXT, period TEXT,
     basename TEXT, s_pick REAL, n_mfast INTEGER,
-    meta_json TEXT, source TEXT, updated_at TEXT
+    meta_json TEXT, source TEXT, updated_at TEXT,
+    stable_key TEXT, stale INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS reviews (
     record_id TEXT PRIMARY KEY,
     decision TEXT NOT NULL,
     comment TEXT DEFAULT '',
     reviewer TEXT DEFAULT '',
-    updated_at TEXT
+    updated_at TEXT,
+    stable_key TEXT, stale INTEGER DEFAULT 0
+);
+-- 判定历史（append-only）：改判定前把旧行搬进来，避免「无痕覆盖、无法撤销」
+CREATE TABLE IF NOT EXISTS reviews_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id TEXT, decision TEXT, comment TEXT, reviewer TEXT,
+    updated_at TEXT, archived_at TEXT
 );
 CREATE TABLE IF NOT EXISTS measurements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,6 +52,26 @@ CREATE INDEX IF NOT EXISTS idx_meas_record ON measurements(record_id, id);
 """
 
 
+# GUI 内部判定 → 回填口径（与主项目 mfast_review_apply.py 的 TOKEN_MAP 对齐）
+_REVIEW_VOCAB = {
+    "pass": "ok",
+    "fail": "bad",
+    "flag": "unsure",
+    "pending": "",
+}
+
+
+def stable_key(station: str, basename: str) -> str:
+    """记录的**稳定键** = `台站|记录基名`（年.儒略日.时.分.台站）。
+
+    为什么不用 record_id：`record_id` 是扫目录时从路径推断拼出来的
+    （`catalog.py` 的 `<lineage>|<period>|<station>|<stem>`），换数据根、换期次命名、
+    只扫子目录都会让它变 ⇒ 人工判定会「静默消失」（实测库里就有 2 条 `na|na|...` 的孤儿判定）。
+    台站+基名与目录结构无关 ⇒ 判定能跟着记录走。
+    """
+    return f"{station or ''}|{basename or ''}"
+
+
 class ReviewStore:
     def __init__(self, db_path: str | Path):
         self.path = Path(db_path)
@@ -51,30 +79,84 @@ class ReviewStore:
         self.conn = sqlite3.connect(str(self.path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """给老库补列（SQLite 的 ADD COLUMN 幂等不了，只能查了再加）。"""
+        for table, cols in (("records", {"stable_key": "TEXT", "stale": "INTEGER DEFAULT 0"}),
+                            ("reviews", {"stable_key": "TEXT", "stale": "INTEGER DEFAULT 0"})):
+            have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, decl in cols.items():
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     # ------------------------------------------------------------ 记录
     def upsert_records(self, records: Iterable[Record]) -> int:
         now = iso_now()
+        recs = list(records)
         rows = [
             (r.id, r.station, r.event, r.lineage, r.period, r.basename, r.s_pick,
-             len(r.mfast or []), json.dumps(r.meta or {}, ensure_ascii=False), r.source, now)
-            for r in records
+             len(r.mfast or []), json.dumps(r.meta or {}, ensure_ascii=False), r.source, now,
+             stable_key(r.station, r.basename))
+            for r in recs
         ]
         self.conn.executemany(
             "INSERT INTO records(record_id,station,event,lineage,period,basename,s_pick,n_mfast,"
-            "meta_json,source,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+            "meta_json,source,updated_at,stable_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(record_id) DO UPDATE SET station=excluded.station,event=excluded.event,"
             "lineage=excluded.lineage,period=excluded.period,basename=excluded.basename,"
             "s_pick=excluded.s_pick,n_mfast=excluded.n_mfast,meta_json=excluded.meta_json,"
-            "source=excluded.source,updated_at=excluded.updated_at",
+            "source=excluded.source,updated_at=excluded.updated_at,stable_key=excluded.stable_key,"
+            "stale=0",
             rows,
         )
+        self._rekey_reviews(recs)
+        # 本次没出现的记录/判定 → 标 stale（**不删**）：换数据根/只扫子目录时
+        # 老判定还在库里，只是「这次没扫到」，统计里能看见，别让它凭空消失。
+        ids = [r[0] for r in rows]
+        if ids:
+            q = ",".join("?" * len(ids))
+            self.conn.execute(f"UPDATE records SET stale=1 WHERE record_id NOT IN ({q})", ids)
+            self.conn.execute(f"UPDATE reviews SET stale=1 WHERE record_id NOT IN ({q})", ids)
+        else:
+            self.conn.execute("UPDATE records SET stale=1")
+            self.conn.execute("UPDATE reviews SET stale=1")
         self.conn.commit()
         return len(rows)
 
+    def _rekey_reviews(self, records: Iterable[Record]) -> int:
+        """把「旧 record_id 下的判定」迁到「同一物理记录的新 record_id」下。
+
+        触发场景：扫描范围/路径层级变了 ⇒ id 从 `na|na|BAS|…` 变成 `real|p1+2|BAS|…`，
+        人工判定会跟丢。这里按稳定键（台站|基名）把判定搬到新 id 上（不覆盖已有的新判定）。
+        """
+        moved = 0
+        for r in records:
+            key = stable_key(r.station, r.basename)
+            if not key.strip("|"):
+                continue
+            old = self.conn.execute(
+                "SELECT record_id FROM reviews WHERE stable_key=? AND record_id<>? LIMIT 1",
+                (key, r.id)).fetchone()
+            if old is None:
+                continue
+            exists = self.conn.execute(
+                "SELECT 1 FROM reviews WHERE record_id=?", (r.id,)).fetchone()
+            if exists is None:
+                self.conn.execute(
+                    "UPDATE reviews SET record_id=?, stale=0, updated_at=updated_at WHERE record_id=?",
+                    (r.id, old["record_id"]))
+                moved += 1
+        return moved
+
     # ------------------------------------------------------------ 判定
     def get_reviews(self) -> dict[str, Review]:
+        """所有判定（最新一条/记录）。
+
+        ⚠ 不按 stale 过滤：stale 只表示「这条记录本次扫描没出现」，
+        判定本身仍然有效（记录可能只是没被扫到，判定不该凭空消失）。
+        """
         out: dict[str, Review] = {}
         for row in self.conn.execute("SELECT * FROM reviews"):
             out[row["record_id"]] = Review(
@@ -83,6 +165,11 @@ class ReviewStore:
                 updated_at=row["updated_at"] or "",
             )
         return out
+
+    def stale_review_ids(self) -> set[str]:
+        """对应的记录本次扫描没出现的判定（孤儿判定）。"""
+        return {r["record_id"] for r in self.conn.execute(
+            "SELECT record_id FROM reviews WHERE stale=1")}
 
     def get_review(self, record_id: str) -> Optional[Review]:
         row = self.conn.execute("SELECT * FROM reviews WHERE record_id=?", (record_id,)).fetchone()
@@ -93,18 +180,44 @@ class ReviewStore:
                       updated_at=row["updated_at"] or "")
 
     def set_review(self, record_id: str, decision: str, comment: str = "", reviewer: str = "ljl") -> Review:
+        """写判定。⚠ 改判不是无痕覆盖：旧行先归档进 ``reviews_history``（可回滚）。"""
         now = iso_now()
+        self._archive_review(record_id)
+        sk = None
+        row = self.conn.execute("SELECT stable_key FROM records WHERE record_id=?",
+                                 (record_id,)).fetchone()
+        if row is not None:
+            sk = row["stable_key"]
         self.conn.execute(
-            "INSERT INTO reviews(record_id,decision,comment,reviewer,updated_at) VALUES(?,?,?,?,?) "
+            "INSERT INTO reviews(record_id,decision,comment,reviewer,updated_at,stable_key,stale) "
+            "VALUES(?,?,?,?,?,?,0) "
             "ON CONFLICT(record_id) DO UPDATE SET decision=excluded.decision,"
-            "comment=excluded.comment,reviewer=excluded.reviewer,updated_at=excluded.updated_at",
-            (record_id, decision, comment, reviewer, now),
+            "comment=excluded.comment,reviewer=excluded.reviewer,updated_at=excluded.updated_at,"
+            "stable_key=COALESCE(excluded.stable_key,reviews.stable_key),stale=0",
+            (record_id, decision, comment, reviewer, now, sk),
         )
         self.conn.commit()
         return Review(record_id=record_id, decision=decision, comment=comment,
                       reviewer=reviewer, updated_at=now)
 
+    def _archive_review(self, record_id: str) -> None:
+        row = self.conn.execute("SELECT * FROM reviews WHERE record_id=?", (record_id,)).fetchone()
+        if row is None:
+            return
+        self.conn.execute(
+            "INSERT INTO reviews_history(record_id,decision,comment,reviewer,updated_at,archived_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (row["record_id"], row["decision"], row["comment"] or "", row["reviewer"] or "",
+             row["updated_at"] or "", iso_now()),
+        )
+
+    def review_history(self, record_id: str) -> list[dict]:
+        """某条记录的判定历史（旧 → 新）。"""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM reviews_history WHERE record_id=? ORDER BY id ASC", (record_id,))]
+
     def clear_review(self, record_id: str) -> None:
+        self._archive_review(record_id)
         self.conn.execute("DELETE FROM reviews WHERE record_id=?", (record_id,))
         self.conn.commit()
 
@@ -151,6 +264,9 @@ class ReviewStore:
         by: dict[str, int] = {}
         for row in self.conn.execute("SELECT decision, COUNT(*) n FROM reviews GROUP BY decision"):
             by[row["decision"]] = row["n"]
+        stale = self.conn.execute(
+            "SELECT COUNT(*) FROM reviews WHERE stale=1").fetchone()[0]
+        hist = self.conn.execute("SELECT COUNT(*) FROM reviews_history").fetchone()[0]
         return {
             "records": total,
             "reviews": sum(by.values()),
@@ -158,27 +274,39 @@ class ReviewStore:
             "fail": by.get("fail", 0),
             "flag": by.get("flag", 0),
             "pending": max(total - sum(by.values()), 0),
+            "stale_reviews": stale,
+            "review_history": hist,
         }
 
     def export_csv(self, path: str | Path) -> int:
-        """把 records + reviews + 最新一条测量导出成 CSV。"""
+        """把 records + reviews + 最新一条测量导出成 CSV。
+
+        ⚠ 两套判定词表都给出：`decision` 是 GUI 内部口径（pass/fail/flag/pending），
+        `review` 是**回填口径**（ok/bad/unsure/空）——主项目 `scripts/mfast_review_apply.py`
+        认的是后者 ⇒ 导出后能直接回填 `results/mfast_review/*.tsv` 的 review 列。
+        """
         path = Path(path)
         rows = []
         for row in self.conn.execute(
-            "SELECT r.*, v.decision, v.comment, v.reviewer, v.updated_at AS reviewed_at "
+            "SELECT r.*, v.decision, v.comment, v.reviewer, v.updated_at AS reviewed_at, "
+            "v.stale AS review_stale "
             "FROM records r LEFT JOIN reviews v ON v.record_id = r.record_id ORDER BY r.station, r.event"
         ):
             rec = dict(row)
             last = self.latest_measurements(rec["record_id"], limit=1)
             meas = last[0] if last else {}
+            decision = rec.get("decision") or "pending"
             rows.append({
                 "record_id": rec["record_id"],
+                "stable_key": rec.get("stable_key") or "",
                 "station": rec["station"],
                 "event": rec["event"],
                 "lineage": rec["lineage"],
                 "period": rec["period"],
                 "s_pick": rec["s_pick"],
-                "decision": rec.get("decision") or "pending",
+                "decision": decision,
+                "review": _REVIEW_VOCAB.get(decision, ""),
+                "stale": int(rec.get("stale") or 0),
                 "comment": rec.get("comment") or "",
                 "reviewer": rec.get("reviewer") or "",
                 "reviewed_at": rec.get("reviewed_at") or "",
@@ -198,10 +326,13 @@ class ReviewStore:
         if not rows:
             path.write_text("")
             return 0
-        with open(path, "w", newline="") as fh:
+        # 原子写 + utf-8-sig（Excel 友好；下游用 pandas 读也没问题）
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp, "w", newline="", encoding="utf-8-sig") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
             writer.writeheader()
             writer.writerows(rows)
+        tmp.replace(path)
         return len(rows)
 
     def close(self) -> None:

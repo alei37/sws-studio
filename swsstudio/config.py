@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.11.7"
+APP_VERSION = "0.12.0"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -51,6 +51,9 @@ class EngineConfig:
     mfast_variant: str = "gradepick_fb"
     mfast_timeout_s: float = 900.0
     ev_phi_step: float = 1.0
+    # 保留 MFAST 的临时工作目录（.res/.error 等调试产物）——原来代码里读这个键，
+    # 但配置里根本没有 ⇒ 永远是 None ⇒ 工作目录恒被删掉（想调试也没得看）。
+    keep_workdirs: bool = False
 
 
 @dataclass
