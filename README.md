@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 132 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 134 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -212,7 +212,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 132 passed
+.venv/bin/python -m pytest -q                 # 134 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py        # 真实目录扫描性能
@@ -377,6 +377,37 @@ GUI 跑完 MFAST 后会把**每个滤波带的自选窗**画成**橙色虚线带
 设置写进 `~/.config/swsstudio/config.json` 的 `theme`，下次启动沿用。
 pyqtgraph 画布（波形 / 质点运动 / 快慢波 / 目标函数）会跟着重上色；
 若你在 `config.json` 里手动改 `theme`，坏值会回落到浅色。
+
+### 3.10 拿本工具**审批** MFAST 结果（与主项目核验表对接）
+
+主项目已经备好人眼核验材料（`/home/ljl/dsh/dsh_workflow/results/mfast_review/`：
+逐条表 `master_index.tsv` 4837 条、去重表 `review_index.tsv` 2522 条、645 页画廊 PNG）。
+本工具可以把「看图打勾」换成「**看波形 + 实时复算 + 判定**」，流程如下：
+
+| 步骤 | 操作 | 结果 |
+|---|---|---|
+| 1 | 菜单「文件 → **载入核验队列 TSV…**」选 `results/mfast_review/review_index.tsv` | 2522 条全部对到当前扫描记录（实测 2522/2522），自动只显示队列内记录 |
+| 2 | 逐条看：波形（可双击设窗）、橙色带 = MFAST 自选窗、页签顶部「当前显示：MFAST 生产链 · 历史 .res · 评级 XCl · φ=… · δt=…」 | 不用重跑 MFAST，2–4 ms 出结果 |
+| 3 | `1`=合格 / `2`=不合格 / `3`=待复核（自动跳下一条待判） | 判定写进 `~/.config/swsstudio/review.sqlite` |
+| 4 | 菜单「文件 → **导出核验结果 TSV…**」 | 另存 `<名字>.reviewed.tsv`（**原件不动**），`review` 列填 `ok` / `bad` / `unsure`；导出后会弹出**回填命令**（可一键复制） |
+| 5 | 在主项目跑回填 + 重算（命令见弹窗） | `results/mfast_review/*.tsv` 的 `review` 列被填上（**只填空位、绝不覆盖已有判定**，写前自动 `.bak` 备份），并重算 φ 场统计 |
+
+第 5 步的命令（= 弹窗里那一行）：
+
+```bash
+cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
+    --from <你导出的>.reviewed.tsv --recompute
+```
+
+⚠ 三条口径：
+
+- **待复核（`unsure`）不算「已认可」**：主项目 `mfast_review_recompute.py` 已改成四桶
+  （`ok` / `bad` / `unsure` / 未看），组内优先级 `BAD > OK > UNSURE > 未看`；
+  `unsure` 保留在统计里但单独计数（旧版逻辑会把任何非空非 BAD 的值当 OK）。
+- 同一事件的**不同定位血缘**是三个样本（波形字节不同、S 拾取差 ~36 ms），GUI 判定**按组一起写**，
+  但**只有一条真值**（即你看到的那条波形）⇒ 判坏请在**你确认的那条**上打标，其余自动跟随。
+- 画廊 PNG 与本工具是**两套材料**：画廊每页 8 条（快/慢波小图），本工具给的是**完整三分量波形 +
+  可交互窗 + 实时复算**。两者可以混用，但 `review` 列只有一份。
 
 ### 8.1 修复记录（用户实测反馈）
 

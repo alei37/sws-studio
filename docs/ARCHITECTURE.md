@@ -324,3 +324,17 @@ MFAST **不使用**我们传给 `MeasureRequest.window` 的窗（引擎只把 S 
 - UI：`MainWindow._show_history_mfast(rec, wf)` 在 `select_record()` 里调用，
   写入 `_latest_by_record` 头部并置 `_history_record_id`；`_auto_measure()` 见到它就不跑 EV。
 - 性能：解析 + 生成 artifacts ≈ 2–4 ms/条（`.res` 已在页缓存时）。
+
+### 3.12 审批闭环：GUI ⇄ 主项目（v0.11.6）
+
+- GUI 侧：`core/queue.py::export_queue()` 导出**新** TSV（`review` 列填 `ok`/`bad`/`unsure`，
+  原件非空不覆盖，同事件多血缘按组一起写）；`MainWindow.export_queue_tsv()` 结束后调用
+  `_show_apply_hint()` 弹回填命令（类常量 `PROJECT_ROOT` 指向主项目根）。
+- 主项目侧：`scripts/mfast_review_apply.py`（新建）读 GUI 导出的 TSV → 按 (台站, 事件) 归并
+  （`BAD > UNSURE > OK`）→ 回填 `results/mfast_review/{master_index,review_index}.tsv` 的
+  `review` 列（**只填空位**，写前 `.bak` 备份）→ 可选 `--recompute` 调
+  `scripts/mfast_review_recompute.py` 重算统计。脚本自带 `--selftest`（合成数据自检，
+  不碰真实文件）。
+- 口径修正：`mfast_review_recompute.py` 原来把「任何非空且非 BAD 的值」当 OK ⇒ GUI 的
+  `unsure` 会被误计成「已认可」。现改为四桶 `ok/bad/unsure/unrev`，组内优先级
+  `BAD > OK > UNSURE > 未看`，并新增 `looked_fraction`。

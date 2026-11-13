@@ -260,3 +260,11 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
   自选窗（橙色虚线带）+ 测量表逐带行 + 用其 φ/δt 现算的快慢波/质点运动。
 - 「当前显示」标签标注 `历史 .res`，与 `Ctrl+M` 重算的行区分开。
 - 有历史结果时不自动跑 EV；`Ctrl+M` 仍在（重算并并列一行）。
+
+### 2.16 审批闭环：导出后给出回填命令（v0.11.6）
+
+- 菜单「文件 → 导出核验结果 TSV…」导出成功后，弹窗显示：导出路径 + 下一步说明 +
+  可复制的一行命令（`cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py --from <路径> --recompute`）。
+- 弹窗按钮：「复制命令」（写剪贴板）/「知道了」。
+- 目的：GUI 的判定与主项目 `results/mfast_review/*.tsv` 的 `review` 列是两份文件，
+  必须有一步显式回填；把命令做进界面，避免人工拼错路径或忘记重算统计。

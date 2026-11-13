@@ -2123,6 +2123,29 @@ class MainWindow(QMainWindow):
             return
         self.status_left.setText(
             f"已导出核验结果：{len(self.queue_items)} 条（填入 review {filled} 条）→ {path}")
+        self._show_apply_hint(path, filled)
+
+    # 主项目根（dsh_workflow）—— 回填脚本在那里
+    PROJECT_ROOT = "/home/ljl/dsh/dsh_workflow"
+
+    def _show_apply_hint(self, path: str, filled: int) -> None:
+        """导出后给出「回填主项目 + 重算」的命令（可一键复制）。"""
+        cmd = (f"cd {self.PROJECT_ROOT} && python3 scripts/mfast_review_apply.py "
+               f"--from {path} --recompute")
+        box = QMessageBox(self)
+        box.setWindowTitle("已导出核验结果")
+        box.setIcon(QMessageBox.Information)
+        box.setText(f"已导出 {filled} 条判定 →\n{path}")
+        box.setInformativeText(
+            "下一步：把判定回填到主项目的 review 列并重算统计。\n"
+            "（回填只填空位、绝不覆盖已有判定，写前自动备份 .bak）")
+        box.setDetailedText(cmd)
+        copy_btn = box.addButton("复制命令", QMessageBox.ActionRole)
+        box.addButton("知道了", QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() is copy_btn:
+            QApplication.clipboard().setText(cmd)
+            self.status_left.setText("已复制回填命令到剪贴板")
 
     def show_about(self) -> None:
         QMessageBox.information(

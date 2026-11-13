@@ -133,3 +133,64 @@ def test_export_queue_group_fill_can_be_disabled(tmp_path):
     rows = list(csv.DictReader(out.open(encoding="utf-8"), delimiter="\t"))
     assert filled == 1
     assert rows[0]["review"] == ""   # nlloc 那行没被填
+
+
+def test_export_review_column_uses_ok_bad_unsure(tmp_path):
+    """GUI 判定 → 导出 TSV 的 review 列（ok/bad/unsure，小写，主项目认）。"""
+    import csv
+
+    from swsstudio.core.queue import REVIEW_BAD, REVIEW_OK, REVIEW_UNSURE, export_queue, load_queue
+
+    src = tmp_path / "q.tsv"
+    src.write_text(
+        "lineage\tstation\tevent\trecord\treview\n"
+        "real\tBAS\t2023.334.16.24.BAS\t2023.334.16.24.BAS.2-3.fb1\t\n"
+        "real\tLUS\t2023.340.10.10.LUS\t2023.340.10.10.LUS.2-3.fb1\t\n"
+        "real\tWAD\t2024.001.01.01.WAD\t2024.001.01.01.WAD.2-3.fb1\t\n",
+        encoding="utf-8")
+    items = load_queue(src)
+    out = tmp_path / "out.tsv"
+    filled = export_queue(items, out, {
+        items[0].record_id: REVIEW_OK,
+        items[1].record_id: REVIEW_BAD,
+        items[2].record_id: REVIEW_UNSURE,
+    })
+    assert filled == 3
+    rows = list(csv.DictReader(out.open(encoding="utf-8"), delimiter="\t"))
+    assert [r["review"] for r in rows] == ["ok", "bad", "unsure"]
+    # 原件不被改动
+    assert "review" in src.read_text(encoding="utf-8")
+
+
+def test_apply_hint_command_points_to_main_project(monkeypatch, tmp_path):
+    """导出后弹出的回填命令必须指向主项目的 apply 脚本。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    import swsstudio.ui.main_window as mw
+
+    seen = {}
+
+    class _Box:
+        Information = "info"
+        ActionRole = "action"
+        AcceptRole = "accept"
+
+        def __init__(self, *a, **k):
+            seen["msg"] = self
+
+        def setWindowTitle(self, *a): pass
+        def setIcon(self, *a): pass
+        def setText(self, *a): pass
+        def setInformativeText(self, *a): pass
+        def setDetailedText(self, t): seen["cmd"] = t
+        def addButton(self, *a): return QMessageBox.StandardButton.Ok
+        def exec(self): return QMessageBox.StandardButton.Ok
+        def clickedButton(self): return None
+
+    monkeypatch.setattr(mw, "QMessageBox", _Box)
+    win = mw.MainWindow.__new__(mw.MainWindow)
+    win._show_apply_hint("/tmp/x.reviewed.tsv", 3)
+    cmd = seen["cmd"]
+    assert "scripts/mfast_review_apply.py" in cmd
+    assert "/home/ljl/dsh/dsh_workflow" in cmd
+    assert "--from /tmp/x.reviewed.tsv" in cmd
