@@ -6,17 +6,18 @@
 #   make selfcheck    离屏自检 + 截图到 docs/screenshots/
 #   make realcheck    真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 #   make scan         真实目录扫描性能基准
+#   make queue-check  核验队列对接自检（主项目两张核验表能否全部对到）
 #   make clean        清理缓存
 
 PY   := .venv/bin/python
 PIP  := .venv/bin/pip
 
-.PHONY: all venv install run run-real test selfcheck realcheck scan screenshots clean distclean
+.PHONY: all venv install run run-real test selfcheck realcheck scan queue-check screenshots clean distclean
 
 all: help
 
 help:
-	@sed -n '2,12p' Makefile
+	@sed -n '2,13p' Makefile
 
 venv:
 	@if [ ! -x "$(PY)" ]; then \
@@ -44,6 +45,9 @@ realcheck: venv
 
 scan: venv
 	$(PY) scripts/scan_bench.py
+
+queue-check: venv
+	$(PY) scripts/queue_check.py
 
 screenshots: selfcheck
 

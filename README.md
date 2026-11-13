@@ -399,6 +399,13 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
     --from <你导出的>.reviewed.tsv --recompute
 ```
 
+
+> **队列文件有两种，用途不同**：
+> `priority_queue.tsv`（4837 条逐条，带 `_queue` 优先标记与 `phi_cluster` 聚类值）
+> 与 `review_index.tsv`（2522 条去重，**没有 `_period` 列**、列名是 `grade/phi_deg/page/…`）。
+> GUI 两者都能载入：缺期次时按 **(血缘, 台站, 事件)** 反查（实测 2522/2522 全对上），
+> tooltip 也自动切到审核表的列名。自检：`make queue-check`（默认检查这两张表）。
+
 ⚠ 三条口径：
 
 - **待复核（`unsure`）不算「已认可」**：主项目 `mfast_review_recompute.py` 已改成四桶
