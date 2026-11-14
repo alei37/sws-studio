@@ -1,0 +1,329 @@
+"""测量链：频带/内核选择、自动测量与后台线程、测量结果合并、判定写库。"""
+from __future__ import annotations
+
+from . import (LOG)
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QMessageBox
+from ...core.engines import (
+    all_engines,
+    get_engine,
+)
+from ...core.engines.base import MeasureRequest
+from ...core.history import build_measurements as build_history
+from ...core.history import find_rows as find_history_rows
+from ...core.history import summarize as summarize_history
+from ...core.models import (
+    DECISION_FAIL,
+    DECISION_LABELS,
+    DECISION_PASS,
+    DECISION_PENDING,
+    Record,
+    mfast_row_rank,
+)
+from ..workers import MeasureThread
+
+
+class MeasureMixin:
+    """MainWindow 的测量与判定相关行为。"""
+
+    def _current_band(self) -> tuple[float, float]:
+        data = self.band_combo.currentData()
+        return tuple(data) if data else (1.0, 8.0)
+
+    def _on_band_changed(self) -> None:
+        self._schedule_config_save()
+        if self.current is not None:
+            self._redraw_waveforms()
+            self._schedule_auto_measure()
+
+    def _refresh_engines(self) -> None:
+        self.engine_combo.clear()
+        infos = all_engines()
+        for info in infos:
+            label = f"{info['name']}"
+            if not info["available"]:
+                label += "（不可用）"
+            self.engine_combo.addItem(label, info["id"])
+            if not info["available"]:
+                idx = self.engine_combo.count() - 1
+                self.engine_combo.model().item(idx).setEnabled(False)
+        # 默认：MFAST 可用则 MFAST，否则 EV
+        default = "mfast" if any(i["id"] == "mfast" and i["available"] for i in infos) else "ev_fast"
+        idx = self.engine_combo.findData(default)
+        if idx >= 0:
+            self.engine_combo.setCurrentIndex(idx)
+        self._update_engine_status()
+
+    def _current_engine_id(self) -> str:
+        return self.engine_combo.currentData() or "ev_fast"
+
+    def _update_engine_status(self) -> None:
+        parts = []
+        for info in all_engines():
+            mark = "✓" if info["available"] else "✗"
+            parts.append(f"{mark} {info['id']}")
+        self.status_right.setText("内核: " + "  ".join(parts))
+
+    def _schedule_auto_measure(self, delay_ms: int = 350) -> None:
+        """窗/频带变化后去抖触发自动 EV 预览；测量进行中则记下待补测。"""
+        if not self.auto_ev_check.isChecked() or self.current is None:
+            return
+        if self._measure_thread is not None and self._measure_thread.isRunning():
+            self._auto_pending = True      # 结束后按新记录/新窗补测
+            return
+        if getattr(self, "_auto_timer", None) is not None:
+            self._auto_timer.start(max(0, int(delay_ms)))
+
+    def toggle_auto_preview(self) -> None:
+        if not self.auto_ev_check.isChecked() and getattr(self, "_auto_timer", None):
+            self._auto_timer.stop()
+
+    def _show_history_mfast(self, rec: Record, wf) -> int:
+        """把盘上 ``.res`` 里的历史 MFAST 结果直接摆到界面上（不重跑）。
+
+        返回摆出来的条数（0 = 没有历史结果，退回自动 EV 预览）。
+        """
+        self._history_record_id = None
+        root = getattr(self.cfg, "mfast_root", None)
+        if not root:
+            return 0
+        resel_root = getattr(self.cfg, "mfast_resel_root", None)
+        try:
+            rows = find_history_rows(root, rec.lineage, rec.station, rec.event,
+                                     resel_root=resel_root)
+            if not rows:
+                return 0
+            hist = build_history(wf, rows)
+        except Exception:  # noqa: BLE001 — 历史结果读失败不该挡住看图
+            LOG.exception("读取历史 MFAST 结果失败：%s", rec.event)
+            return 0
+        if not hist:
+            return 0
+        base = [m for m in self._latest_by_record.get(rec.id, []) if m.mode != "history"]
+        self._latest_by_record[rec.id] = hist + base
+        self._history_record_id = rec.id
+        self._show_measurements(self._latest_by_record[rec.id])
+        self.status_left.setText(summarize_history(rows))
+        self.measure_hint.setText(
+            "已显示历史 MFAST 结果（生产口径 snrmax=2，读自盘上结果、未重跑）："
+            "橙色虚线带 = MFAST 自选窗；Ctrl+M 可用当前窗重算一次作对照。")
+        return len(hist)
+
+    def _auto_measure(self, force: bool = False) -> None:
+        """选中记录/换频带后自动跑一次**快速 EV**，让用户立刻看到波形与质点运动。
+
+        注意：这里与工具栏选中的内核无关——MFAST 可能几秒/条，不适合每次选中都跑；
+        MFAST 只在用户按「测量」时执行。
+        """
+        if self.current is None or self.current_wf is None:
+            return
+        if not self.auto_ev_check.isChecked():
+            return
+        # 已经有历史 MFAST 结果时不自动跑 EV —— 否则「快速预览」会把 MFAST 结果顶掉，
+        # 审核时反而看不到真结果（要 EV 预览就手动按「测量」并选 EV）
+        if self._history_record_id == self.current.id:
+            return
+        self.run_measure(engine_id="ev_fast")
+
+    def run_measure(self, engine_id: str | None = None) -> None:
+        if self._measure_thread is not None and self._measure_thread.isRunning():
+            self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
+            self._auto_pending = True      # 别把这次请求丢掉 —— 结束后补测
+            return
+        rec = self.current
+        wf = self.current_wf
+        if rec is None or wf is None:
+            self.status_left.setText("先选择一条记录")
+            return
+        engine_id = engine_id or self._current_engine_id()
+        try:
+            engine = get_engine(engine_id, config=self.cfg)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "内核不可用", f"{engine_id}: {exc}")
+            return
+        if engine is None:
+            QMessageBox.warning(self, "内核不可用", f"未知内核: {engine_id}")
+            return
+        ok, why = engine.available()
+        if not ok:
+            QMessageBox.warning(self, "内核不可用", f"{engine.name}: {why}")
+            return
+        start, end = self.wave_panel.get_window()
+        req = MeasureRequest(
+            waveform=wf, window=(start, end), band=self._current_band(),
+            tlag_max=float(self.tlag_spin.value()),
+            options={"s_pick": getattr(self, "current_s_pick", None),
+                     "station": rec.station, "event": rec.event},
+        )
+        self.measure_btn.setEnabled(False)
+        self.measure_btn.setText("测量中…")
+        self.status_left.setText(f"{engine.name} 测量中（窗 {start:.2f}–{end:.2f} s）…")
+        th = MeasureThread(engine, req, rec.id, self)
+        th.progress.connect(lambda msg, frac: self.status_left.setText(
+            f"{engine.name}: {msg} ({frac * 100:.0f}%)"))
+        th.ok.connect(self._on_measure_ok)
+        th.failed.connect(self._on_measure_failed)
+        th.finished.connect(self._on_measure_finished)
+        th.finished.connect(th.deleteLater)
+        self._measure_thread = th
+        th.start()
+
+    def _on_measure_finished(self) -> None:
+        self._measure_thread = None
+        self.measure_btn.setEnabled(True)
+        self.measure_btn.setText("测量")
+        self._maybe_auto_measure()
+
+    def _maybe_auto_measure(self) -> None:
+        """测量线程结束后补测。
+
+        两种被丢掉的请求在这里补回来：
+        1) 测量进行中换了记录 → 新记录一条测量都没有（右侧页签全空）；
+        2) 测量进行中改了窗 → 显示的是旧窗的快/慢波。
+        """
+        pending = self._auto_pending
+        self._auto_pending = False
+        if self.current is None or self.current_wf is None:
+            return
+        if not self.auto_ev_check.isChecked():
+            return
+        if not pending and self.current.id in self._latest_by_record:
+            return
+        QTimer.singleShot(0, self._auto_measure)
+
+    def _on_measure_failed(self, record_id: str, msg: str) -> None:
+        self.status_left.setText(f"测量失败：{msg.splitlines()[0]}")
+        self.measure_hint.setText(f"测量失败：{msg.splitlines()[0]}")
+
+    def _on_measure_ok(self, record_id: str, rows: list) -> None:
+        rec = self.rec_by_id.get(record_id)
+        try:
+            self.store.add_measurements(record_id, rows)
+        except Exception:  # noqa: BLE001
+            LOG.exception("测量入库失败")
+        merged = self._merge_rows(record_id, rows)
+        if rec is None or self.current is None or rec.id != self.current.id:
+            self.status_left.setText(
+                f"（{rec.station if rec else record_id} 的测量已完成，正在补测当前记录）")
+            return
+        self._show_measurements(merged)
+        ok_rows = [m for m in merged if m.is_ok and m.phi_deg is not None]
+        if ok_rows:
+            # 与面板/表格同口径：报生产重选规则挑出来的那一条（见 _pick_active）
+            m = self._pick_active(merged) or ok_rows[-1]
+            self.status_left.setText(
+                f"完成：{m.engine} {m.variant or m.mode}  φ={m.phi_deg:.1f}°  "
+                f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
+        else:
+            self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
+
+    def _merge_rows(self, record_id: str, rows: list) -> list:
+        """同一记录的多内核测量合并保留。
+
+        规则（v0.11.7 修）：**按「测量批次」整批替换**，而不是按单行 key 替换。
+        MFAST 一条记录会出多行（多滤波带），其中可能两条同评级（如两条 ACl）——
+        旧实现用 (engine, variant, mode, grade) 做 key，后一行会把前一行吃掉，
+        实测丢了 ACl φ=−7.0°（生产表那条），只剩 −8.0°。
+        ⇒ 新批次若含成功行，清掉旧批次里同 (engine, variant, mode) 的所有行；
+          新批次全失败时保留旧行（MFAST 失败不至于把之前成功的 EV 结果冲掉）。
+        """
+        old = list(self._latest_by_record.get(record_id, []))
+        batch = {(m.engine, m.variant or "", m.mode or "") for m in rows}
+        if any(m.is_ok for m in rows):
+            kept = [m for m in old
+                    if (m.engine, m.variant or "", m.mode or "") not in batch]
+        else:
+            kept = old
+        out = sorted(kept + list(rows), key=lambda m: (m.created_at or ""))
+        self._latest_by_record[record_id] = out
+        return out
+
+    _GRADE_ORDER_UI = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
+
+    def _pick_active(self, rows: list):
+        """挑一条来画图／报数：按**生产重选规则**挑（A/B 优先 → SNR 最大 → |Dfast| 最小），
+        再按时间取最新。
+
+        为什么不能「取最新」：MFAST 一条记录会出多个滤波带（如 1–5 Hz 得 ACl φ=−7.0°、
+        0.8–6 Hz 得 ACl φ=−8.0°），生产表里的那一行是**重选后**的（优先 AB、同级取 SNR 最大）。
+        若按时间取最新，面板会显示 −8.0° 而表格显示 −7.0° —— 审核人一眼就以为对不上表。
+        """
+        if not rows:
+            return None
+
+        def rank(m):
+            q = m.quality or {}
+            # ⚠ 历史 .res 行的 quality 里可能没有 dfast_deg ⇒ 回退用 dphi（老口径）
+            raw_d = q.get("dfast_deg")
+            if raw_d is None:
+                raw_d = q.get("dphi")
+            try:
+                dfast = float(raw_d) if raw_d is not None else None
+            except (TypeError, ValueError):
+                dfast = None
+            # 用 core 的共享排序键（生产重选规则：A/B 同级 → SNR 最大 → |Dfast| 最小）
+            # ⚠ 缺 |Dfast| 时当成"最差"（999°），core 的默认值 0 会被当成"最好"
+            is_ab, snr, neg_dfast = mfast_row_rank({
+                "grade": m.grade or "",
+                "snr": q.get("snr"),
+                "dfast_deg": 999.0 if dfast is None else abs(dfast),
+            })
+            has_fs = 1 if (m.artifacts or {}).get("fast") is not None else 0
+            return (is_ab, snr, neg_dfast, has_fs, m.created_at or "")
+
+        return max(rows, key=rank)
+
+    def _show_measurements(self, rows: list) -> None:
+        self.result_panel.set_measurements(rows)
+        active = self._pick_active(rows)
+        self.result_panel.set_active(active)
+        self._show_mfast_windows(active)
+
+    def _show_mfast_windows(self, meas) -> None:
+        """把 MFAST 自选窗画到波形上（历史 tsv 没有窗信息 ⇒ 清空）。"""
+        wins = []
+        if meas is not None and getattr(meas, "artifacts", None):
+            wins = meas.artifacts.get("mfast_windows") or []
+        # 画的是**当前选中那条**测量的 MFAST 自选窗（不是"第一条带窗的"）
+        if not wins and meas is None:
+            self.wave_panel.clear_mfast_windows()
+            return
+        self.wave_panel.set_mfast_windows(wins)
+        if wins:
+            # 同一个「窗」提示要和面板显示的那条测量一致：按窗位置挑最接近的那条
+            win = getattr(meas, "window", None) or (None, None)
+            w = wins[0]
+            if win[0] is not None:
+                w = min(wins, key=lambda x: abs(float(x["wbeg"]) - float(win[0]))
+                        + abs(float(x["wend"]) - float(win[1])))
+            band = f"{w.get('band_lo'):g}–{w.get('band_hi'):g} Hz" if w.get("band_lo") else "?"
+            self.measure_hint.setText(
+                f"MFAST 自选窗（{band}）：{w['wbeg']:.2f}–{w['wend']:.2f} s"
+                f"（φ={w.get('phi', float('nan')):.1f}° δt={w.get('dt_s', 0) * 1000:.0f} ms）"
+                f"；共 {len(wins)} 个滤波带（生产重选取 ACl/SNR 最大那条）")
+
+    def set_decision(self, decision: str) -> None:
+        rec = self.current
+        if rec is None:
+            self.status_left.setText("先选择一条记录")
+            return
+        try:
+            review = self.store.set_review(rec.id, decision,
+                                           comment=self.comment_edit.text().strip(),
+                                           reviewer=self.cfg.reviewer)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        self.reviews[rec.id] = review
+        self._update_row_decision(rec.id)
+        self._refresh_stats()
+        self.status_left.setText(f"{rec.station} {rec.event} → {DECISION_LABELS.get(decision, decision)}")
+        if self.auto_next_check.isChecked() and decision in (DECISION_PASS, DECISION_FAIL):
+            self.move_record(1, next_pending=True)
+
+    def _update_row_decision(self, record_id: str) -> None:
+        """判定变化 ⇒ 只更新那一行（模型局部更新，不重建整表）。"""
+        review = self.reviews.get(record_id)
+        decision = review.decision if review else DECISION_PENDING
+        self.table.update_by_id(record_id, decision=decision)

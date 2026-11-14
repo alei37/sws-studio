@@ -140,7 +140,7 @@ QComboBox::drop-down {{ border: none; width: 18px; }}
 QComboBox QAbstractItemView {{ background: {BG2}; border: 1px solid {GRID}; }}
 QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {{ border-color: {ACCENT_DIM}; }}
 
-QTableWidget {{
+QTableWidget, QTableView {{
     background: {BG1};
     alternate-background-color: {BG2};
     gridline-color: {GRID};
@@ -156,7 +156,7 @@ QHeaderView::section {{
     padding: 5px 6px;
     font-weight: 600;
 }}
-QTableWidget::item {{ padding: 3px 6px; }}
+QTableWidget::item, QTableView::item {{ padding: 3px 6px; }}
 QTabWidget::pane {{ border: 1px solid {GRID}; border-radius: 6px; background: {BG1}; }}
 QTabBar::tab {{
     background: {BG0};

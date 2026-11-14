@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.12.0"
+APP_VERSION = "0.13.0"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -76,6 +76,9 @@ class AppConfig:
     #   mfast_mfm 等脚本是 `source mfast_config` ⇒ **PATH 里谁排在前面谁生效**。
     #   把这个目录放最前 ⇒ GUI 里 Ctrl+M 重跑与生产口径一致（不改全局安装）。
     mfast_config_shim: str = "/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2"
+    # 扫描时核对「SAC 字节数 == 632 + 4×npts」（用已打开句柄 fstat ⇒ 零额外 I/O）。
+    # 截断文件会**静默少数据**，是新数据到手必查项之一（AGENTS.md 硬规则）。
+    verify_sac_size: bool = True
     demo_workspace: str = str(DEMO_DATA_DIR)
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)

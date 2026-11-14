@@ -284,7 +284,7 @@ class MyEngine(Engine):
   测量与标注默认窗，改完请跑 `scripts/realcheck.py`。
 - **记录级质量**（v2.2）：`quality_label`（good/weak/null/unusable）+ `split_confidence`（1–5）
   两列，与点标注独立；导出列名 `quality_label/split_confidence/comment`（库里是 `note`）。
-- **测试**：`tests/test_annotation.py`（26）+ `tests/test_annotate_gui.py`（27）⇒ 全套 162 项。
+- **测试**：`tests/test_annotation.py`（26）+ `tests/test_annotate_gui.py`（27）⇒ 全套 209 项。
 
 ### 3.9 主题（v0.11）
 
@@ -394,3 +394,50 @@ MFAST **不使用**我们传给 `MeasureRequest.window` 的窗（引擎只把 S 
 `Measurement.window` 现在写 **MFAST 自己的自选窗**（`.summ`/`.res` 的 `wbeg/wend`），
 artifacts 只挂**本行**那条窗（另存 `all_mfast_windows` 供对照）——原来写的是我们请求的窗，
 UI 还会从全部滤波带里挑一条显示 ⇒ 提示条上的 φ/δt 可能是**另一个滤波带**的。
+
+## 3.15 v0.13：主窗口拆分 + 表格模型 + SAC 自洽检查（2026-11-14）
+
+### 3.15.1 主窗口 = 6 个 mixin
+
+```
+MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, QueueMixin, SettingsMixin, KeysMixin, QMainWindow)
+```
+
+| mixin | 行数 | 负责 |
+|---|---|---|
+| `mixins/records.py` | 642 | 扫描/加载/过滤/去重/选中/波形重绘/导出当前视图 |
+| `mixins/annotate.py` | 401 | 标注模式：点标注/撤销/保存/导出/单条 SAC |
+| `mixins/measure.py` | 329 | 频带/内核/自动测量/测量线程/人工判定 |
+| `mixins/keys.py` | 192 | app 级事件过滤器 + 按键分发 |
+| `mixins/queue.py` | 164 | 核验队列载入/应用/导出 |
+| `mixins/settings.py` | 60 | 配置读写/主题切换 |
+| `main_window.py` | 647 | `__init__` + 三个 `_build_*` + 菜单 + `closeEvent` |
+
+共享常量（`LOG`、`MODE_MEASURE/ANNOTATE`、`SHIFT_MOD/CTRL_MOD`）放 `mixins/__init__.py` ——
+mixin **不反向 import main_window**（否则循环依赖）。
+
+### 3.15.2 表格：QTableView + QAbstractTableModel
+
+`swsstudio/ui/record_table.py`（382 行）：
+
+- `TableRow`：一行数据（`record_id` / `cells[10]` / `decision` / `nograde_code` /
+  `nograde_tooltip` / `has_annotation` / `tooltip`）。
+- `RecordTableModel`：模型**只装当前可见行** ⇒ 过滤 = `set_rows()` 重建（不再 `setRowHidden`）；
+  `row_of` / `update_by_id` O(1) 定位；颜色实时读 theme（切主题不用重建模型）。
+- `RecordTableView`：`QTableView` + 旧 API 兼容层（`rowCount` / `cellText` / `currentRow` /
+  `isRowHidden`(恒 False) / `rowSelected(int)` 信号）。
+
+行对象在 `_populate_table` 里**只建一次并缓存**（`_rows_by_id`），过滤时复用；
+判定/标注列的变化用 `update_by_id` 就地改 ⇒ 缓存不会过期。
+
+⚠ 列宽用**固定值**（`_COLUMN_WIDTHS`）：`ResizeToContents` 在 8000 行时每次模型 reset 都要
+逐格量宽（实测过滤一次几百毫秒）。
+
+### 3.15.3 SAC 自洽检查（632 + 4×npts）
+
+- `core/sacio.py::read_header_fast()` 从**已打开的句柄** `os.fstat(fh.fileno()).st_size` 取真实
+  字节数（**零额外 I/O**）写进 `hdr["file_size"]`。
+- `core/catalog.py::_scan()` 用它核 `.e` 分量；不符 ⇒ `LOG.warning` + `meta["size_ok"]=False` +
+  `stats["size_mismatch"]`。
+- `core/sacio.py::load_record()` **先核尺寸再读数据**：`.e/.n/.z` 任一被截断 ⇒
+  `ValueError("SAC 文件被截断 …")`（`.n/.z` 不在扫描期核 ⇒ 加载时才报，省掉 2 万次 stat）。

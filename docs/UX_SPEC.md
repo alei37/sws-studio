@@ -293,3 +293,13 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 | **撤销比对全字段** | `label_type / t_fast / t_slow / win_start / win_end / decision / confidence / quality_label / split_confidence / note / null_flag` 全比 ⇒ 只改质量也能撤销 |
 | **margin 由已存窗反推** | 标注面板的 margin 不单独入库；切回一条标注时用 `t_fast − win_start` 反推回填（只有窗没有 onset 的历史标注反推不出 ⇒ 退回默认 0.10 s） |
 | **关窗安全** | 关闭时先中断并等待扫描/测量线程（原来会 `QThread: Destroyed while thread is still running` ⇒ SIGABRT） |
+
+## 2.19 v0.13 的交互变化（2026-11-14）
+
+| 变化 | 用户可见的效果 |
+|---|---|
+| 表格换成模型 | 过滤/去重时表格**整体重画**（不再保留隐藏行的选中态）；行号每次过滤都会变 ⇒ 任何按行号的外部引用都应改按 record_id |
+| 判定/标注列局部更新 | 判定后该行立刻变色、标注列立刻出「✓」，其余行不重画（8000 行也瞬时） |
+| 列宽固定 | 列宽不随内容变（拖分隔条可手调）；换主题不影响 |
+| SAC 截断检查 | 加载被截断的记录时右栏提示「读取波形失败：SAC 文件被截断 …」，而不是显示半截波形 |
+| 统计条 | 不变（显示数 = 模型行数 = 当前可见行数） |

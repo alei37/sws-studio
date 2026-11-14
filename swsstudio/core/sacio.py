@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import os
 import struct
 from pathlib import Path
 from typing import Optional
@@ -113,10 +114,15 @@ def check_file_size(path: Path, npts: int) -> tuple[bool, int, int]:
 
 
 def read_header_fast(path: Path) -> dict:
-    """只读 632 字节头段（批量扫描用，比 obspy 快一个量级）。"""
+    """只读 632 字节头段（批量扫描用，比 obspy 快一个量级）。
+
+    头段里额外带一个 ``file_size``（从已打开的句柄 fstat 得到，**零额外 I/O**），
+    供调用方核对 ``632 + 4×npts`` 与真实字节数是否一致（截断文件会静默少数据）。
+    """
     path = Path(path)
     with open(path, "rb") as fh:
         raw = fh.read(632)
+        size = os.fstat(fh.fileno()).st_size
     if len(raw) < 632:
         raise ValueError(f"SAC 文件过短: {path}")
     for endian in ("<", ">"):
@@ -138,6 +144,7 @@ def read_header_fast(path: Path) -> dict:
             for key, off in _SAC_STRING_OFFSETS.items():
                 hdr[key] = raw[off:off + 8].decode("ascii", "replace").strip()
             hdr["delta"] = delta
+            hdr["file_size"] = size
             return hdr
     raise ValueError(f"无法识别 SAC 头段: {path}")
 
@@ -225,14 +232,34 @@ def guess_s_pick(hdr: dict) -> Optional[float]:
 
 
 def load_record(record: Record) -> Waveform:
-    """加载一条记录的三分量；缺分量/采样率不一致时报错。"""
+    """加载一条记录的三分量；缺分量/采样率不一致时报错。
+
+    ⚠ 同时核对「文件大小 == 632 + 4×npts」：上游截断过的 SAC **头段说 npts、
+    文件却更短** ⇒ 按头段读会越界，轻则读到垃圾、重则静默少数据
+    （库里 5 期就有一个 11.8 h 的截断文件）。截断 ⇒ 直接报错，不给半个波形。
+    """
     arrays: dict[str, np.ndarray] = {}
     hdrs: dict[str, dict] = {}
     fs_list = []
+    size_detail: dict[str, str] = {}
     for comp in COMPONENTS:
         path = record.paths.get(comp)
         if not path or not Path(path).exists():
             raise FileNotFoundError(f"缺少分量 .{comp}: {record.paths}")
+        # 先核字节数（头段 npts 与文件长度必须自洽），再读数据 ——
+        # 截断文件读起来会越界/报 obspy 的错，症状离根因很远。
+        # ⚠ 头段快速解析失败时不阻塞加载（交给 obspy 读），只跳过尺寸核对。
+        try:
+            hdr_head = read_header_fast(Path(path))
+        except Exception:  # noqa: BLE001
+            hdr_head = {}
+        if hdr_head:
+            ok, actual, expect = check_file_size(Path(path), int(hdr_head.get("npts") or 0))
+            if not ok:
+                size_detail[comp] = f"{actual}B≠{expect}B"
+                if actual < expect:
+                    raise ValueError(
+                        f"SAC 文件被截断 .{comp}: {path}（实际 {actual} B < 期望 {expect} B）")
         data, fs, hdr = read_sac(Path(path))
         arrays[comp] = data
         hdrs[comp] = hdr
@@ -243,6 +270,8 @@ def load_record(record: Record) -> Waveform:
     npts = min(len(v) for v in arrays.values())
     meta = dict(hdrs["e"])
     meta.update(_compute_geometry(hdrs["e"]))
+    if size_detail:
+        meta["size_detail"] = "; ".join(f"{k}:{v}" for k, v in size_detail.items())
     s_pick = guess_s_pick(hdrs["e"])
     if record.s_pick is None and s_pick is not None:
         record.s_pick = s_pick

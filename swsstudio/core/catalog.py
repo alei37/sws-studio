@@ -74,12 +74,16 @@ def _guess_s_pick(hdr: dict) -> Optional[float]:
     return None
 
 
-def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None) -> list[Record]:
+def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None,
+          verify_sizes: bool = True) -> list[Record]:
     """扫描一个根目录下的三分量记录。
 
     真实数据在机械盘上 cold-read 单文件约 20–40 ms（每次只读 632 B 头段也躲不掉
     寻道延迟），顺序扫 3000 条要 2 分钟；GUI 启动不能等这么久。因此先收集三元组，
     再用线程池并发读头段（I/O 受限，16 线程通常 5–10× 加速）。
+
+    ``verify_sizes``：用**已打开句柄的 fstat**（零额外 I/O）核对
+    「文件大小 == 632 + 4×npts」，只查 .e 分量（.n/.z 在加载记录时再查）。
     """
     trips = list(_iter_triplets(root))
     total = len(trips)
@@ -104,6 +108,14 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None) -> 
         except Exception as exc:  # noqa: BLE001
             LOG.debug("跳过坏记录 %s: %s", stem, exc)
             return None
+        size_ok = True
+        file_size = int(hdr.get("file_size") or 0)
+        if verify_sizes:
+            npts = int(hdr.get("npts") or 0)
+            size_ok = (file_size == 632 + 4 * npts)
+            if not size_ok:
+                LOG.warning("SAC 字节数与头段不符 %s: 实际 %d B ≠ 期望 %d B",
+                            stem, file_size, 632 + 4 * npts)
         meta = {
             "delta": hdr.get("delta"), "npts": hdr.get("npts"),
             "b": hdr.get("b"), "e": hdr.get("e"),
@@ -111,6 +123,7 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None) -> 
             "stla": hdr.get("stla"), "stlo": hdr.get("stlo"), "stel": hdr.get("stel"),
             "evla": hdr.get("evla"), "evlo": hdr.get("evlo"), "evdp": hdr.get("evdp"),
             "dist": hdr.get("dist"), "baz": hdr.get("baz"), "gcarc": hdr.get("gcarc"),
+            "file_size": file_size, "size_ok": size_ok,
         }
         rid = f"{lineage or 'na'}|{period or 'na'}|{station}|{stem}"
         return Record(
@@ -425,8 +438,14 @@ def scan_workspace(
     mfast_root: Optional[str | Path] = None,
     progress: Optional[Callable[[int, int], None]] = None,
     all_grades_tsv: Optional[str | Path] = None,
+    verify_sizes: bool = True,
 ) -> tuple[list[Record], dict]:
-    """扫描多个数据根目录并关联历史 MFAST，返回 (records, stats)。"""
+    """扫描多个数据根目录并关联历史 MFAST，返回 (records, stats)。
+
+    ``verify_sizes``：核对 SAC 字节数与头段 npts 是否自洽（632 + 4×npts），
+    结果写进 ``stats["size_mismatch"]``（数量）。截断文件**静默少数据**，
+    这是新数据到手必查项之一（AGENTS.md 硬规则）。
+    """
     records: list[Record] = []
     seen: set[str] = set()
     errors = 0
@@ -435,7 +454,7 @@ def scan_workspace(
         if not root.exists():
             continue
         try:
-            batch = _scan(root, progress=progress)
+            batch = _scan(root, progress=progress, verify_sizes=verify_sizes)
         except Exception as exc:  # noqa: BLE001
             LOG.warning("扫描失败 %s: %s", root, exc)
             errors += 1
@@ -455,12 +474,14 @@ def scan_workspace(
         g = best_grade(rec)
         if g:
             grades[g] = grades.get(g, 0) + 1
+    n_bad_size = sum(1 for r in records if r.meta.get("size_ok") is False)
     stats = {
         "n_records": len(records),
         "n_with_mfast": n_mfast,
         "n_stations": len({r.station for r in records}),
         "errors": errors,
         "grades": grades,
+        "size_mismatch": n_bad_size,
     }
     return records, stats
 

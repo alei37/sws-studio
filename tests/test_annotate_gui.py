@@ -261,7 +261,7 @@ def test_save_annotation_to_store(win):
         store.close()
     # 表格最后一行标上「✓」
     row = win._row_ids.index(rec.id)
-    assert win.table.item(row, 9).text() == "✓"
+    assert win.table.cellText(row, 9) == "✓"
 
 
 def test_clear_annotation(win):
@@ -277,7 +277,7 @@ def test_clear_annotation(win):
     finally:
         store.close()
     row = win._row_ids.index(rec.id)
-    assert win.table.item(row, 9).text() == "—"
+    assert win.table.cellText(row, 9) == "—"
 
 
 def test_undo_restores_draft(win):
@@ -569,7 +569,7 @@ def test_annotation_column_survives_table_rebuild(win):
     win._save_annotation()
     win._populate_table()
     row = win._row_ids.index(rec.id)
-    assert win.table.item(row, 9).text() == "✓"
+    assert win.table.cellText(row, 9) == "✓"
 
 
 def test_annotate_mode_double_click_does_not_auto_measure(win):

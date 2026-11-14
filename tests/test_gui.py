@@ -65,7 +65,7 @@ def test_decision_persisted(win, qtbot):
     assert rev is not None and rev.decision == DECISION_PASS
     # 判定后行内状态同步
     row = win._row_ids.index(rid)
-    assert win.table.item(row, 8).text() == "合格"
+    assert win.table.cellText(row, 8) == "合格"
 
 
 def test_next_record_shortcut_click(win, qtbot):
@@ -276,7 +276,8 @@ def test_grade_filter_combo_exists(win, qtbot):
     qtbot.wait(50)
     visible = [r for r in range(win.table.rowCount()) if not win.table.isRowHidden(r)]
     assert visible == []
-    assert best_grade(win.rec_by_id[win._row_ids[0]]) == ""
+    # ⚠ v0.13 起 _row_ids 只含**可见行** ⇒ 过滤后为空 ⇒ 用 records[0]
+    assert best_grade(win.records[0]) == ""
     win.grade_combo.setCurrentIndex(win.grade_combo.findData("all"))
 
 

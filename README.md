@@ -50,7 +50,7 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/v0.7/标注 共 135 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/标注/交互/表格模型 共 209 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -165,6 +165,23 @@ GUI 里勾「**只看 QUEUE 优先**」即只显示这 293 条；导出时判定
 
 > 审查报告原文存档：`/home/ljl/dsh/dsh_workflow/.tmp/sws_compare/eng/sws_gui_review_2026-11-13.md`
 
+### 3.12 v0.13.0：结构拆分 + 表格虚拟化 + SAC 自洽检查（2026-11-14）
+
+v0.12 的 code review 留了三件事，这版做完：
+
+| 事项 | 做法 | 效果 |
+|---|---|---|
+| **主窗口太大** | `main_window.py` 2347 行 → **647 行**；按职责拆成 6 个 mixin（`records` 642 / `annotate` 401 / `measure` 329 / `keys` 192 / `queue` 164 / `settings` 60），纯搬移不改行为 | 改一个功能不用再翻 2000 行；每个 mixin ≤700 行 |
+| **表格未虚拟化** | `QTableWidget` → `QTableView + QAbstractTableModel`（新文件 `swsstudio/ui/record_table.py`）：模型**只装可见行**，过滤 = 重建模型（不再 `setRowHidden`）；行对象缓存复用；列宽固定（`ResizeToContents` 会逐格量宽 ⇒ 8000 行时过滤要几百毫秒） | 填充 2.92 s → **1.3–1.7 s**；过滤 61–90 ms → **46–63 ms**；行定位 O(1)、不再有「看不见的行」 |
+| **SAC 文件可能截断** | 扫描时用 `fstat`（**零额外 I/O**）核 `.e` 分量的 `632 + 4×npts`；加载记录时逐分量核 `.e/.n/.z`，不符直接报错「SAC 文件被截断」；`scan_workspace` 返回 `size_mismatch` | 上游截断的文件不再被当成正常数据读进来（本批 8341 条实测 0 个不符） |
+
+顺带修的：
+
+- `QTableView` 没有 `currentRow()`（那是 `QTableWidget` 的 API）⇒ 视图补了兼容方法；
+- 测试里所有 `QMessageBox` 静态方法被 fixture 屏蔽成 no-op —— 以前一处导出异常会弹出**模态**框，
+  让整套 pytest 卡住（实测挂过一次，14 小时）；
+- `tests/` 新增：`test_record_table.py`（29）、`test_sac_integrity.py`（6）、`test_mixins.py`（12）。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -254,7 +271,7 @@ swsstudio/
 ## 7. 自检与测试
 
 ```bash
-.venv/bin/python -m pytest -q                 # 162 passed
+.venv/bin/python -m pytest -q                 # 209 passed
 .venv/bin/python scripts/selfcheck.py         # 离屏截图 + 自动 EV 冒烟（docs/screenshots/）
 .venv/bin/python scripts/realcheck.py         # 真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 .venv/bin/python scripts/scan_bench.py --with-gui-index   # 真实目录扫描性能（含 MFAST 索引）
@@ -275,7 +292,8 @@ MFAST 3–10 s/条；EV 0.01–0.5 s/条。
 - **显示与测量口径**：波形页可切「显示滤波后」；测量始终使用滤波后数据。质点运动按当前测量 φ/δt
   旋转+时移，**假设单层水平各向异性**——真实多层/倾斜情形下「校正后应为直线」只是近似。
 - **MFAST 慢**：3–10 s/条（含拷贝与 TauP），批量筛查建议先用 EV 预览、只对候选记录跑 MFAST。
-- **表格未虚拟化**：3000+ 行流畅；>1 万行建议换 `QTableView + QAbstractTableModel`（ROADMAP v0.3）。
+- ~~**表格未虚拟化**~~：v0.13 已换成 `QTableView + QAbstractTableModel`（模型只装可见行），
+  实测 8341 行：填充 1.3–1.7 s、过滤 46–63 ms、去重切换 0.28 s；列宽固定（不再逐格量宽）。
 - **去重会隐藏血缘副本**：默认只显示 `real` 血缘那条；要比较三份血缘请取消「血缘去重」勾选
   （或用队列 tooltip 里的「同事件 N 条血缘」对照）。
 - **MFAST 的 grader 退出码**不可靠（「no good filter found」但产物已生成）——引擎以 `*.fb*.e` 产物为准。

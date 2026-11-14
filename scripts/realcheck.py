@@ -91,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     # 找到目标记录
     row = -1
     for i in range(win.table.rowCount()):
-        station = win.table.item(i, 0).text()
-        event = win.table.item(i, 1).text()
+        station = win.table.cellText(i, 0)
+        event = win.table.cellText(i, 1)
         if f"{event}.{station}" == args.target:
             row = i
             break
