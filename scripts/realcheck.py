@@ -174,6 +174,33 @@ def main(argv: list[str] | None = None) -> int:
     win.grab().save(args.shot)
     print(f"[realcheck] 截图: {args.shot}")
 
+    # ---- 检查 MFAST 模式（v0.14）：核对「检查模式用的生产解」与历史值一致 ----
+    from swsstudio.ui.mixins import MODE_CHECK  # noqa: PLC0415
+    win.mode_combo.setCurrentIndex(win.mode_combo.findData(MODE_CHECK))
+    ok = _wait(app, lambda: win.status_left.text().startswith(("检查完成", "检查失败")), 120,
+               "检查模式")
+    print(f"[realcheck] 检查模式: {win.status_left.text()}")
+    payload = dict(getattr(win, "_last_check_payload", {}) or {})
+    prod = payload.get("prod") or {}
+    summ = payload.get("summary") or {}
+    if prod:
+        print(f"[realcheck] 检查用的生产解: φ={prod.get('phi'):+.1f}° dt={prod.get('dt'):.3f}s"
+              f"  窗 {summ.get('n', '?')} 个（null {summ.get('n_null', '?')}）"
+              f"  来源: {payload.get('source')}")
+        if hist:
+            dphi = abs(((float(prod.get("phi", 0.0)) - hist["phi_deg"]) + 90) % 180 - 90)
+            ddt = abs(float(prod.get("dt", 0.0)) - hist["dt_s"])
+            print(f"[realcheck] 检查解 vs 历史值: |dphi|={dphi:.2f}°  |ddt|={ddt * 1000:.1f} ms")
+            if dphi > 2.0 or ddt > 0.010:
+                print("[realcheck] 警告：检查模式用的生产解与历史值不一致")
+    shot2 = Path(args.shot).with_name("real_check.png")
+    win.grab().save(str(shot2))
+    print(f"[realcheck] 检查模式截图: {shot2}")
+    if not ok:
+        print("[realcheck] 失败：检查模式没产出结果", file=sys.stderr)
+        win.close()
+        return 1
+
     win.close()
     _pump(app, 0.2)
     print("[realcheck] 通过")

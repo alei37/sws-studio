@@ -70,11 +70,12 @@ from .workers import (
     ScanThread,
 )
 
-from .mixins import (CTRL_MOD, MODE_ANNOTATE, MODE_MEASURE,
-                     SHIFT_MOD, _ANNO_COALESCE_TAGS)
+from .mixins import (CTRL_MOD, MODE_ANNOTATE, MODE_CHECK, MODE_EV,
+                     MODE_MEASURE, SHIFT_MOD, _ANNO_COALESCE_TAGS)
 from .mixins.records import RecordsMixin
 from .mixins.measure import MeasureMixin
 from .mixins.annotate import AnnotateMixin
+from .mixins.check import CheckMixin
 from .mixins.queue import QueueMixin
 from .mixins.settings import SettingsMixin
 from .mixins.keys import KeysMixin
@@ -122,7 +123,8 @@ def _compact(combo, chars: int = 10, min_w: int = 100) -> None:
     combo.setMinimumWidth(min_w)
 
 
-class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, QueueMixin, SettingsMixin, KeysMixin, QMainWindow):
+class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
+               QueueMixin, SettingsMixin, KeysMixin, QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
         self.cfg = config or AppConfig.load()
@@ -232,10 +234,14 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, QueueMixin, Settings
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("测量", MODE_MEASURE)
         self.mode_combo.addItem("标注", MODE_ANNOTATE)
+        self.mode_combo.addItem("检查 MFAST", MODE_CHECK)
+        self.mode_combo.addItem("EV 手动", MODE_EV)
         self.mode_combo.setToolTip(
             "测量：原 v0.7 行为（双击设窗、Space 测量、←/→ 切记录）\n"
             "标注：单击设标注点（A/B），Shift=强制 B，Ctrl=强制 A；\n"
-            "      ←/→ 微调当前点 ±0.01 s（Shift ±0.1 s），Ctrl+←/→ 切记录，Ctrl+Z 撤销")
+            "      ←/→ 微调当前点 ±0.01 s（Shift ±0.1 s），Ctrl+←/→ 切记录，Ctrl+Z 撤销\n"
+            "检查 MFAST：读盘上生产结果（不重跑）+ .clustxy 逐窗真值表 ⇒ 窗口稳定性与目标函数\n"
+            "EV 手动：强制 EV 快核，拖窗即重算")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         _compact(self.mode_combo, chars=6, min_w=70)
         bar1.addWidget(self.mode_combo)
@@ -593,7 +599,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, QueueMixin, Settings
         QThread 还活着而窗口被析构 ⇒ `QThread: Destroyed while thread is still running`
         ⇒ 进程直接 abort（退出码 134）。所以必须先 requestInterruption + wait。
         """
-        for name in ("_scan_thread", "_measure_thread"):
+        for name in ("_scan_thread", "_measure_thread", "_check_thread"):
             th = getattr(self, name, None)
             if th is None:
                 continue

@@ -2,7 +2,7 @@
 #
 #   make run          启动 GUI（demo 数据）
 #   make run-real     启动 GUI（真实数据目录，读 AppConfig）
-#   make test         全部测试（core/engines/GUI/queue/标注/历史回放/交互，162 项）
+#   make test         全部测试（core/engines/GUI/queue/标注/历史回放/交互/表格模型/检查模式，245 项）
 #   make selfcheck    离屏自检 + 截图到 docs/screenshots/
 #   make realcheck    真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
 #   make scan         真实目录扫描性能基准

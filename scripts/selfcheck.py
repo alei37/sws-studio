@@ -103,6 +103,25 @@ def main(argv: list[str] | None = None) -> int:
     win.grab().save(str(out / "after_decision.png"))
     print(f"[selfcheck] 判定后截图: {out / 'after_decision.png'}")
 
+    # ---- 检查 MFAST 模式（v0.14）：稳定性页签 + 目标函数面 ----
+    from swsstudio.ui.mixins import MODE_CHECK  # noqa: PLC0415
+    win.mode_combo.setCurrentIndex(win.mode_combo.findData(MODE_CHECK))
+    _pump(app, 0.3)
+    chk = _wait_for(app, lambda: win.status_left.text().startswith(("检查完成", "检查失败")), 30)
+    stab_idx = win.result_panel._stability_tab_index
+    if stab_idx >= 0 and win.result_panel.tabs.isTabVisible(stab_idx):
+        win.result_panel.tabs.setCurrentIndex(stab_idx)
+    _pump(app, 0.3)
+    win.grab().save(str(out / "check_mode.png"))
+    print(f"[selfcheck] 检查模式: {'ok' if chk else '失败'}  {win.status_left.text()}")
+    print(f"[selfcheck] 检查模式截图: {out / 'check_mode.png'}")
+    if not chk:
+        print("[selfcheck] 失败：检查模式没有产出结果", file=sys.stderr)
+        win.close()
+        return 1
+    win.mode_combo.setCurrentIndex(win.mode_combo.findData("measure"))
+    _pump(app, 0.2)
+
     stats = win.store.stats()
     print(f"[selfcheck] 评审库 stats: {stats}")
 

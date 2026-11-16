@@ -19,6 +19,11 @@ from ...core.models import Measurement
 from .. import theme as T
 from .hint_label import HintLabel
 
+try:  # 稳定性面板（检查 MFAST 模式）；缺失时退化成空页签（不炸）
+    from .stability_panel import StabilityPanel
+except Exception:  # pragma: no cover - 只有组件没装上才会走
+    StabilityPanel = None
+
 pg.setConfigOptions(antialias=True, background=T.BG2, foreground=T.FG_DIM)
 
 FS_HINT = "对齐后 slow 与 fast 同相 ⇒ 快慢波分离可信；90° 模糊时 φ 相差 90° 而 δt 变号。"
@@ -141,6 +146,10 @@ class ResultPanel(QWidget):
         self.p_surf.addItem(self.surf_img)
         self.surf_marker = pg.ScatterPlotItem(size=12, brush=pg.mkBrush(255, 255, 255), pen=pg.mkPen("#000", width=1))
         self.p_surf.addItem(self.surf_marker)
+        # MFAST 生产解标记（检查模式用）：红圈
+        self.prod_marker = pg.ScatterPlotItem(size=14, brush=pg.mkBrush(0, 0, 0, 0),
+                                              pen=pg.mkPen("#ef5350", width=2))
+        self.p_surf.addItem(self.prod_marker)
         self.p_surf.invertY(False)
         lay.addWidget(self.surf_glw)
         self.surf_hint = HintLabel("λ² 归一化面（越暗越接近极小）；白色十字 = 最优解。MFAST 无此输出时显示空。")
@@ -162,6 +171,21 @@ class ResultPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         lay.addWidget(self.table)
         self.tabs.addTab(page_tab, "测量")
+
+        # ---------------- 窗口稳定性（检查 MFAST 模式）
+        self.stability_panel = StabilityPanel() if StabilityPanel is not None else QWidget()
+        page_stab = QWidget()
+        lay = QVBoxLayout(page_stab)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.stability_panel)
+        self.tabs.addTab(page_stab, "稳定性")
+        self._stability_tab_index = self.tabs.indexOf(page_stab)
+        # 默认隐藏：只有「检查 MFAST」模式才需要（见 set_stability_visible）
+        try:
+            self.tabs.setTabVisible(self._stability_tab_index, False)
+        except Exception:  # pragma: no cover - 老 Qt 没有 setTabVisible
+            pass
+        self._check_surface: dict | None = None
         # 按当前主题上色（见 WaveformPanel 同名注释）
         self.restyle()
 
@@ -186,6 +210,13 @@ class ResultPanel(QWidget):
         self.slow_aligned_curve.setPen(pg.mkPen(T.ACCENT, width=1.6))
         self.surf_marker.setBrush(pg.mkBrush(T.FG))
         self.surf_marker.setPen(pg.mkPen(T.BG0, width=1))
+        self.prod_marker.setPen(pg.mkPen(T.BAD, width=2))
+        panel = getattr(self, "stability_panel", None)
+        if panel is not None and hasattr(panel, "restyle"):
+            try:
+                panel.restyle()
+            except Exception:  # noqa: BLE001
+                pass
         for lab in (self.motion_hint, self.fs_hint, self.surf_hint, self.source_label):
             lab.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
 
@@ -198,12 +229,99 @@ class ResultPanel(QWidget):
             c.setData([], [])
         self.surf_img.clear()
         self.surf_marker.setData([], [])
+        self.prod_marker.setData([], [])
         self.fs_hint.setText(FS_HINT_EMPTY)
         self.motion_hint.setText(MOTION_HINT_EMPTY)
 
     def clear(self) -> None:
         self.clear_plots()
         self.table.setRowCount(0)
+        self._check_surface = None
+        self.set_stability([], {}, "")
+
+    # ------------------------------------------------------------------
+    # 检查 MFAST 模式：窗口稳定性 + 目标函数
+    # ------------------------------------------------------------------
+    def set_stability_visible(self, visible: bool) -> None:
+        """显示/隐藏「稳定性」页签（检查 MFAST 模式）。"""
+        idx = getattr(self, "_stability_tab_index", -1)
+        if idx < 0:
+            return
+        try:
+            self.tabs.setTabVisible(idx, bool(visible))
+        except Exception:  # pragma: no cover - 老 Qt 没有 setTabVisible
+            return
+        if visible:
+            self.tabs.setCurrentIndex(idx)
+
+    def set_stability(self, rows: list[dict], summary: dict, source: str = "") -> None:
+        """把窗口稳定性数据交给稳定性面板（没有面板就忽略）。"""
+        panel = getattr(self, "stability_panel", None)
+        if panel is None or not hasattr(panel, "set_data"):
+            return
+        try:
+            panel.set_data(rows or [], summary or {}, source or "")
+        except Exception:  # noqa: BLE001 - 面板出错不该拖垮主界面
+            pass
+
+    def set_check_surface(self, surface: dict, prod: dict | None = None,
+                          sharpness: dict | None = None) -> None:
+        """「目标函数」页显示检查模式的 λ² 面。
+
+        白十字 = EV 在该窗上的最优解；红圈 = MFAST 生产解（折到 [0,180) 与网格对齐）。
+        """
+        self._check_surface = dict(surface or {})
+        prod = prod or {}
+        sharp = sharpness or {}
+        surf = self._check_surface.get("surface")
+        phis = self._check_surface.get("phis")
+        lag = self._check_surface.get("lag_s")
+        if surf is None or phis is None or lag is None:
+            self.surf_img.clear()
+            self.surf_marker.setData([], [])
+            self.prod_marker.setData([], [])
+            self.surf_hint.setText(
+                "（检查模式：没有目标函数面 —— 该记录没有 MFAST 生产窗，或窗太短分辨不了 δt）")
+            return
+        surf = np.asarray(surf, dtype=float)
+        vmin = float(np.nanmin(surf)) if surf.size else 0.0
+        vmax = float(np.nanmax(surf)) if surf.size else 1.0
+        if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+            vmin, vmax = 0.0, 1.0
+        surf = np.nan_to_num(surf, nan=vmax)
+        self.surf_img.setOpts(axisOrder="row-major")
+        self.surf_img.setImage(surf, autoLevels=False, levels=(vmin, vmax))
+        self.surf_img.setRect(QRectF(float(lag[0]), float(phis[0]),
+                                     float(lag[-1] - lag[0]), float(phis[-1] - phis[0])))
+        phi = self._check_surface.get("phi")
+        dt = self._check_surface.get("dt")
+        if phi is not None and dt is not None:
+            self.surf_marker.setData([float(dt)], [float(phi)])
+        pphi = prod.get("phi")
+        pdt = prod.get("dt")
+        if pphi is not None and pdt is not None:
+            self.prod_marker.setData([abs(float(pdt))], [float(pphi) % 180.0])
+        else:
+            self.prod_marker.setData([], [])
+        bits = ["λ² 归一化面（越暗越接近极小）；白十字 = EV 最优解"]
+        if pphi is not None:
+            bits.append(f"红圈 = MFAST 生产解 φ={float(pphi):.1f}° δt={abs(float(pdt)) * 1000:.0f} ms")
+        if sharp:
+            n_min = sharp.get("n_local_min")
+            vr = sharp.get("valley_ratio")
+            ar = sharp.get("area_ratio")
+            if n_min is None:
+                pass
+            elif int(n_min) == 0:
+                bits.append("面锐度：无竞争极小 ⇒ 解唯一")
+            else:
+                txt = f"面锐度：竞争极小 {int(n_min)} 个"
+                if vr is not None:
+                    txt += f" · 次极小/极小 {float(vr):.3f}"
+                if ar is not None:
+                    txt += f" · 近平坦区占比 {float(ar) * 100:.0f}%"
+                bits.append(txt)
+        self.surf_hint.setText("；".join(bits))
 
     def set_measurements(self, rows: list[Measurement]) -> None:
         """填测量表（**差量更新**：复用已有行，只改变化的单元格）。"""
@@ -286,7 +404,7 @@ class ResultPanel(QWidget):
         surf = art.get("surface")
         phis = art.get("phis")
         lag = art.get("lag_s")
-        if surf is not None and phis is not None and lag is not None:
+        if surf is not None and phis is not None and lag is not None and self._check_surface is None:
             surf = np.asarray(surf, dtype=float)
             vmin = float(np.nanmin(surf)) if surf.size else 0.0
             vmax = float(np.nanmax(surf)) if surf.size else 1.0
@@ -300,5 +418,7 @@ class ResultPanel(QWidget):
             if m.phi_deg is not None and m.dt_s is not None:
                 self.surf_marker.setData([m.dt_s], [m.phi_deg])
         else:
-            self.surf_img.clear()
-            self.surf_marker.setData([], [])
+            if self._check_surface is None:
+                self.surf_img.clear()
+                self.surf_marker.setData([], [])
+                self.prod_marker.setData([], [])

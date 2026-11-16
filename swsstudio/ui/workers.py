@@ -70,6 +70,56 @@ class MeasureThread(QThread):
             self.failed.emit(self.record_id, f"{type(exc).__name__}: {exc}\n{tb}")
 
 
+class CheckThread(QThread):
+    """「检查 MFAST」模式的后台计算：窗口稳定性 + 目标函数面。
+
+    ``work`` 是**在主线程构造好的 callable**（闭包里已经把
+    ``swsstudio.core.stability`` import 好）⇒ worker 线程里不会再触发
+    "首次 import 撞 importlib 锁" 那个坑。
+
+    ``work(report) -> dict``：report(frac, msg) 用于报进度。
+    """
+
+    ok = Signal(str, dict)         # record_id, payload
+    failed = Signal(str, str)      # record_id, message
+    progress = Signal(str, float)  # message, fraction
+
+    def __init__(self, record_id: str, work, parent=None):
+        super().__init__(parent)
+        self.record_id = record_id
+        self.work = work
+        self._cancel_ev = threading.Event()
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_ev.is_set() or self.isInterruptionRequested()
+
+    def requestInterruption(self) -> None:  # noqa: N802
+        self._cancel_ev.set()
+        super().requestInterruption()
+
+    def run(self) -> None:  # noqa: D401
+        try:
+            if self.is_cancelled():
+                return
+
+            def report(frac, msg=""):
+                if self.is_cancelled():
+                    raise ScanCancelled("检查已取消")
+                self.progress.emit(str(msg), float(frac))
+
+            payload = self.work(report)
+            if self.is_cancelled():
+                return
+            self.ok.emit(self.record_id, payload or {})
+        except ScanCancelled:
+            return
+        except Exception as exc:  # noqa: BLE001
+            if self.is_cancelled():
+                return
+            tb = traceback.format_exc(limit=6)
+            self.failed.emit(self.record_id, f"{type(exc).__name__}: {exc}\n{tb}")
+
+
 class ScanThread(QThread):
     """扫描数据目录（可能几千条记录），结果回到 UI 线程。
 

@@ -43,6 +43,8 @@ class AnnotateMixin:
             self.wave_panel.clear_annotation()
             self.measure_hint.setText(
                 "拖动波形上的半透明窗口选窗；Space 测量；1/2/3 = 合格/不合格/待复核；←/→ 切换记录。")
+        # 其它模式（检查 MFAST / EV 手动）的处理交给 check mixin
+        self._on_mode_switched(mode)
 
     def _on_wave_clicked(self, t: float) -> None:
         """标注模式：左键单击把当前点设到点击处；Shift=强制 B，Ctrl=强制 A。"""

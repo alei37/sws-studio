@@ -23,6 +23,10 @@ LOG = logging.getLogger("swsstudio.ui.main_window")
 
 MODE_MEASURE = "measure"
 MODE_ANNOTATE = "annotate"
+#: 检查 MFAST：读盘上生产结果 + .clustxy 逐窗真值表 ⇒ 看窗口稳定性 + 目标函数
+MODE_CHECK = "check"
+#: EV 手动：强制 EV 快核，手动拖窗重算（不读 MFAST 历史）
+MODE_EV = "ev"
 
 # 修饰键位掩码（PySide6 6.9 的 Qt 枚举不是 IntEnum ⇒ 取 .value 当整数用）
 SHIFT_MOD = int(Qt.KeyboardModifier.ShiftModifier.value)
@@ -33,6 +37,7 @@ _ANNO_COALESCE_TAGS = frozenset({"type", "spin_a", "spin_b", "margin",
                                  "conf", "note", "null", "nudge"})
 
 __all__ = [
-    "LOG", "MODE_MEASURE", "MODE_ANNOTATE", "SHIFT_MOD", "CTRL_MOD",
+    "LOG", "MODE_MEASURE", "MODE_ANNOTATE", "MODE_CHECK", "MODE_EV",
+    "SHIFT_MOD", "CTRL_MOD",
     "_ANNO_COALESCE_TAGS",
 ]

@@ -465,6 +465,8 @@ class RecordsMixin:
         else:
             self.result_panel.clear()
             self._schedule_auto_measure(delay_ms=0)   # 走去抖通道：测量中也不会丢请求
+        # 检查 MFAST 模式：切记录后重算窗口稳定性 + 目标函数
+        self._schedule_check()
 
     def _fallback_s_pick(self, wf) -> float | None:
         meta = wf.sac_meta or {}

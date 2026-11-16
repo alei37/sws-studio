@@ -441,3 +441,41 @@ mixin **不反向 import main_window**（否则循环依赖）。
   `stats["size_mismatch"]`。
 - `core/sacio.py::load_record()` **先核尺寸再读数据**：`.e/.n/.z` 任一被截断 ⇒
   `ValueError("SAC 文件被截断 …")`（`.n/.z` 不在扫描期核 ⇒ 加载时才报，省掉 2 万次 stat）。
+
+### 3.16 v0.14：检查 MFAST 模式 + EV 手动模式
+
+**新模块** `core/stability.py`（**纯计算、无 Qt**）：
+
+| 函数 | 作用 |
+|---|---|
+| `read_clustxy(path)` | 读 MFAST 的 `.clustxy`（逐窗 φ/δt 真值表，7 列） |
+| `find_clustxy(root, lineage, station, event, band)` | 按频带（±10 % 容差）在 `<root>/<血缘>/<STA>/` 里找 `.clustxy`，多个候选取 mtime 最新 |
+| `circ_median_deg / circ_spread_deg / circ_max_pairwise_deg` | 模 180 的圆统计（**不能用算术平均**） |
+| `summarize_windows(rows, prod_phi, prod_dt)` | 稳定性汇总（n / n_null / φ 与 δt 的中位·离散·两两最大差 / 生产解偏离） |
+| `ev_solution(wf, window, band, tlag_max)` | 在指定窗+频带上跑 Silver & Chan 解，返回 λ² 面与最优解 |
+| `surface_sharpness(surface)` | 面锐度：竞争极小个数、次极小/极小、平坦区占比、φ 向曲率 |
+| `sweep_windows(wf, base_window, band, tlag_max)` | EV 扰动扫窗（`.clustxy` 缺失时的兜底） |
+
+**新 mixin** `ui/mixins/check.py`（`CheckMixin`）：
+
+- `_check_mode()` / `_ev_manual_mode()`：模式判定；
+- `_on_mode_switched(mode)`：模式切换钩子（由 `annotate.py` 的 `_on_mode_changed` 末尾调用）——
+  EV 手动 ⇒ 强制 `ev_fast` + 摘掉历史 MFAST 测量；检查 ⇒ 显示稳定性页签并触发计算；
+- `_schedule_check()` / `_run_check()` / `_on_check_ok()` / `_on_check_failed()`：
+  去抖 120 ms → `workers.CheckThread`（`work(report)` 可调用对象**在主线程构造**，
+  避免 worker 里首次 import 撞 importlib 锁）→ 回填「稳定性」页签与「目标函数」页。
+
+**数据流（检查模式）**
+
+```
+盘上生产结果 ── history.find_rows(resel_root 优先) ── 生产解(φ/δt/窗/频带)
+                    │
+盘上 .clustxy  ── stability.find_clustxy ── 75 窗真值表 ── summarize_windows ── 稳定性页签
+                    │                                            │
+                    └── stability.ev_solution(生产窗+生产频带) ──┴── 目标函数面 + 锐度 ── 目标函数页签
+```
+
+配置项：`mfast_clustxy_root`（默认 `/mnt/wdblue3t/mfast_in_snrmax2`）。
+
+⚠ **口径**：生产解用**有符号 φ**（与生产表 `mfast_ab_measurements.tsv` 逐位一致，如 −7.0），
+但 λ² 面的 φ 网格是 `[0,180)` ⇒ 画生产解标记时折到 `phi % 180`。

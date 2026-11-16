@@ -1,7 +1,7 @@
 """测量链：频带/内核选择、自动测量与后台线程、测量结果合并、判定写库。"""
 from __future__ import annotations
 
-from . import (LOG)
+from . import (LOG, MODE_CHECK, MODE_EV, MODE_MEASURE)
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMessageBox
@@ -85,6 +85,9 @@ class MeasureMixin:
         返回摆出来的条数（0 = 没有历史结果，退回自动 EV 预览）。
         """
         self._history_record_id = None
+        if getattr(self, "_mode", MODE_MEASURE) == MODE_EV:
+            # EV 手动模式：完全用 EV，不摆 MFAST 历史结果
+            return 0
         root = getattr(self.cfg, "mfast_root", None)
         if not root:
             return 0
@@ -119,6 +122,9 @@ class MeasureMixin:
         if self.current is None or self.current_wf is None:
             return
         if not self.auto_ev_check.isChecked():
+            return
+        # 检查 MFAST 模式：不自动跑 EV（要看的是生产解 + 窗口稳定性 + 目标函数）
+        if getattr(self, "_mode", MODE_MEASURE) == MODE_CHECK:
             return
         # 已经有历史 MFAST 结果时不自动跑 EV —— 否则「快速预览」会把 MFAST 结果顶掉，
         # 审核时反而看不到真结果（要 EV 预览就手动按「测量」并选 EV）

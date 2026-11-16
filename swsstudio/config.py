@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.13.0"
+APP_VERSION = "0.14.0"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -76,6 +76,11 @@ class AppConfig:
     #   mfast_mfm 等脚本是 `source mfast_config` ⇒ **PATH 里谁排在前面谁生效**。
     #   把这个目录放最前 ⇒ GUI 里 Ctrl+M 重跑与生产口径一致（不改全局安装）。
     mfast_config_shim: str = "/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2"
+    # 「检查 MFAST」模式用：MFAST 自带的 **.clustxy**（逐窗 φ/δt 真值表，每条记录
+    # 75 个候选窗 = 5 起点 × 15 终点）⇒ 不用重算就能看「换个测量窗结果动多少」。
+    # 目录结构：<root>/<血缘>/<STA>/<event>.<STA>.<lo>-<hi>.fbN.clustxy
+    # ⚠ 要用 **snr2 新跑**的目录（mfast_in_snrmax2，18023 个）；旧 mfast_in 只有 40 个。
+    mfast_clustxy_root: str = "/mnt/wdblue3t/mfast_in_snrmax2"
     # 扫描时核对「SAC 字节数 == 632 + 4×npts」（用已打开句柄 fstat ⇒ 零额外 I/O）。
     # 截断文件会**静默少数据**，是新数据到手必查项之一（AGENTS.md 硬规则）。
     verify_sac_size: bool = True
