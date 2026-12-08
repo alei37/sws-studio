@@ -154,7 +154,7 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None,
     return records
 
 
-# ⚠ SNR 闸门值**随那次运行变**（旧口径 snrmax=3、生产口径 snrmax=2），
+# ⚠ SNR 闸门值**随那次运行变**（历史 snr2 已移除；现行 snrmax=3），
 #   所以文案里不写死数字：表里带 `snrmax` 列就用它，否则退化成通用说法。
 _REASON_TEXT = {
     "snr_gate": "SNR 闸门：所有候选滤波带都没过闸（MFAST 打印 no good filter found）",
@@ -263,7 +263,7 @@ def load_mfast_tsv(tsv: Path, source: str = "tsv") -> dict[tuple[str, str, str],
     兼容两种列名：`station/event`（mfast_ab_measurements.tsv）与 `sta/evt`（全评级表）。
 
     ⚠️ `source` 用来区分**这张表在口径里的地位**（v0.11.8）：
-      - ``prod_ab``   = 生产表 `mfast_ab_measurements.tsv`（snrmax=2 重选后的那一条）
+      - ``prod_ab``   = 生产表 `mfast_ab_measurements.tsv`（snrmax=3 那一行）
                         ⇒ **权威行**：面板 φ/δt/评级 必须显示它，才能与下游统计（方位角改正、
                           φ 场）用的是同一个数；
       - ``all_grades``= 全评级表（A/B/C/D/N，按 (台,事件) 取最好一档）⇒ 只补 prod 没有的
@@ -387,7 +387,7 @@ def build_index(mfast_root: Optional[Path],
     """历史 MFAST 测量索引。
 
     正常来源 = 生产测量表（默认 ``<mfast_root>/mfast_ab_measurements.tsv``；
-    v0.15 起可由 ``table_tsv`` 指到 snr2 对照表）；
+    v0.16 起固定读生产表，不再有 snr2 对照）；
     若另给 **全评级表**（A/B/C/D/N，见 scripts/mfast_all_grades_tsv.py），则合并进来
     ⇒ GUI 能看到 C/D 评级与 null 测量，供人眼核算。
     """

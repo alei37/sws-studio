@@ -146,9 +146,8 @@ class ProductionMap:
             fingerprint = f"{st.st_size:x}-{st.st_mtime_ns:x}"
         except OSError:
             fingerprint = "missing"
-        caliber = getattr(self.cfg, "caliber", "custom") or "custom"
         cache_dir = Path(getattr(self.cfg, "cache_dir", "") or ".")
-        return cache_dir / f"production_map_v{MAP_VERSION}_{caliber}_{fingerprint}.json"
+        return cache_dir / f"production_map_v{MAP_VERSION}_{fingerprint}.json"
 
     def _lineage_dir(self, lineage: str) -> str:
         return lineage_dir_name(lineage)

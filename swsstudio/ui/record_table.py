@@ -36,9 +36,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QTableView)
 
 from . import theme as T
 
-#: 列顺序（10 列）——与旧 QTableWidget 的表头完全一致。
+#: 列顺序（11 列；最后一列「体检」= v0.16 自动体检结果）。
 COLUMNS: tuple[str, ...] = ("台站", "事件", "期", "血缘", "S(s)", "MFAST",
-                            "φ(°)", "δt(ms)", "判定", "标注")
+                            "φ(°)", "δt(ms)", "判定", "标注", "体检")
 
 #: 列数（``TableRow.cells`` 补齐/截断到这个长度）。
 COLUMN_COUNT: int = len(COLUMNS)
@@ -53,7 +53,7 @@ _DECISION_TEXT: dict[str, str] = {
 
 
 def _normalize_cells(cells) -> list[str]:
-    """把 cells 补齐/截断到 10 列（长度不足补空串、超出截断 ⇒ 绝不 IndexError）。"""
+    """把 cells 补齐/截断到 11 列（长度不足补空串、超出截断 ⇒ 绝不 IndexError）。"""
     out: list[str] = []
     for c in (cells or ()):
         out.append("" if c is None else str(c))
@@ -69,7 +69,7 @@ class TableRow:
 
     - ``record_id``：记录唯一 id（catalog 的**短** id：``real|p1+2|BAS|<basename>``）；
       模型用它做 O(1) 定位（``row_of`` / ``update_by_id``）。
-    - ``cells``：10 列文本，顺序见 :data:`COLUMNS`；
+    - ``cells``：11 列文本，顺序见 :data:`COLUMNS`；
       不足补空串、超出截断。
     - ``decision``：``""``/``pending``/``pass``/``fail``/``flag`` —— 决定**判定列颜色**
       （pass=OK、fail=BAD、flag=WARN、其余=弱化色）与显示文案。
@@ -86,6 +86,9 @@ class TableRow:
     nograde_tooltip: str = ""
     has_annotation: bool = False
     tooltip: str = ""
+    #: 体检级别（ok/warn/bad/no_data/no_prod），决定「体检」列颜色
+    health_level: str = ""
+    health_tooltip: str = ""
 
     def __post_init__(self) -> None:
         self.record_id = "" if self.record_id is None else str(self.record_id)
@@ -114,6 +117,7 @@ class RecordTableModel(QAbstractTableModel):
     COL_DT = 7
     COL_DECISION = 8
     COL_ANNOTATION = 9
+    COL_HEALTH = 10
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -180,6 +184,14 @@ class RecordTableModel(QAbstractTableModel):
                 tr.has_annotation = bool(value)
             elif key == "tooltip":
                 tr.tooltip = "" if value is None else str(value)
+            elif key == "health_level":
+                tr.health_level = "" if value is None else str(value)
+            elif key == "health_tooltip":
+                tr.health_tooltip = "" if value is None else str(value)
+            elif key == "health_text":
+                if len(tr.cells) < COLUMN_COUNT:
+                    tr.cells.extend([""] * (COLUMN_COUNT - len(tr.cells)))
+                tr.cells[self.COL_HEALTH] = "" if value is None else str(value)
         if tr.record_id != old_id:
             self._reindex()
         self._emit_row(row)
@@ -255,6 +267,8 @@ class RecordTableModel(QAbstractTableModel):
             return tr.cells[col] if col < len(tr.cells) else ""
         if col == self.COL_ANNOTATION:
             return "✓" if tr.has_annotation else "—"
+        if col == self.COL_HEALTH:
+            return tr.cells[col] if col < len(tr.cells) else "—"
         if col == self.COL_MFAST and tr.nograde_code:
             return tr.nograde_code
         return tr.cells[col] if col < len(tr.cells) else ""
@@ -265,6 +279,9 @@ class RecordTableModel(QAbstractTableModel):
             return {"pass": T.OK, "fail": T.BAD, "flag": T.WARN}.get(tr.decision, T.FG_DIM)
         if col == self.COL_ANNOTATION:
             return T.OK if tr.has_annotation else T.FG_DIM
+        if col == self.COL_HEALTH:
+            return {"ok": T.OK, "warn": T.WARN, "bad": T.BAD,
+                    "no_data": T.WARN}.get(tr.health_level, T.FG_DIM)
         if col == self.COL_MFAST and tr.nograde_code:
             return T.WARN
         return T.FG
@@ -277,11 +294,13 @@ class RecordTableModel(QAbstractTableModel):
                 return tr.nograde_tooltip
             if tr.nograde_code:
                 return tr.nograde_code
+        if col == self.COL_HEALTH and tr.health_tooltip:
+            return tr.health_tooltip
         return None
 
 
 #: 各列固定宽度（px）—— 标题 + 内容实测值，避免 ResizeToContents 逐格量宽。
-_COLUMN_WIDTHS = (62, 132, 48, 62, 52, 66, 52, 64, 62, 54)   # 合计 654 px ⇒ 10 列一屏放得下
+_COLUMN_WIDTHS = (58, 120, 44, 56, 48, 60, 48, 58, 56, 48, 64)   # 合计 660 px
 
 
 class RecordTableView(QTableView):

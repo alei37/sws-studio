@@ -106,6 +106,12 @@ class RecordsMixin:
             self._invalidate_check_context()
         self._qc_results = {}
         self._last_check_payload = {}
+        if hasattr(self, "health_combo"):
+            self.health_combo.setCurrentIndex(0)
+            self.health_combo.setEnabled(False)
+            self.susp_btn.setEnabled(False)
+            self.next_susp_btn.setEnabled(False)
+            self.health_label.setText("体检：等待后台…")
         self.records = sorted(records, key=lambda r: (r.station, r.event, r.period or ""))
         self.rec_by_id = {r.id: r for r in self.records}
         try:
@@ -126,6 +132,8 @@ class RecordsMixin:
             f"{label}：{stats.get('n_records', len(records))} 条记录 / "
             f"{stats.get('n_stations', 0)} 台 / 历史 MFAST 关联 {stats.get('n_with_mfast', 0)} 条")
         self._refresh_stats()
+        if hasattr(self, "_schedule_auto_health"):
+            self._schedule_auto_health()
 
     def _rebuild_facets(self) -> None:
         """预计算评级/无评级原因/去重组数（8341 条时每次过滤都全表扫会很卡）。"""
@@ -167,6 +175,7 @@ class RecordsMixin:
         best = self.best_mfast(rec)
         review = self.reviews.get(rec.id)
         decision = review.decision if review else DECISION_PENDING
+        health_text, health_level, health_tip = self._health_cell(rec, best)
         cells = [
             rec.station, self._event_label(rec), rec.period or "—", rec.lineage or "—",
             "" if rec.s_pick is None else f"{rec.s_pick:.2f}",
@@ -175,6 +184,7 @@ class RecordsMixin:
             "" if not best else f"{float(best.get('dt_s', 0)) * 1000:.0f}",
             DECISION_LABELS.get(decision, decision),
             "",
+            health_text,
         ]
         nograde_code = ""
         nograde_tooltip = ""
@@ -196,6 +206,8 @@ class RecordsMixin:
             nograde_tooltip=nograde_tooltip,
             # ⚠ 标注库存的是**规范长 id**（canonical_record_id），不是 catalog 的短 id
             has_annotation=self._anno_key(rec) in getattr(self, "_anno_ids", ()),
+            health_level=health_level,
+            health_tooltip=health_tip,
         )
 
     @staticmethod
@@ -283,6 +295,8 @@ class RecordsMixin:
             if not self._grade_ok(rec):
                 continue
             if not self._nograde_ok(rec):
+                continue
+            if not self._health_ok(rec):
                 continue
             ids.append(rid)
         if self.dedupe_check.isChecked():

@@ -8,7 +8,7 @@
 
 数据来源（全部只读）：
 - 生产测量：``<mfast_root>/mfast_ab_measurements.tsv`` 那一行 + ``production_index_tsv``
-  （master_index）或同目录 ``.res`` 反查；snr2 对照走预设整组路径
+  （master_index）或同目录 ``.res`` 反查
 - 逐窗真值表：``<mfast_clustxy_root>/<血缘>/<STA>/<record>.clustxy``
 """
 from __future__ import annotations
@@ -71,9 +71,12 @@ class CheckMixin:
 
         if mode == MODE_CHECK:
             self.result_panel.set_stability_visible(True)
+            idx = getattr(self.result_panel, "_stability_tab_index", -1)
+            if idx >= 0:
+                self.result_panel.tabs.setCurrentIndex(idx)
             self.measure_hint.setText(
-                f"检查 MFAST 模式（{self._caliber_text()}）：生产解直接取生产表；"
-                "「稳定性」页用 .clustxy 看换窗影响；批量请用 文件 → MFAST 体检。")
+                "检查 MFAST 模式：生产解直接取生产表；「稳定性」页用 .clustxy 看换窗影响；"
+                "批量结果已自动并入主表「体检」列。")
             self._schedule_check()
             return
 
@@ -121,17 +124,13 @@ class CheckMixin:
     # ------------------------------------------------------------------
     # 生产表 / 跨血缘（体检与检查页共用）
     # ------------------------------------------------------------------
-    def _production_map(self):
-        pm = getattr(self, "_pmap", None)
-        if pm is None:
-            from ...core.production import ProductionMap
-            pm = ProductionMap(self.cfg)
-            self._pmap = pm
-        return pm
-
-    def _caliber_text(self) -> str:
-        cal = getattr(self.cfg, "caliber", "snr3") or "snr3"
-        return {"snr3": "snr3 现行", "snr2": "snr2 历史对照"}.get(cal, cal)
+    def _health_service(self):
+        service = getattr(self, "_health", None)
+        if service is None:
+            from ...core.health import HealthService
+            service = HealthService(self.cfg)
+            self._health = service
+        return service
 
     def _mfast_group_rows(self) -> dict:
         groups = getattr(self, "_mfast_groups", None)
@@ -151,9 +150,21 @@ class CheckMixin:
 
     def _invalidate_check_context(self) -> None:
         """扫描/口径切换后，映射、缓存和跨血缘分组全部作废。"""
-        self._pmap = None
-        self._qcache = None
+        self._health = None
         self._mfast_groups = None
+
+    def _surface_tab_active(self) -> bool:
+        """当前是否停在「目标函数」页（只有这时才算 EV 面，减少检查等待）。"""
+        try:
+            return (self.result_panel.tabs.currentIndex()
+                    == getattr(self.result_panel, "_surface_tab_index", -2))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _on_result_tab_changed(self, idx: int) -> None:
+        """切到目标函数页时补算该页（稳定性页/自动检查不算面）。"""
+        if self._check_mode() and idx == getattr(self.result_panel, "_surface_tab_index", -2):
+            self._schedule_check(0)
 
     def _run_check(self) -> None:
         """跑一次检查（后台线程）：生产表 → 映射 → .clustxy → 体检。"""
@@ -179,18 +190,17 @@ class CheckMixin:
             )
             return
 
-        pm = self._production_map()
+        service = self._health_service()
         cross = self._cross_for(rec)
         band = self._current_band()
         tlag_max = float(self.tlag_spin.value())
         cur_win = self._current_window()
+        want_surface = self._surface_tab_active()
         record_id = rec.id
-        caliber = self._caliber_text()
 
         def work(report):
-            from ...core.qc import analyze_target
             report(0.05, "定位生产记录/频带…")
-            entry = pm.resolve(rec, prod, with_window=True)
+            entry = service.resolve(rec, prod, with_window=True)
             prod_info = {
                 "phi": float(prod.get("phi_deg")) if prod.get("phi_deg") not in (None, "") else None,
                 "dt": (abs(float(prod.get("dt_s")))
@@ -228,17 +238,20 @@ class CheckMixin:
                 prod_band=entry.band)
 
             report(0.55, "算体检分级…")
-            qcres = analyze_target(rec, prod, entry, cross=cross, grid_rows=rows)
+            qcres = service.analyze(rec, prod, entry=entry, grid_rows=rows,
+                                    cross=cross)
             qcd = qcres.to_dict()
 
-            report(0.75, "算目标函数面…")
             win = ((entry.wbeg, entry.wend)
                    if entry.wbeg is not None and entry.wend is not None else cur_win)
             band_use = entry.band or band
             surface: dict = {}
             sharp: dict = {}
             note = ""
-            if win:
+            if not want_surface:
+                note = "目标函数面未算（切到「目标函数」页会自动算）"
+            elif win:
+                report(0.75, "算目标函数面…")
                 dts = [float(r["dt"]) for r in rows if r.get("dt") is not None]
                 tlag_use = max(tlag_max, (prod_dt or 0.0) * 1.1,
                                (max(dts) * 1.05) if dts else 0.0, 0.05)
@@ -255,7 +268,6 @@ class CheckMixin:
                 "qc_label": qcd.get("level_label") or qcd.get("level"),
                 "qc_reasons": qcd.get("reasons") or [],
                 "qc_score": qcd.get("score"),
-                "caliber": caliber,
                 "grid_has_prod": qcd.get("grid_has_prod"),
                 "window_ok": qcd.get("window_ok"),
                 "cross_phi": cross[0],
@@ -343,7 +355,7 @@ class CheckMixin:
         phi_dev = summary.get("prod_phi_dev")
         dt_dev = summary.get("prod_dt_dev")
         label = qc.get("level_label") or qc.get("level") or "—"
-        bits = [f"检查完成：{self._caliber_text()} · {label}"]
+        bits = [f"检查完成：{label}"]
         if phi_dev is not None:
             bits.append(f"φ离散 {float(summary.get('phi_spread') or 0):.1f}°")
             bits.append(f"生产偏离 {float(phi_dev):.1f}°")

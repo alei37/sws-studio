@@ -91,10 +91,8 @@ class MeasureMixin:
         root = getattr(self.cfg, "mfast_root", None)
         if not root:
             return 0
-        resel_root = getattr(self.cfg, "mfast_resel_root", None)
         try:
-            rows = find_history_rows(root, rec.lineage, rec.station, rec.event,
-                                     resel_root=resel_root)
+            rows = find_history_rows(root, rec.lineage, rec.station, rec.event)
             if not rows:
                 return 0
             hist = build_history(wf, rows, prod_row=self.best_mfast(rec))
@@ -107,11 +105,9 @@ class MeasureMixin:
         self._latest_by_record[rec.id] = hist + base
         self._history_record_id = rec.id
         self._show_measurements(self._latest_by_record[rec.id])
-        cal = (self._caliber_text() if hasattr(self, "_caliber_text")
-               else getattr(self.cfg, "caliber", "snr3"))
-        self.status_left.setText(summarize_history(rows, caliber_label=cal))
+        self.status_left.setText(summarize_history(rows))
         self.measure_hint.setText(
-            f"已显示历史 MFAST 结果（生产表口径 {cal}，读自盘上结果、未重跑）："
+            "已显示历史 MFAST 结果（生产表口径，读自盘上结果、未重跑）："
             "橙色虚线带 = MFAST 自选窗；Ctrl+M 可用当前窗重算一次作对照。")
         return len(hist)
 

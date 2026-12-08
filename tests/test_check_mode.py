@@ -99,9 +99,16 @@ def test_check_mode_uses_production_row_and_grid(win, qtbot, tmp_path):
     prod = {"source": "prod_ab", "phi_deg": 10.0, "dt_s": 0.05,
             "grade": "ACl", "snr": 4.0, "phi_err_deg": 3.0, "dt_err_s": 0.01,
             "lambdamax": 2.0}
-    pm = SimpleNamespace(resolve=lambda rec, row, with_window=True: entry)
+    from swsstudio.core.qc import analyze_target
+
+    class FakeService:
+        def resolve(self, rec, row, with_window=False):
+            return entry
+        def analyze(self, rec, row, *, entry=None, grid_rows=None, cross=None, **kw):
+            return analyze_target(rec, row, entry, cross=cross, grid_rows=grid_rows)
+
     win.best_mfast = lambda rec: prod          # type: ignore[method-assign]
-    win._production_map = lambda: pm           # type: ignore[method-assign]
+    win._health_service = lambda: FakeService()  # type: ignore[method-assign]
     win.mode_combo.setCurrentIndex(win.mode_combo.findData(MODE_CHECK))
     if win.current is None:
         win.table.selectRow(0)

@@ -28,9 +28,9 @@ from swsstudio.core.stability import (
 )
 from swsstudio.tools.make_demo import synthetic_record
 
-#: snr2 新跑口径的生产目录（.clustxy 逐窗真值表）
-REAL_ROOT = Path("/mnt/wdblue3t/mfast_in_snrmax2")
-REAL_CLUSTXY = REAL_ROOT / "real/BAS/2023.334.16.24.BAS.0.8-6.fb2.clustxy"
+#: 现行 snr3 生产目录（.clustxy 逐窗真值表）
+REAL_ROOT = Path("/mnt/wdblue3t/mfast_in")
+REAL_CLUSTXY = REAL_ROOT / "real/BAS/2023.334.16.24.BAS.2-3.fb1.clustxy"
 
 
 def _waveform(phi_deg: float, dt_s: float, snr: float = 100.0, seed: int = 0) -> Waveform:
@@ -50,7 +50,7 @@ def _row(i: int, phi: float, dphi: float | None, dt: float | None) -> dict:
 def test_read_clustxy_real_file():
     """解析生产 .clustxy：75 窗 × 7 列，数值合理。"""
     if not REAL_CLUSTXY.exists():
-        pytest.skip("真实 .clustxy 不在（snr2 目录未挂载）")
+        pytest.skip("真实 .clustxy 不在（mfast_in 未挂载）")
     rows = read_clustxy(str(REAL_CLUSTXY))
     assert len(rows) == 75
     assert set(rows[0].keys()) == set(CLUSTXY_COLS)
@@ -81,12 +81,11 @@ def test_read_clustxy_bad_file_is_tolerant(tmp_path):
 def test_find_clustxy_real():
     """按频带找：±10 % 容差；频带对不上宁可返回 None。"""
     if not REAL_ROOT.is_dir():
-        pytest.skip("真实 snr2 目录未挂载")
-    p = find_clustxy(str(REAL_ROOT), "real", "BAS", "2023.334.16.24.BAS")
+        pytest.skip("真实 mfast_in 未挂载")
+    p = find_clustxy(str(REAL_ROOT), "real", "BAS", "2023.334.16.24.BAS",
+                     band=(2.0, 3.0))
     assert p and Path(p).exists()
-    p2 = find_clustxy(str(REAL_ROOT), "real", "BAS", "2023.334.16.24.BAS",
-                      band=(0.8, 6.0))
-    assert p2 and Path(p2).name.endswith("0.8-6.fb2.clustxy")
+    assert Path(p).name.endswith("2-3.fb1.clustxy")
     assert find_clustxy(str(REAL_ROOT), "real", "BAS", "2023.334.16.24.BAS",
                          band=(20.0, 40.0)) is None
     assert find_clustxy(str(REAL_ROOT), "real", "NOSUCH", "2023.334.16.24.BAS") is None
@@ -208,7 +207,7 @@ def test_summarize_windows_empty_and_missing_prod():
 def test_summarize_windows_on_real_file():
     """真实网格：统计量必须自洽（生产解落在网格的 φ/δt 分布里）。"""
     if not REAL_CLUSTXY.exists():
-        pytest.skip("真实 .clustxy 不在（snr2 目录未挂载）")
+        pytest.skip("真实 .clustxy 不在（mfast_in 未挂载）")
     rows = read_clustxy(str(REAL_CLUSTXY))
     s = summarize_windows(rows)
     assert s["n"] == 75

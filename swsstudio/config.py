@@ -9,9 +9,9 @@ from datetime import date
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.15.0"
-#: 配置 schema 版本（v0.15 起 2 = snr3 默认口径；旧配置在 MainWindow 启动时迁移）
-CONFIG_VERSION = 2
+APP_VERSION = "0.16.0"
+#: 配置 schema 版本（v0.16 起 3 = 仅 snr3；旧配置在 MainWindow 启动时迁移）
+CONFIG_VERSION = 3
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
@@ -50,61 +50,30 @@ BAND_PRESETS = [
 
 
 # ---------------------------------------------------------------------------
-# 生产口径预设（v0.15）
+# 生产口径（v0.16：只保留 snrmax=3，snr2 已彻底移除）
 #
-# 现行口径 = snrmax=3（2026-11-16 用户定）；snr2 只作历史对照。
-# 一次切一整组路径：mfast_root / 生产表 / 重选目录 / .clustxy / 全评级表 /
-# 无评级成因表 / snrmax shim / 生产记录映射表。
+# 现行口径 = snrmax=3（2026-11-16 用户定）；生产表 3638 行。
+# snr2 目录/表不再被读入；旧配置首次启动会把仍指向 snr2 的字段重置成下面这组。
 # ---------------------------------------------------------------------------
-PRODUCTION_TABLE_SNR3 = "/mnt/wdblue3t/mfast_in/mfast_ab_measurements.tsv"
-PRODUCTION_TABLE_SNR2 = ("/home/ljl/dsh/dsh_workflow/results/mfast_snr2/"
-                         "mfast_ab_measurements.tsv")
+PRODUCTION_TABLE_TSV = "/mnt/wdblue3t/mfast_in/mfast_ab_measurements.tsv"
 MASTER_INDEX_TSV = ("/home/ljl/dsh/dsh_workflow/results/mfast_review/"
                     "master_index.tsv")
+CLUSTXY_ROOT = "/mnt/wdblue3t/mfast_in"
+ALL_GRADES_TSV = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
+                  "mfast_all_grades.tsv")
+NOGRADE_TSV = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
+               "nograde_diagnosis.tsv")
 
-CALIBER_PRESETS: dict[str, dict] = {
-    # 现行生产口径（3638 行）
-    "snr3": {
-        "mfast_root": "/mnt/wdblue3t/mfast_in",
-        # 空 = <mfast_root>/mfast_ab_measurements.tsv
-        "mfast_table_tsv": "",
-        # snr3 不需要重选目录：生产行来自生产表，窗口/频带从同目录 .res 解析
-        "mfast_resel_root": "",
-        "mfast_clustxy_root": "/mnt/wdblue3t/mfast_in",
-        "mfast_all_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                          "mfast_all_grades.tsv"),
-        "mfast_nograde_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                              "nograde_diagnosis.tsv"),
-        "mfast_config_shim": "",
-        "production_index_tsv": MASTER_INDEX_TSV,
-    },
-    # 历史对照口径（4837 行）；切换后需要重新扫描
-    "snr2": {
-        "mfast_root": "/mnt/wdblue3t/mfast_in_snrmax2",
-        "mfast_table_tsv": PRODUCTION_TABLE_SNR2,
-        "mfast_resel_root": "/mnt/wdblue3t/mfast_in_snrmax2_resel",
-        "mfast_clustxy_root": "/mnt/wdblue3t/mfast_in_snrmax2",
-        "mfast_all_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                          "mfast_all_grades_snr2.tsv"),
-        "mfast_nograde_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                              "nograde_diagnosis_snr2.tsv"),
-        "mfast_config_shim": "/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2",
-        # snr2 没有对应的生产记录映射表 ⇒ 空（走 .res 回退）
-        "production_index_tsv": "",
-    },
-}
-
-#: 旧（v0.14 及以前）配置里指向 snr2 的默认值 —— 迁移时逐字段比对，只改仍等于旧默认的字段
-LEGACY_SNR2_DEFAULTS = {
-    "mfast_resel_root": "/mnt/wdblue3t/mfast_in_snrmax2_resel",
-    "mfast_clustxy_root": "/mnt/wdblue3t/mfast_in_snrmax2",
+#: 旧 v0.14/v0.15 配置里指向 snr2 的默认值 —— 迁移时只重置这些（别的自定义字段不动）
+LEGACY_SNR2_PATHS = {
     "mfast_all_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
                       "mfast_all_grades_snr2.tsv"),
     "mfast_nograde_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
                           "nograde_diagnosis_snr2.tsv"),
-    "mfast_config_shim": "/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2",
+    "mfast_clustxy_root": "/mnt/wdblue3t/mfast_in_snrmax2",
 }
-
+#: 旧配置里的 snr2 专用字段（新 schema 已删除；load 时会被忽略，save 时自然消失）
+DROPPED_LEGACY_FIELDS = ("caliber", "mfast_resel_root", "mfast_config_shim")
 
 @dataclass
 class EngineConfig:
@@ -120,33 +89,19 @@ class EngineConfig:
 @dataclass
 class AppConfig:
     data_roots: list[str] = field(default_factory=lambda: list(DEFAULT_DATA_ROOTS))
-    # 口径名：snr3（现行）/ snr2（历史对照）/ custom（手工改过路径）
-    caliber: str = "snr3"
     mfast_root: str = "/mnt/wdblue3t/mfast_in"
-    # 生产测量表：空 = <mfast_root>/mfast_ab_measurements.tsv。
-    # 单独给字段是为了支持 snr2 对照（表在 results/mfast_snr2/，不在 snr2 运行目录里）。
+    # 生产测量表；空 = <mfast_root>/mfast_ab_measurements.tsv
     mfast_table_tsv: str = ""
-    # 重选目录：snr3 设空 —— 历史行直接读 .res，生产行以生产表为准；
-    # 旧 snr2 配置可指定 <root>/<血缘>/<STA>/selroseAB.<STA>.summ。
-    mfast_resel_root: str = ""
-    # 全评级表（A/B/C/D/N）：生产表只有 AB 级，人眼核算 C/D 要用它。
-    # v0.15 默认取 **snr3 版**（现行口径）；snr2 版在 CALIBER_PRESETS["snr2"]。
-    mfast_all_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                          "mfast_all_grades.tsv")
-    # 无评级成因表（snr_gate / grader_crash / pre_reject）：给「—」加提示用（snr3 版）
-    mfast_nograde_tsv: str = ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
-                              "nograde_diagnosis.tsv")
-    # MFAST 的 snrmax 闸门在宏文件里；snr3 = 全局安装默认，所以 shim 为空。
-    # 切到 snr2 预设时才把它放到 PATH 最前（不改全局安装）。
-    mfast_config_shim: str = ""
-    # 「检查 MFAST」/体检用：MFAST 自带的 **.clustxy**（逐窗 φ/δt 真值表，
-    # 每条 71–80 个候选窗）= 不用重算就能看「换个测量窗结果动多少」。
-    # 目录结构：<root>/<血缘>/<STA>/<record>.clustxy
-    mfast_clustxy_root: str = "/mnt/wdblue3t/mfast_in"
-    # 生产记录映射表（生产表逐条 -> 带频带的 record）。有它批量体检走快路径；
-    # 没有/失效时回退扫 .res（慢但可复算）。
+    # 全评级表（A/B/C/D/N）：生产表只有 AB 级，人眼核算 C/D 要用它
+    mfast_all_tsv: str = ALL_GRADES_TSV
+    # 无评级成因表（snr_gate / grader_crash / pre_reject）：给「—」加提示用
+    mfast_nograde_tsv: str = NOGRADE_TSV
+    # 「检查 MFAST」/体检用：MFAST 自带的 .clustxy（逐窗 φ/δt 表，71–80 窗/条）
+    mfast_clustxy_root: str = CLUSTXY_ROOT
+    # 生产记录映射表（生产表逐条 -> 带频带的 record）。有它走快路径，
+    # 没有/失效时回退扫 .res
     production_index_tsv: str = MASTER_INDEX_TSV
-    # 配置 schema 版本；v0.14 及以前是 0（迁移用）
+    # 配置 schema 版本；v0.14 及以前是 0
     config_version: int = 0
     # 扫描时核对「SAC 字节数 == 632 + 4×npts」（用已打开句柄 fstat ⇒ 零额外 I/O）。
     # 截断文件会**静默少数据**，是新数据到手必查项之一（AGENTS.md 硬规则）。
@@ -177,6 +132,11 @@ class AppConfig:
     # 上次用的数据集（demo / config）与核验队列路径：下次启动直接续上
     last_dataset: str = "demo"
     last_queue_path: str = ""
+    # v0.16：启动直接进「检查 MFAST」；扫描完成后自动体检（可用菜单关）
+    start_mode: str = "auto"
+    auto_health_check: bool = True
+    # 自动体检完成后自动切到「仅可疑」并跳到第一条（用户手动改过筛选就不动）
+    auto_health_focus: bool = True
 
     # ------------------------------------------------------------------
     def __post_init__(self) -> None:
@@ -197,7 +157,7 @@ class AppConfig:
         return self._path
 
     # ------------------------------------------------------------------
-    # 口径（snr3 / snr2 / custom）
+    # 生产表/体检路径
     # ------------------------------------------------------------------
     def effective_table_tsv(self) -> str:
         """生产测量表的实际路径（空 = <mfast_root>/mfast_ab_measurements.tsv）。"""
@@ -205,37 +165,25 @@ class AppConfig:
             return str(self.mfast_table_tsv)
         return str(Path(self.mfast_root) / "mfast_ab_measurements.tsv")
 
-    def matches_caliber(self, name: str) -> bool:
-        """当前路径是否完整等于某个预设（用于迁移后判断口径标签）。"""
-        preset = CALIBER_PRESETS.get(name)
-        if not preset:
-            return False
-        return all(getattr(self, key, None) == val for key, val in preset.items())
-
-    def apply_caliber(self, name: str) -> bool:
-        """整组切换口径路径；调用方负责重新扫描（v0.15 菜单会提示）。"""
-        preset = CALIBER_PRESETS.get(name)
-        if not preset:
-            return False
-        for key, val in preset.items():
-            setattr(self, key, val)
-        self.caliber = name
-        return True
-
     def migrate_legacy(self) -> bool:
-        """把 v0.14 及以前的 snr2 默认配置迁到 snr3（只改仍是旧默认值的字段）。
+        """把 v0.15 及以前的 snr2 配置重置为 snr3（只改旧 snr2 默认值）。
 
-        返回 True = 配置有变化（调用方应 save）；自定义过的字段保持不动，
-        口径标签记为 ``custom``，避免把混用路径误标成生产口径。
-        迁移前写 ``config.json.bak_snr2_YYYYMMDD`` 备份。
+        不删用户自定义字段；snr2 专用字段在新 schema 里已不存在，
+        ``save()`` 后自然消失。迁移前写 ``config.json.bak_snr2_YYYYMMDD``。
         """
         if int(getattr(self, "config_version", 0) or 0) >= CONFIG_VERSION:
             return False
         change = {
-            key: CALIBER_PRESETS["snr3"][key]
-            for key, old in LEGACY_SNR2_DEFAULTS.items()
+            key: (ALL_GRADES_TSV if key == "mfast_all_tsv"
+                  else NOGRADE_TSV if key == "mfast_nograde_tsv"
+                  else CLUSTXY_ROOT)
+            for key, old in LEGACY_SNR2_PATHS.items()
             if getattr(self, key, None) == old
         }
+        if str(getattr(self, "mfast_root", "")) == "/mnt/wdblue3t/mfast_in_snrmax2":
+            change["mfast_root"] = "/mnt/wdblue3t/mfast_in"
+        if "mfast_snr2" in str(getattr(self, "mfast_table_tsv", "")):
+            change["mfast_table_tsv"] = ""
         if change:
             path = Path(self.config_path)
             if path.exists():
@@ -247,16 +195,9 @@ class AppConfig:
                         pass
             for key, val in change.items():
                 setattr(self, key, val)
-        if self.matches_caliber("snr3"):
-            self.caliber = "snr3"
-        elif self.matches_caliber("snr2"):
-            self.caliber = "snr2"
-        else:
-            self.caliber = "custom"
         self.config_version = CONFIG_VERSION
         self._migration_note = (
-            f"口径已迁移到 snr3（改了 {len(change)} 个旧 snr2 路径）"
-            if change else "口径 prefs 已登记（snr3）")
+            f"snr2 口径已移除：重置 {len(change)} 个旧路径" if change else "配置已升级到 v0.16")
         return True
 
     @classmethod
@@ -298,12 +239,6 @@ class AppConfig:
         parts = [self.mfast_bin, self.split_bin, self.taup_bin, self.sac_bin,
                  self.gmt_bin, "/home/ljl/src/PROGRAMS.330/bin", "/home/ljl/bin",
                  "/home/ljl/.local/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-        # ⚠ snrmax shim 必须排在 mfast_bin **前面**：mfast_mfm 脚本头是
-        #   `source mfast_config` ⇒ 它按 PATH 找配置，shim 里的副本 MACRODIR 指向
-        #   自己那份 macros（sn_rms_filtprod 里 snrmax 3→2）⇒ 与生产口径一致。
-        shim = str(self.mfast_config_shim or "")
-        if shim and Path(shim).is_dir():
-            parts.insert(0, shim)
         env["PATH"] = ":".join([p for p in parts if p] + [env.get("PATH", "")])
         env.pop("GMT6HOME", None)
         env["SACHOME"] = self.sachome

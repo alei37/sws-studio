@@ -371,7 +371,7 @@ def cross_max(group: Iterable[dict]) -> tuple[float | None, float | None]:
 
 # --------------------------------------------------------------------- 缓存
 class QcCache:
-    """`~/.cache/swsstudio/qc_v1_<caliber>_<tablehash>.json`（原子写）。"""
+    """`~/.cache/swsstudio/qc_v1_<namespace>_<tablehash>.json`（原子写）。"""
 
     def __init__(self, cfg, thresholds: QcThresholds = THRESHOLDS,
                  namespace: str = "gui"):
@@ -389,9 +389,8 @@ class QcCache:
             fingerprint = f"{st.st_size:x}-{st.st_mtime_ns:x}"
         except Exception:  # noqa: BLE001
             fingerprint = "missing"
-        caliber = getattr(self.cfg, "caliber", "custom") or "custom"
         cache_dir = Path(getattr(self.cfg, "cache_dir", "") or ".")
-        return cache_dir / f"qc_v{QC_VERSION}_{self.namespace}_{caliber}_{fingerprint}.json"
+        return cache_dir / f"qc_v{QC_VERSION}_{self.namespace}_{fingerprint}.json"
 
     def load(self) -> dict[str, dict]:
         if self._loaded:

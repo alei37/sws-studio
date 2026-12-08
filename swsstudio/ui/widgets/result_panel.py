@@ -156,6 +156,7 @@ class ResultPanel(QWidget):
         self.surf_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
         lay.addWidget(self.surf_hint)
         self.tabs.addTab(page_surf, "目标函数")
+        self._surface_tab_index = self.tabs.indexOf(page_surf)
 
         # ---------------- 测量列表
         page_tab = QWidget()

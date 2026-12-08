@@ -482,9 +482,9 @@ mixin **不反向 import main_window**（否则循环依赖）。
 
 ### 3.17 v0.15：生产表锚定 + 批量体检
 
-**口径**：默认 snr3（`mfast_in/mfast_ab_measurements.tsv`，3638 行）；snr2 作为
-`CALIBER_PRESETS["snr2"]` 整组路径保留。`AppConfig.migrate_legacy()` 只迁移仍等于旧 snr2
-默认值的字段，写 `config.json.bak_snr2_YYYYMMDD`，自定义字段不动（`caliber="custom"`）。
+**口径**：v0.16 只保留 snr3（`mfast_in/mfast_ab_measurements.tsv`，3638 行）；snr2 的
+菜单/预设/代码路径已删除。`AppConfig.migrate_legacy()` 把旧配置里仍指向 snr2 的字段
+重置为 snr3，写 `config.json.bak_snr2_YYYYMMDD`（数据文件不动）。
 
 **新模块 `core/production.py`**（纯计算、只读）：
 
@@ -503,7 +503,7 @@ mixin **不反向 import main_window**（否则循环依赖）。
 - `classify()` → `ok/warn/bad/no_data/no_prod` + 中文 reasons + 连续 score；
 - `analyze_target(rec, table_row, entry, cross, grid_rows=None)` → `QcResult`；
 - `cross_max(group)`：同 (station, period, event) 生产行两两最大 Δφ/Δδt；
-- `QcCache`：`~/.cache/swsstudio/qc_v1_<namespace>_<caliber>_<tablehash>.json`，条目带
+- `QcCache`：`~/.cache/swsstudio/qc_v1_<namespace>_<tablehash>.json`，条目带
   `.clustxy` mtime/size，表/阈值/文件变化自动失效；GUI 与 CLI 命名空间隔离。
 
 **UI**：
@@ -533,5 +533,8 @@ mfast_ab_measurements.tsv
                                                     QcDialog 表 / 检查页结论条
 ```
 
-**配置/缓存**：`production_index_tsv`（master_index 快路径）、`mfast_table_tsv`（snr2 用）；
-缓存只写 `~/.cache/swsstudio/`，数据文件只读。
+**服务层**：新增 `core/health.py::HealthService`，检查页与批量线程共用
+`resolve/analyze/batch`；缓存只写 `~/.cache/swsstudio/`，数据文件只读。
+
+**v0.16 减操作**：真实数据默认进检查模式；扫描后自动后台体检；主表第 11 列「体检」+
+`只看可疑/下一可疑`；检查页自动停在稳定性页；EV 面只在切到目标函数页时算。

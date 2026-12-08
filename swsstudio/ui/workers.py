@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import threading
-import time
 import traceback
 
 from PySide6.QtCore import QThread, Signal
@@ -12,9 +11,8 @@ from PySide6.QtCore import QThread, Signal
 #   这里提前 import 只是保证「谁先起线程都行」。
 from ..core.catalog import scan_workspace
 from ..core.engines.base import Engine, MeasureRequest
+from ..core.health import HealthService
 from ..core.models import Measurement
-from ..core.production import ProductionMap
-from ..core.qc import QcCache, QcResult, analyze_target, cross_max, summarize_counts
 
 
 class ScanCancelled(Exception):
@@ -172,6 +170,7 @@ class QcThread(QThread):
 
     ``targets`` = ``[(Record, 生产表行), ...]``；``groups`` = 跨血缘分组
     （``(station, period, event) -> [生产表行, ...]``）。只读盘 + 写体检缓存。
+    真正的计算在 :class:`core.health.HealthService`，这里只负责线程/信号。
     """
 
     progress = Signal(int, int, str)      # done, total, message
@@ -187,56 +186,15 @@ class QcThread(QThread):
         self.use_cache = use_cache
 
     def run(self) -> None:  # noqa: D401
-        t0 = time.time()
         try:
-            pm = ProductionMap(self.cfg)
-            cache = QcCache(self.cfg) if self.use_cache else None
-            if cache is not None:
-                cache.load()
-            results: dict[str, dict] = {}
-            total = len(self.targets)
-            hits = 0
-            canceled = False
-            for i, (rec, row) in enumerate(self.targets, 1):
-                if self.isInterruptionRequested():
-                    canceled = True
-                    break
-                key = (rec.station, rec.period or "", rec.event)
-                xp, xd = cross_max(self.groups.get(key, []))
-                entry = pm.resolve(rec, row)
-                cached = (cache.get(rec.id, entry.clustxy_path)
-                          if cache is not None and entry is not None else None)
-                if cached is not None:
-                    cached.cross_phi, cached.cross_dt = xp, xd
-                    cached.cross_n = 2 if (xp is not None or xd is not None) else 1
-                    res = cached
-                    hits += 1
-                else:
-                    res = analyze_target(rec, row, entry, cross=(xp, xd))
-                    if cache is not None and entry is not None:
-                        cache.put(res, entry.clustxy_path)
-                results[rec.id] = res.to_dict()
-                if i % 25 == 0 or i == total:
-                    self.progress.emit(i, total,
-                                       f"体检 {i}/{total}（缓存命中 {hits}）")
-            try:
-                pm.save_cache()          # snr2 / 无 master_index 时下次少扫一遍 .res
-            except Exception:  # noqa: BLE001
-                pass
-            if cache is not None:
-                cache.save()
-            counts = summarize_counts(QcResult.from_dict(d) for d in results.values())
-            summary = {
-                "total": len(results),
-                "targets": total,
-                "counts": counts,
-                "elapsed_s": round(time.time() - t0, 2),
-                "cache_hits": hits,
-                "canceled": canceled,
-                "caliber": getattr(self.cfg, "caliber", ""),
-                "table": getattr(self.cfg, "effective_table_tsv", lambda: "")(),
-                "cache": str(cache._path) if cache is not None else "",
-            }
+            service = HealthService(self.cfg, namespace="gui",
+                                    use_cache=self.use_cache)
+            results, summary = service.batch(
+                self.targets, self.groups,
+                progress=lambda d, t, m: self.progress.emit(d, t, m),
+                cancel=self.isInterruptionRequested,
+            )
+            summary["canceled"] = self.isInterruptionRequested()
             self.finished.emit(results, summary)
         except Exception as exc:  # noqa: BLE001
             if self.isInterruptionRequested():

@@ -321,8 +321,6 @@ class QcDialog(QDialog):
                     f"（可疑合计 {counts.get('suspicious', 0)}）")
             if self.summary.get("elapsed_s") is not None:
                 text += f" · 用时 {self.summary['elapsed_s']} s"
-            if self.summary.get("caliber"):
-                text += f" · 口径 {self.summary['caliber']}"
             self.summary_label.setText(text)
         else:
             self.summary_label.setText(f"{note + '：' if note else ''}共 {len(rows)} 条")
@@ -331,6 +329,10 @@ class QcDialog(QDialog):
     # ------------------------------------------------------------------
     def start(self) -> None:
         if self._thread is not None:
+            return
+        auto = getattr(self.mw, "_qc_thread", None)
+        if auto is not None and auto.isRunning():
+            self.summary_label.setText("后台自动体检正在进行 —— 完成后这里会直接显示结果。")
             return
         scope = self.scope.currentData()
         try:

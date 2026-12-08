@@ -64,3 +64,100 @@ class QcMixin:
             return True
         self.status_left.setText(f"记录被当前过滤隐藏：{record_id}")
         return False
+
+    # ------------------------------------------------------------------
+    # 体检列/过滤
+    # ------------------------------------------------------------------
+    def _health_cell(self, rec, best: dict | None) -> tuple[str, str, str]:
+        """主表「体检」列：返回 (显示文本, 级别, tooltip)。"""
+        qc = (getattr(self, "_qc_results", None) or {}).get(rec.id)
+        if qc:
+            label = qc.get("level_label") or {
+                "ok": "稳", "warn": "可疑", "bad": "不可信",
+                "no_data": "无网格", "no_prod": "无生产",
+            }.get(str(qc.get("level")), str(qc.get("level") or "—"))
+            lines = [f"体检：{label}"]
+            reasons = qc.get("reasons") or []
+            if reasons:
+                lines.append("；".join(str(x) for x in reasons[:4]))
+            for key, name, scale in (("phi_spread", "φ离散", 1.0),
+                                     ("prod_phi_dev", "生产φ偏离", 1.0),
+                                     ("dt_spread", "δt离散", 1000.0)):
+                val = qc.get(key)
+                if val is not None:
+                    unit = "°" if scale == 1.0 else " ms"
+                    lines.append(f"{name} {float(val) * scale:.1f}{unit}")
+            return label, str(qc.get("level") or ""), "\n".join(lines)
+        if not best or best.get("source") != "prod_ab":
+            return "—", "no_prod", "不在生产表（无 A/B 生产测量）"
+        return "待检", "", "后台体检尚未完成（扫描后自动运行）"
+
+    def _health_ok(self, rec) -> bool:
+        combo = getattr(self, "health_combo", None)
+        mode = combo.currentData() if combo is not None else "all"
+        if mode in (None, "all"):
+            return True
+        qc = (getattr(self, "_qc_results", None) or {}).get(rec.id)
+        if not qc:
+            return False
+        level = str(qc.get("level") or "")
+        if mode == "susp":
+            return level in ("bad", "warn", "no_data")
+        return level == mode
+
+    def _refresh_health_cells(self) -> None:
+        """批量体检完成后就地更新「体检」列，不重建整张表。"""
+        for rid, row in getattr(self, "_rows_by_id", {}).items():
+            rec = self.rec_by_id.get(rid)
+            if rec is None:
+                continue
+            best = self.best_mfast(rec)
+            text, level, tip = self._health_cell(rec, best)
+            row.cells[10] = text
+            row.health_level = level
+            row.health_tooltip = tip
+            self.table.update_by_id(rid, health_text=text, health_level=level,
+                                    health_tooltip=tip)
+
+    # ------------------------------------------------------------------
+    # 一键筛可疑 / 下一条可疑（v0.16）
+    # ------------------------------------------------------------------
+    def _focus_suspicious(self) -> None:
+        idx = self.health_combo.findData("susp") if hasattr(self, "health_combo") else -1
+        if idx >= 0 and self.health_combo.currentIndex() != idx:
+            self.health_combo.setCurrentIndex(idx)
+        self._apply_filter()
+        self.next_suspicious()
+
+    def next_suspicious(self) -> bool:
+        """在当前可见行里跳到下一条不可信/可疑/无网格（循环）。"""
+        if not getattr(self, "_qc_results", None):
+            self.status_left.setText("后台体检还没完成 —— 稍等再按「下一可疑」")
+            return False
+        rows = [rid for rid in getattr(self, "_row_ids", []) if rid in self._qc_results]
+        if not rows:
+            self.status_left.setText("当前过滤下没有带体检结果的记录")
+            return False
+        suspicious = [rid for rid in rows
+                      if self._qc_results[rid].get("level") in ("bad", "warn", "no_data")]
+        if not suspicious:
+            self.status_left.setText("当前可见记录里没有可疑项")
+            return False
+        cur = self.current.id if self.current is not None else ""
+        after = [rid for rid in suspicious if rid != cur]
+        if cur in rows:
+            pos = rows.index(cur)
+            after = [rid for rid in rows[pos + 1:] if rid in suspicious] + \
+                    [rid for rid in rows[:pos] if rid in suspicious]
+        target = after[0] if after else suspicious[0]
+        row = self._row_index.get(target)
+        if row is None:
+            return False
+        self.table.selectRow(row)
+        self.table.setFocus()
+        qc = self._qc_results[target]
+        self.status_left.setText(
+            f"跳到可疑记录：{qc.get('level_label') or qc.get('level')} · "
+            f"{qc.get('station')} {qc.get('event')} · " +
+            "；".join(str(x) for x in (qc.get("reasons") or [])[:3]))
+        return True

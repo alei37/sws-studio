@@ -11,7 +11,7 @@
 重算仍然有价值（换参数、验证可重复性），走 ``Ctrl+M``。
 
 ⚠ **口径必须与生产一致**（2026-11-13 修）：
-生产测量表 ``mfast_ab_measurements.tsv`` 用的是 **snrmax=2** 口径，其上游是
+生产测量表 ``mfast_ab_measurements.tsv`` 用的是 **snrmax=3** 口径，其上游是
 
 * ``<root>/<血缘>/<STA>/selroseAB.<STA>.summ``（**重选后**的结果，每条记录一行 = 生产那一行）
 * ``<root>/<血缘>/<STA>/*.res``（各候选滤波带的原始结果）
@@ -52,24 +52,14 @@ def station_dir(mfast_root: str | Path, lineage: str | None, station: str) -> Pa
 
 
 def find_rows(mfast_root: str | Path, lineage: str | None, station: str,
-              event: str, resel_root: str | Path | None = None) -> list[dict]:
-    """找该记录的生产口径 MFAST 结果并解析。
-
-    顺序（**口径优先**）：
-
-    1. ``resel_root``（snrmax=2 重选目录）里的 ``selroseAB.<STA>.summ``
-       —— 每条记录一行，正是生产表 ``mfast_ab_measurements.tsv`` 那一行；
-    2. ``mfast_root`` 下的 ``<event>.<STA>*.res``（各候选滤波带）。
+              event: str) -> list[dict]:
+    """找该记录的 MFAST ``.res`` 并解析（只读盘上结果，不重跑）。
 
     ``event`` 是记录基名（``2023.334.16.24.BAS``），``.res`` 名是
-    ``2023.334.16.24.BAS.<band>.fb1.<月>.res``；summ 里的记录列是
-    ``2023.334.16.24.BAS.1-5.fb3``（带频带后缀）。
+    ``2023.334.16.24.BAS.<band>.fb1.<月>.res``。生产表那一行由
+    ``core.production.ProductionMap`` 按 φ/δt/Dφ/Dδt 精确反查。
     """
     rows: list[dict] = []
-    if resel_root:
-        rows = _rows_from_resel(Path(resel_root).expanduser(), lineage, station, event)
-        if rows:
-            return rows
     roots: list[Path] = []
     primary = station_dir(mfast_root, lineage, station)
     roots.append(primary)
@@ -86,29 +76,6 @@ def find_rows(mfast_root: str | Path, lineage: str | None, station: str,
         rows = []
         for path in files:
             rows.extend(_parse_res_file(Path(path), event, d.parent.name))
-        if rows:
-            return rows
-    return []
-
-
-def _rows_from_resel(resel_root: Path, lineage: str | None, station: str,
-                      event: str) -> list[dict]:
-    """从 ``<resel_root>/<血缘>/<STA>/selroseAB.<STA>.summ`` 取该记录的生产那一行。"""
-    names = []
-    lin = lineage_dir_name(lineage)
-    for cand in (lin,) + LINEAGE_DIRS:
-        if cand not in names:
-            names.append(cand)
-    for cand in names:
-        d = resel_root / cand / station
-        summ = d / f"selroseAB.{station}.summ"
-        if not summ.is_file():
-            continue
-        rows = [r for r in _parse_res_file(summ, event, cand)
-                if r.get("grade")]
-        for r in rows:
-            r["source"] = "resel"
-            r["resel_file"] = str(summ)
         if rows:
             return rows
     return []
@@ -206,13 +173,9 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             snr=r.get("snr"), dfast_deg=r.get("dphi"),
             source=str(r.get("source") or "res"),
         )]
-        src = r.get("source")
         if is_prod:
             variant = "历史 MFAST（生产表口径）"
             note = "历史 MFAST 生产表那一行（读盘上 .res，未重跑）"
-        elif src == "resel":
-            variant = "历史 MFAST（生产重选）"
-            note = "历史 MFAST 结果（重选 summ，未重跑）"
         else:
             variant = "历史 MFAST（.res 候选）"
             note = f"历史 MFAST 候选（读自 {Path(str(r.get('res_file'))).name}，未重跑）"
@@ -232,7 +195,7 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
     return out
 
 
-def summarize(rows: Iterable[dict], caliber_label: str = "") -> str:
+def summarize(rows: Iterable[dict]) -> str:
     """一行摘要：带数 + 最好评级的 φ/δt。"""
     rows = list(rows)
     if not rows:
@@ -240,8 +203,7 @@ def summarize(rows: Iterable[dict], caliber_label: str = "") -> str:
     order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
     best = sorted(rows, key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
                                        -float(r.get("snr") or 0.0)))[0]
-    caliber = caliber_label or ("生产表口径" if any(r.get("source") == "resel" for r in rows) else "盘上 .res")
-    return (f"历史 MFAST〔{caliber}〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
+    return (f"历史 MFAST〔生产表口径〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
             f"φ={float(best.get('phi') or 0):.1f}° δt={abs(float(best.get('tlag') or 0)) * 1000:.0f} ms "
             f"（{best.get('band_lo')}–{best.get('band_hi')} Hz，窗 {float(best.get('wbeg') or 0):.2f}–"
             f"{float(best.get('wend') or 0):.2f} s）")

@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         cache_dir=str(tmp / "cache"),
         data_roots=[args.root],
         mfast_root=args.mfast_root,
+        auto_health_check=False,   # 验收脚本自己控制检查时序，别让后台体检抢当前记录
         reviewer="selfcheck",
     )
     cfg.ensure_dirs()

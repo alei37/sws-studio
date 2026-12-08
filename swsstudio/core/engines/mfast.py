@@ -239,7 +239,7 @@ class MFASTEngine(Engine):
 
         # ⚠ 用**引擎自己的** config 构造环境（UI 传进来的 AppConfig 已经含 shim 路径、
         #   自定义 mfast_bin 等）；只有拿不到时才回落到用户全局 config.json。
-        #   这样 Ctrl+M 重跑才会走 snrmax=2 的 shim ⇒ 与生产表同口径。
+        #   现行 snrmax=3 = 全局安装默认，不再注入 shim。
         cfg = AppConfig()
         for key, val in (self.config or {}).items():
             if key != "engine" and hasattr(cfg, key):

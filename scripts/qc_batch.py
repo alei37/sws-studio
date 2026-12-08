@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     cfg = AppConfig.load(Path(args.config) if args.config else None)
-    # 旧 snr2 默认配置：CLI 与 GUI 启动一样先迁移（只改仍是旧默认的字段，不落盘）
+    # 旧 snr2 配置：CLI 与 GUI 启动一样先迁移（不落盘）
     if int(getattr(cfg, "config_version", 0) or 0) < CONFIG_VERSION:
         cfg.migrate_legacy()
     table = Path(cfg.effective_table_tsv())
@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     elapsed = time.time() - t0
     print(json.dumps({"total": counts["total"], "counts": counts,
                       "elapsed_s": round(elapsed, 2), "table": str(table),
-                      "caliber": getattr(cfg, "caliber", "")},
+                      },
                      ensure_ascii=False, indent=2))
     top = sorted(results, key=lambda r: (r.level_rank, -r.score))[:10]
     print("\n最可疑 10 条：")

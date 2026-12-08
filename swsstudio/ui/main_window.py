@@ -67,6 +67,7 @@ from .widgets.result_panel import ResultPanel
 from .widgets.waveform_panel import WaveformPanel
 from .workers import (
     MeasureThread,
+    QcThread,
     ScanThread,
 )
 
@@ -130,7 +131,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         super().__init__(parent)
         if config is None:
             self.cfg = AppConfig.load()
-            # v0.15：把 v0.14 及以前的 snr2 默认配置迁到现行 snr3；
+            # v0.16：snr2 已移除，旧配置里仍指向 snr2 的字段重置为 snr3；
             # 显式传入的 config（测试/realcheck）不迁移、不写用户配置。
             if self.cfg.migrate_legacy():
                 try:
@@ -175,6 +176,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._qc_results: dict[str, dict] = {}
         self._qc_summary: dict = {}
         self._qc_dialog = None
+        self._qc_thread: QcThread | None = None
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
         self.resize(1500, 940)
@@ -183,6 +185,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._install_shortcuts()
         self._install_key_filter()
         self._refresh_engines()
+        self.result_panel.tabs.currentChanged.connect(self._on_result_tab_changed)
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
         self._auto_timer.timeout.connect(self._auto_measure)
@@ -191,6 +194,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             dataset = getattr(self.cfg, "last_dataset", "demo") or "demo"
         if dataset not in ("demo", "config"):
             dataset = "demo"
+        self._apply_start_mode(dataset)
         idx = self.dataset_combo.findData(dataset)
         if idx >= 0 and idx != self.dataset_combo.currentIndex():
             self.dataset_combo.setCurrentIndex(idx)   # 触发 _on_dataset_changed → 扫描
@@ -415,6 +419,38 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         opts.addStretch(1)
         lay.addLayout(opts)
 
+        # 第二行：体检（扫描后自动跑，主表「体检」列 + 一键筛可疑）
+        opts2 = QHBoxLayout()
+        opts2.setSpacing(8)
+        self.health_combo = QComboBox()
+        self.health_combo.addItem("体检：全部", "all")
+        self.health_combo.addItem("体检：仅可疑", "susp")
+        self.health_combo.addItem("体检：不可信", "bad")
+        self.health_combo.addItem("体检：可疑", "warn")
+        self.health_combo.addItem("体检：无网格", "no_data")
+        self.health_combo.addItem("体检：稳", "ok")
+        self.health_combo.setToolTip(
+            "按后台体检结果筛选。扫描完成后自动体检（3638 条约 2 s 缓存 / 77 s 冷扫）；"
+            "「仅可疑」= 不可信 + 可疑 + 无网格。")
+        self.health_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
+        self.health_combo.setEnabled(False)
+        opts2.addWidget(self.health_combo)
+        self.health_label = QLabel("体检：—")
+        self.health_label.setObjectName("dim")
+        opts2.addWidget(self.health_label)
+        self.susp_btn = QPushButton("只看可疑")
+        self.susp_btn.setToolTip("把体检筛选切到「仅可疑」，并跳到第一条")
+        self.susp_btn.clicked.connect(self._focus_suspicious)
+        self.susp_btn.setEnabled(False)
+        opts2.addWidget(self.susp_btn)
+        self.next_susp_btn = QPushButton("下一可疑")
+        self.next_susp_btn.setToolTip("在当前可见记录里跳到下一条不可信/可疑/无网格")
+        self.next_susp_btn.clicked.connect(self.next_suspicious)
+        self.next_susp_btn.setEnabled(False)
+        opts2.addWidget(self.next_susp_btn)
+        opts2.addStretch(1)
+        lay.addLayout(opts2)
+
         # v0.13：QTableWidget → QTableView + QAbstractTableModel（模型只装**可见行**）
         self.table = RecordTableView()
         self.table.rowSelected.connect(self._on_selection)
@@ -523,16 +559,6 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
                           "按可疑度排序；双击结果跳到记录")
         act_qc.triggered.connect(self.open_qc_dialog)
         m_file.addAction(act_qc)
-        # 口径：snr3（现行）/ snr2（历史对照）——整组路径切换，切换后重新扫描
-        m_cal = m_file.addMenu("口径")
-        self._caliber_actions = {}
-        for key, label in (("snr3", "snr3 现行（3638 行）"),
-                           ("snr2", "snr2 历史对照（4837 行）")):
-            act = QAction(label, self, checkable=True)
-            act.setChecked(getattr(self.cfg, "caliber", "snr3") == key)
-            act.triggered.connect(lambda _=False, k=key: self._switch_caliber(k))
-            m_cal.addAction(act)
-            self._caliber_actions[key] = act
         m_file.addSeparator()
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
@@ -592,43 +618,109 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._qc_dialog.activateWindow()
 
     def set_qc_results(self, results: dict, summary: dict) -> None:
-        """接收批量体检结果；当前记录在结果里就刷新检查页。"""
+        """接收批量体检结果：更新主表体检列/筛选，当前记录在结果里就刷新检查页。"""
         self._qc_results = dict(results or {})
         self._qc_summary = dict(summary or {})
+        counts = (summary or {}).get("counts") or {}
+        if counts:
+            self.health_label.setText(
+                f"体检：可疑 {counts.get('suspicious', 0)}/{counts.get('total', len(results))}")
+        elif self._qc_results:
+            self.health_label.setText(f"体检：{len(self._qc_results)} 条")
+        if hasattr(self, "health_combo"):
+            self.health_combo.setEnabled(bool(self._qc_results))
+        if hasattr(self, "susp_btn"):
+            self.susp_btn.setEnabled(bool(self._qc_results))
+        if hasattr(self, "next_susp_btn"):
+            self.next_susp_btn.setEnabled(bool(self._qc_results))
+        if hasattr(self, "_rows_by_id") and self._rows_by_id:
+            self._refresh_health_cells()
+            self._apply_filter()
         if (self.current is not None and self.current.id in self._qc_results
                 and self._check_mode()):
             self._schedule_check(80)
 
-    def _sync_caliber_actions(self) -> None:
-        cur = getattr(self.cfg, "caliber", "snr3")
-        for key, act in getattr(self, "_caliber_actions", {}).items():
-            act.setChecked(key == cur)
+    # ------------------------------------------------------------------
+    # 启动模式 / 自动体检
+    # ------------------------------------------------------------------
+    def _apply_start_mode(self, dataset: str) -> None:
+        """真实数据默认进「检查 MFAST」；demo/测试保持测量模式。"""
+        mode = getattr(self.cfg, "start_mode", "auto") or "auto"
+        if mode == "auto":
+            mode = MODE_CHECK if dataset == "config" else MODE_MEASURE
+        idx = self.mode_combo.findData(mode)
+        if idx >= 0 and idx != self.mode_combo.currentIndex():
+            self.mode_combo.setCurrentIndex(idx)
 
-    def _switch_caliber(self, name: str) -> None:
-        if getattr(self.cfg, "caliber", "") == name:
+    def _schedule_auto_health(self) -> None:
+        if not getattr(self.cfg, "auto_health_check", True):
             return
-        label = {"snr3": "snr3 现行（3638 行）", "snr2": "snr2 历史对照（4837 行）"}.get(name, name)
-        ans = QMessageBox.question(
-            self, "切换生产口径",
-            f"切换到 {label}？\n\n"
-            "会整组切换生产表/.clustxy/全评级表/snrmax shim，并重新扫描目录。\n"
-            "SQLite 里的判定不会丢；体检缓存按口径隔离。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        if ans != QMessageBox.Yes:
-            self._sync_caliber_actions()
+        QTimer.singleShot(80, self.start_auto_health)
+
+    def _stop_qc_thread(self, timeout_ms: int = 3000) -> None:
+        th = getattr(self, "_qc_thread", None)
+        if th is None:
             return
-        if not self.cfg.apply_caliber(name):
-            self.status_left.setText(f"未知口径：{name}")
+        try:
+            th.requestInterruption()
+            if th.isRunning():
+                th.wait(timeout_ms)
+        except Exception:  # noqa: BLE001
+            pass
+        self._qc_thread = None
+
+    def start_auto_health(self) -> None:
+        """扫描完成后在后台体检全部生产测量（不阻塞界面）。"""
+        if not getattr(self.cfg, "auto_health_check", True):
+            self.health_label.setText("体检：已关闭")
             return
-        self._save_config(silent=True)
-        self._invalidate_check_context()
-        self._qc_results = {}
-        self._qc_summary = {}
-        if self._qc_dialog is not None:
-            self._qc_dialog._set_results({}, {}, note="口径已切换，请重新体检")
-        self._sync_caliber_actions()
-        self.status_left.setText(f"口径已切到 {label}，重新扫描…")
-        self.reload_dataset()
+        if not getattr(self, "records", None):
+            return
+        targets = self.qc_targets("all")
+        if not targets:
+            self.health_label.setText("体检：无生产测量")
+            return
+        self._stop_qc_thread()
+        th = QcThread(targets, self._mfast_group_rows(), self.cfg, parent=self)
+        th.progress.connect(self._on_health_progress)
+        th.finished.connect(self._on_health_finished)
+        th.failed.connect(self._on_health_failed)
+        th.finished.connect(th.deleteLater)
+        self._qc_thread = th
+        self.health_label.setText(f"体检：0/{len(targets)}（后台）")
+        th.start()
+
+    def _on_health_progress(self, done: int, total: int, msg: str) -> None:
+        if self.sender() is not self._qc_thread:
+            return
+        self.health_label.setText(f"体检：{done}/{total}（后台）")
+
+    def _on_health_finished(self, results: dict, summary: dict) -> None:
+        if self.sender() is not self._qc_thread:
+            return                       # 旧扫描的线程晚到：别清掉当前线程
+        self._qc_thread = None
+        self.set_qc_results(results, summary)
+        c = (summary or {}).get("counts") or {}
+        if c:
+            self.status_left.setText(
+                f"后台体检完成：{c.get('total', len(results))} 条 · 不可信 {c.get('bad', 0)} · "
+                f"可疑 {c.get('warn', 0)} · 无网格 {c.get('no_data', 0)} · 稳 {c.get('ok', 0)}"
+                f"（可疑合计 {c.get('suspicious', 0)}）")
+        if (getattr(self.cfg, "auto_health_focus", True)
+                and c.get("suspicious", 0)
+                and self.health_combo.currentData() == "all"):
+            idx = self.health_combo.findData("susp")
+            if idx >= 0:
+                self.health_combo.setCurrentIndex(idx)
+                self._apply_filter()
+                self.next_suspicious()
+
+    def _on_health_failed(self, message: str) -> None:
+        if self.sender() is not self._qc_thread:
+            return
+        self._qc_thread = None
+        self.health_label.setText("体检：失败")
+        self.status_left.setText(f"后台体检失败：{message.splitlines()[0]}")
 
     def _load_demo_truth(self) -> dict[str, dict]:
         path = Path(DEMO_DATA_DIR) / "manifest.json"
@@ -697,6 +789,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
                 self._qc_dialog.close()
             except Exception:  # noqa: BLE001
                 pass
+        self._stop_qc_thread()
         for name in ("_scan_thread", "_measure_thread", "_check_thread"):
             th = getattr(self, name, None)
             if th is None:

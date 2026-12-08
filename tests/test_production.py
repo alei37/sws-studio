@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from swsstudio.config import AppConfig, CALIBER_PRESETS
+from swsstudio.config import (ALL_GRADES_TSV, CLUSTXY_ROOT, NOGRADE_TSV,
+                               AppConfig)
 from swsstudio.core.production import ProductionMap
 
 
@@ -128,6 +129,7 @@ def test_config_migration_from_snr2(tmp_path):
         "mfast_root": "/mnt/wdblue3t/mfast_in",
         "mfast_resel_root": "/mnt/wdblue3t/mfast_in_snrmax2_resel",
         "mfast_clustxy_root": "/mnt/wdblue3t/mfast_in_snrmax2",
+        "caliber": "snr2",
         "mfast_all_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
                           "mfast_all_grades_snr2.tsv"),
         "mfast_nograde_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
@@ -139,12 +141,16 @@ def test_config_migration_from_snr2(tmp_path):
     cfg = AppConfig.load(p)
     assert cfg.mfast_clustxy_root.endswith("snrmax2")
     assert cfg.migrate_legacy()
-    assert cfg.caliber == "snr3"
-    assert cfg.mfast_clustxy_root == CALIBER_PRESETS["snr3"]["mfast_clustxy_root"]
-    assert cfg.mfast_config_shim == ""
+    assert cfg.mfast_clustxy_root == CLUSTXY_ROOT
+    assert cfg.mfast_all_tsv == ALL_GRADES_TSV
+    assert cfg.mfast_nograde_tsv == NOGRADE_TSV
+    assert not hasattr(cfg, "caliber")
     assert list(tmp_path.glob("config.json.bak_snr2_*"))
     cfg.save()
-    assert json.loads(p.read_text(encoding="utf-8"))["config_version"] == 2
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    assert raw["config_version"] == 3
+    for gone in ("caliber", "mfast_resel_root", "mfast_config_shim"):
+        assert gone not in raw
 
 
 def test_config_migration_keeps_custom_paths(tmp_path):
@@ -153,14 +159,13 @@ def test_config_migration_keeps_custom_paths(tmp_path):
     cfg = AppConfig.load(p)
     cfg.migrate_legacy()
     assert cfg.mfast_clustxy_root == "/my/custom/clustxy"
-    assert cfg.caliber == "custom"
+    assert cfg.config_version == 3
 
 
-def test_apply_caliber_sets_whole_group(tmp_path):
-    cfg = AppConfig(db_path=str(tmp_path / "review.sqlite"))
-    assert cfg.apply_caliber("snr2")
-    assert cfg.caliber == "snr2"
-    assert cfg.effective_table_tsv().endswith("results/mfast_snr2/mfast_ab_measurements.tsv")
-    assert cfg.apply_caliber("snr3")
-    assert cfg.mfast_resel_root == ""
-    assert cfg.production_index_tsv.endswith("master_index.tsv")
+def test_old_caliber_fields_are_ignored(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"caliber": "snr2", "mfast_resel_root": "/old",
+                             "mfast_config_shim": "/old"}), encoding="utf-8")
+    cfg = AppConfig.load(p)
+    assert not hasattr(cfg, "caliber")
+    assert not hasattr(cfg, "mfast_resel_root")

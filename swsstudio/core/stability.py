@@ -12,7 +12,7 @@ MFAST 2.2 在每条记录上会扫 **5 个窗起点 × 15 个窗终点 = 75 个�
 
     1 窗口序号 | 2 窗起点 s | 3 窗终点 s | 4 φ(°) | 5 Dφ(°) | 6 δt(s) | 7 Dδt(s)
 
-文件位置（snr2 新跑口径，18023 个）::
+文件位置（现行 snr3，mfast_in，13863 个）::
 
     /mnt/wdblue3t/mfast_in_snrmax2/<real|nlloc|velest>/<STA>/<event>.<STA>.<lo>-<hi>.fb<N>.clustxy
 

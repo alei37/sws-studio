@@ -20,10 +20,10 @@ from swsstudio.ui.record_table import (COLUMNS, RecordTableModel,
 
 
 def _row(record_id: str = "real|p1+2|BAS|2023.334.16.24.BAS", **kw) -> TableRow:
-    """造一行完整的 10 列记录。"""
+    """造一行完整的 11 列记录。"""
     cells = ["BAS", "2023.334.16.24", "p1+2", "real", "12.34", "A", "8.5", "120",
-             "待判定", "—"]
-    return TableRow(record_id=record_id, cells=cells, **kw)
+             "待判定", "—", "稳"]
+    return TableRow(record_id=record_id, cells=cells, health_level="ok", **kw)
 
 
 # --------------------------------------------------------------------- TableRow
@@ -37,7 +37,7 @@ def test_table_row_pads_short_cells():
 def test_table_row_truncates_long_cells():
     tr = TableRow(record_id="x", cells=[f"c{i}" for i in range(15)])
     assert len(tr.cells) == len(COLUMNS)
-    assert tr.cells[0] == "c0" and tr.cells[-1] == "c9"
+    assert tr.cells[0] == "c0" and tr.cells[-1] == "c10"
 
 
 def test_table_row_none_cells_become_empty_string():
@@ -50,7 +50,7 @@ def test_set_rows_counts_and_text():
     m = RecordTableModel()
     m.set_rows([_row("rid-1"), _row("rid-2")])
     assert m.rowCount() == 2
-    assert m.columnCount() == len(COLUMNS) == 10
+    assert m.columnCount() == len(COLUMNS) == 11
     assert m.index(0, 0).data(Qt.DisplayRole) == "BAS"
     assert m.index(0, 4).data(Qt.DisplayRole) == "12.34"
     assert m.index(0, 5).data(Qt.DisplayRole) == "A"
@@ -73,6 +73,7 @@ def test_header_data_is_column_names():
     m = RecordTableModel()
     assert m.headerData(0, Qt.Horizontal, Qt.DisplayRole) == "台站"
     assert m.headerData(9, Qt.Horizontal, Qt.DisplayRole) == "标注"
+    assert m.headerData(10, Qt.Horizontal, Qt.DisplayRole) == "体检"
     assert m.headerData(0, Qt.Vertical, Qt.DisplayRole) == ""
 
 
