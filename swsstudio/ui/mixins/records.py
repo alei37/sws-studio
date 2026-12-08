@@ -101,6 +101,9 @@ class RecordsMixin:
 
     def _on_scanned(self, records: list[Record], stats: dict, label: str) -> None:
         self.reload_btn.setEnabled(True)
+        # 新扫描 = 旧体检结果/线程作废；先停掉旧线程（晚到的 finished 会被 sender 守卫丢掉）
+        if hasattr(self, "_stop_qc_thread"):
+            self._stop_qc_thread()
         # 重新扫描/换口径：生产映射、体检缓存、跨血缘分组全部作废
         if hasattr(self, "_invalidate_check_context"):
             self._invalidate_check_context()
