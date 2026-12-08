@@ -111,6 +111,53 @@ class MeasureMixin:
             "橙色虚线带 = MFAST 自选窗；Ctrl+M 可用当前窗重算一次作对照。")
         return len(hist)
 
+    # ------------------------------------------------------------------
+    # 窗预设（v0.17）：一键对到 MFAST 生产窗 / 回到默认 S 窗
+    # ------------------------------------------------------------------
+    def _set_measure_window(self, start: float, end: float, why: str) -> None:
+        self.wave_panel.set_window(start, end)
+        self._sync_window_spins((start, end))
+        self.wave_panel.focus_window()
+        self.status_left.setText(f"{why}：{start:.2f}–{end:.2f} s")
+        self._schedule_auto_measure()
+
+    def use_mfast_window(self) -> None:
+        """把窗对到生产表那条 MFAST 的自选窗（同窗对比 EV / 手动复测）。"""
+        rec = self.current
+        if rec is None:
+            return
+        row = self.best_mfast(rec)
+        if not row or row.get("source") != "prod_ab":
+            self.status_left.setText("该记录没有生产表测量，无法取 MFAST 自选窗")
+            return
+        try:
+            entry = self._health_service().resolve(rec, row, with_window=True)
+        except Exception as exc:  # noqa: BLE001
+            self.status_left.setText(f"读 MFAST 窗失败：{exc}")
+            return
+        if entry is None or entry.wbeg is None or entry.wend is None:
+            self.status_left.setText("找不到这条生产测量的 .res 窗")
+            return
+        band = entry.band
+        extra = f"（{band[0]:g}–{band[1]:g} Hz）" if band else ""
+        # 允许这个窗上自动跑 EV 预览（历史 MFAST 仍在测量表里，不会被覆盖）
+        self._history_record_id = None
+        self._set_measure_window(float(entry.wbeg), float(entry.wend),
+                                 f"MFAST 生产窗{extra}")
+
+    def use_s_window(self) -> None:
+        """回到默认 S 窗（S 前 default_window_pre / 后 default_window_post）。"""
+        if self.current is None or self.current_wf is None:
+            return
+        s_pick = getattr(self, "current_s_pick", None)
+        if s_pick is None:
+            self.status_left.setText("该记录没有 S 拾取，无法用 S 窗")
+            return
+        dur = float(self.current_wf.t[-1])
+        start = max(0.0, float(s_pick) - self.cfg.default_window_pre)
+        end = min(dur, float(s_pick) + self.cfg.default_window_post)
+        self._set_measure_window(start, end, "默认 S 窗")
+
     def _auto_measure(self, force: bool = False) -> None:
         """选中记录/换频带后自动跑一次**快速 EV**，让用户立刻看到波形与质点运动。
 
@@ -200,6 +247,53 @@ class MeasureMixin:
         self.status_left.setText(f"测量失败：{msg.splitlines()[0]}")
         self.measure_hint.setText(f"测量失败：{msg.splitlines()[0]}")
 
+    @staticmethod
+    def _describe_measurement(m) -> str:
+        parts = [f"{m.engine} {m.variant or m.mode}"]
+        if m.phi_deg is not None:
+            parts.append(f"φ={m.phi_deg:.1f}°")
+        if m.dt_s is not None:
+            parts.append(f"δt={m.dt_s * 1000:.0f} ms")
+        if m.grade:
+            parts.append(f"{m.grade}")
+        return "当前显示：" + " · ".join(parts)
+
+    # ------------------------------------------------------------------
+    # 判定筛选 / 下一条未判（v0.17）
+    # ------------------------------------------------------------------
+    def _decision_ok(self, rec) -> bool:
+        combo = getattr(self, "decision_combo", None)
+        mode = combo.currentData() if combo is not None else "all"
+        if mode in (None, "all"):
+            return True
+        review = self.reviews.get(rec.id)
+        decision = review.decision if review else DECISION_PENDING
+        return decision == mode
+
+    def next_unjudged(self) -> bool:
+        """跳到当前可见记录里下一条未判定的（循环；快捷键 N）。"""
+        rows = [rid for rid in getattr(self, "_row_ids", [])
+                if rid not in self.reviews]
+        # 现有判定但仍是 pending 的也算未判
+        rows += [rid for rid in getattr(self, "_row_ids", [])
+                 if rid in self.reviews
+                 and getattr(self.reviews[rid], "decision", "") == DECISION_PENDING
+                 and rid not in rows]
+        if not rows:
+            self.status_left.setText("当前可见记录已全部判定")
+            return False
+        cur = self.current.id if self.current is not None else ""
+        idx = rows.index(cur) if cur in rows else -1
+        target = rows[(idx + 1) % len(rows)]
+        row = self._row_index.get(target)
+        if row is None:
+            return False
+        self.table.selectRow(row)
+        self.table.setFocus()
+        self.status_left.setText(f"下一条未判：{self.rec_by_id[target].station} "
+                                 f"{self._event_label(self.rec_by_id[target])}")
+        return True
+
     def _on_measure_ok(self, record_id: str, rows: list) -> None:
         rec = self.rec_by_id.get(record_id)
         try:
@@ -211,11 +305,14 @@ class MeasureMixin:
             self.status_left.setText(
                 f"（{rec.station if rec else record_id} 的测量已完成，正在补测当前记录）")
             return
-        self._show_measurements(merged)
+        # 刚测完的这一批优先显示（历史生产表行不会被抢掉；用户可再点表格切换）
+        active_new = self._pick_active(rows)
+        self._show_measurements(merged, active=active_new)
+        # 刚跑过测量 ⇒ 用户已离开“只看历史”状态；拖窗自动 EV 恢复
+        self._history_record_id = None
         ok_rows = [m for m in merged if m.is_ok and m.phi_deg is not None]
         if ok_rows:
-            # 与面板/表格同口径：报生产重选规则挑出来的那一条（见 _pick_active）
-            m = self._pick_active(merged) or ok_rows[-1]
+            m = active_new or ok_rows[-1]
             self.status_left.setText(
                 f"完成：{m.engine} {m.variant or m.mode}  φ={m.phi_deg:.1f}°  "
                 f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
@@ -278,11 +375,24 @@ class MeasureMixin:
 
         return max(rows, key=rank)
 
-    def _show_measurements(self, rows: list) -> None:
+    def _show_measurements(self, rows: list, active=None) -> None:
         self.result_panel.set_measurements(rows)
-        active = self._pick_active(rows)
+        active = active if active is not None else self._pick_active(rows)
         self.result_panel.set_active(active)
         self._show_mfast_windows(active)
+
+    def _on_measurement_activated(self, m) -> None:
+        """用户单击测量行：只切换显示，不重跑、不改历史。"""
+        if m is None:
+            return
+        self.result_panel.set_active(m)
+        self._show_mfast_windows(m)
+        # 当前看的是历史 MFAST ⇒ 拖窗不自动跑 EV（避免顶掉历史）；
+        # 切到 EV/重测 ⇒ 放开自动预览，交互拖窗就能继续比。
+        is_hist = (getattr(m, "mode", "") == "history"
+                   or bool((m.quality or {}).get("is_production")))
+        self._history_record_id = self.current.id if (is_hist and self.current) else None
+        self.status_left.setText(self._describe_measurement(m))
 
     def _show_mfast_windows(self, meas) -> None:
         """把 MFAST 自选窗画到波形上（历史 tsv 没有窗信息 ⇒ 清空）。"""
@@ -322,6 +432,9 @@ class MeasureMixin:
         self.reviews[rec.id] = review
         self._update_row_decision(rec.id)
         self._refresh_stats()
+        if (hasattr(self, "decision_combo")
+                and self.decision_combo.currentData() not in (None, "all")):
+            self._apply_filter()          # 判定筛选生效时，刚判的那条应立刻移出列表
         self.status_left.setText(f"{rec.station} {rec.event} → {DECISION_LABELS.get(decision, decision)}")
         if self.auto_next_check.isChecked() and decision in (DECISION_PASS, DECISION_FAIL):
             self.move_record(1, next_pending=True)

@@ -300,7 +300,7 @@ class RecordTableModel(QAbstractTableModel):
 
 
 #: 各列固定宽度（px）—— 标题 + 内容实测值，避免 ResizeToContents 逐格量宽。
-_COLUMN_WIDTHS = (58, 120, 44, 56, 48, 60, 48, 58, 56, 48, 64)   # 合计 660 px
+_COLUMN_WIDTHS = (58, 120, 52, 56, 48, 60, 48, 58, 56, 48, 64)   # 合计 668 px
 
 
 class RecordTableView(QTableView):

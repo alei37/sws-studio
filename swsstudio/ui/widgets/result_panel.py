@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -87,6 +87,9 @@ class MotionPlot(pg.PlotItem):
 
 
 class ResultPanel(QWidget):
+    #: 用户单击「测量」表的一行（参数 = Measurement 对象）
+    measurementActivated = Signal(object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -170,7 +173,14 @@ class ResultPanel(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        lay.addWidget(self.table)
+        self.table.setToolTip("单击一行切换上方图/波形显示的是哪条测量（历史 MFAST / EV / 重测）")
+        self.table.cellClicked.connect(self._on_measurement_cell)
+        lay.addWidget(self.table, 1)
+        self.measurements_hint = HintLabel(
+            "单击测量行切换显示：历史 MFAST ↔ EV / 重测，便于同窗对比；双击/空格测量不会覆盖历史。")
+        self.measurements_hint.setObjectName("dim")
+        lay.addWidget(self.measurements_hint)
+        self._measurements: list[Measurement] = []
         self.tabs.addTab(page_tab, "测量")
 
         # ---------------- 窗口稳定性（检查 MFAST 模式）
@@ -254,6 +264,9 @@ class ResultPanel(QWidget):
             return
         if visible:
             self.tabs.setCurrentIndex(idx)
+        elif self.tabs.currentIndex() == idx:
+            # 隐藏当前页签时 Qt 不会自动换页 ⇒ 会显示“没有页签的稳定性页”
+            self.tabs.setCurrentIndex(0)
 
     def set_stability(self, rows: list[dict], summary: dict, source: str = "") -> None:
         """把窗口稳定性数据交给稳定性面板（没有面板就忽略）。"""
@@ -324,8 +337,14 @@ class ResultPanel(QWidget):
                 bits.append(txt)
         self.surf_hint.setText("；".join(bits))
 
+    def _on_measurement_cell(self, row: int, _col: int) -> None:
+        rows = getattr(self, "_measurements", [])
+        if 0 <= row < len(rows):
+            self.measurementActivated.emit(rows[row])
+
     def set_measurements(self, rows: list[Measurement]) -> None:
         """填测量表（**差量更新**：复用已有行，只改变化的单元格）。"""
+        self._measurements = list(rows)
         n = len(rows)
         if self.table.rowCount() != n:
             self.table.setRowCount(n)
@@ -381,6 +400,13 @@ class ResultPanel(QWidget):
         return " · ".join(parts)
 
     def set_active(self, m: Measurement | None) -> None:
+        # 表格里同步选中当前显示的那条（用户单击时也走这里）
+        try:
+            idx = next((i for i, x in enumerate(self._measurements) if x is m), -1)
+            if idx >= 0:
+                self.table.selectRow(idx)
+        except Exception:  # noqa: BLE001
+            pass
         self.clear_plots()
         self.source_label.setText(self._describe(m) if m is not None else "")
         if m is None:

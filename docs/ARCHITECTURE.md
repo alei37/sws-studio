@@ -536,5 +536,20 @@ mfast_ab_measurements.tsv
 **服务层**：新增 `core/health.py::HealthService`，检查页与批量线程共用
 `resolve/analyze/batch`；缓存只写 `~/.cache/swsstudio/`，数据文件只读。
 
-**v0.16 减操作**：真实数据默认进检查模式；扫描后自动后台体检；主表第 11 列「体检」+
-`只看可疑/下一可疑`；检查页自动停在稳定性页；EV 面只在切到目标函数页时算。
+**v0.16 减操作**：扫描后自动后台体检；主表第 11 列「体检」+ `只看可疑/下一可疑`；
+检查页自动停在稳定性页；EV 面只在切到目标函数页时算。**v0.17** 起默认测量模式
+（分析为主）并记住上次模式；检查模式才自动跳可疑。
+
+### 3.18 v0.17：交互式分析工作流
+
+- **测量行切换**：`ResultPanel.measurementActivated` + `table.cellClicked`；主窗
+  `_on_measurement_activated` 只 `set_active`，不重跑、不改历史。`_on_measure_ok` 把刚测完的
+  批次作为 `active` 传入 `_show_measurements`，所以 EV 结果不会被历史生产行顶掉。
+- **窗预设**：`use_mfast_window()` 用 `HealthService.resolve(..., with_window=True)` 取生产窗；
+  `use_s_window()` 用 `current_s_pick ± cfg.default_window_pre/post`；两者都 `focus_window()`。
+- **判定导航**：主表 `decision_combo`（全部/未判定/合格/不合格/待复核）+ `next_unjudged()`/`N`；
+  只是 UI 过滤，不改 `review` 数据。
+- **模式记忆**：`AppConfig.last_mode`，`_on_mode_changed` 写入；`_apply_start_mode()` 恢复。
+- **帮助**：`ui/help_dialog.py`（`?` / F1），内容是快捷键 + 五步工作流 + 扩展约定。
+- **隐藏页签修复**：`set_stability_visible(False)` 时若当前页就是稳定性，自动切回第 0 页；
+  Qt 隐藏当前 tab 不会自动换页，否则测量模式会显示一个没有页签的稳定性画布。

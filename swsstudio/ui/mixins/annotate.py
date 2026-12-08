@@ -31,6 +31,11 @@ class AnnotateMixin:
     def _on_mode_changed(self, idx: int) -> None:
         mode = self.mode_combo.itemData(idx) or MODE_MEASURE
         self._mode = mode
+        # 记住模式：下次启动回到用户上次的工作方式（v0.17）
+        if getattr(self, "cfg", None) is not None:
+            self.cfg.last_mode = mode
+            if hasattr(self, "_schedule_config_save"):
+                self._schedule_config_save()
         anno = mode == MODE_ANNOTATE
         self.annotate_panel.setVisible(anno)
         self.result_panel.setVisible(not anno)

@@ -194,7 +194,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             dataset = getattr(self.cfg, "last_dataset", "demo") or "demo"
         if dataset not in ("demo", "config"):
             dataset = "demo"
-        self._apply_start_mode(dataset)
+        self._apply_start_mode()
         idx = self.dataset_combo.findData(dataset)
         if idx >= 0 and idx != self.dataset_combo.currentIndex():
             self.dataset_combo.setCurrentIndex(idx)   # 触发 _on_dataset_changed → 扫描
@@ -296,6 +296,15 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.win_start.editingFinished.connect(self._on_spin_window)
         self.win_end.editingFinished.connect(self._on_spin_window)
 
+        self.mfast_win_btn = QPushButton("MFAST窗")
+        self.mfast_win_btn.setToolTip("把测量窗一键对到生产表那条 MFAST 的自选窗，便于在同一窗上对比 EV")
+        self.mfast_win_btn.clicked.connect(self.use_mfast_window)
+        bar2.addWidget(self.mfast_win_btn)
+        self.s_win_btn = QPushButton("S窗")
+        self.s_win_btn.setToolTip("回到默认窗：S 拾取前/后（可在设置里改）")
+        self.s_win_btn.clicked.connect(self.use_s_window)
+        bar2.addWidget(self.s_win_btn)
+
         self.filtered_check = QCheckBox("显示滤波后")
         self.filtered_check.setChecked(True)
         self.filtered_check.setToolTip("波形显示用当前频带滤波后的数据（测量始终使用滤波后数据）")
@@ -324,7 +333,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         bar2.addWidget(QLabel("备注"))
         self.comment_edit = QLineEdit()
         self.comment_edit.setPlaceholderText("判定备注（随判定保存）")
-        self.comment_edit.setMinimumWidth(220)
+        self.comment_edit.setMinimumWidth(130)
         bar2.addWidget(self.comment_edit, 1)
 
         self.auto_next_check = QCheckBox("判定后跳下一条")
@@ -448,6 +457,20 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.next_susp_btn.clicked.connect(self.next_suspicious)
         self.next_susp_btn.setEnabled(False)
         opts2.addWidget(self.next_susp_btn)
+
+        self.decision_combo = QComboBox()
+        self.decision_combo.addItem("判定：全部", "all")
+        self.decision_combo.addItem("判定：未判定", "pending")
+        self.decision_combo.addItem("判定：合格", "pass")
+        self.decision_combo.addItem("判定：不合格", "fail")
+        self.decision_combo.addItem("判定：待复核", "flag")
+        self.decision_combo.setToolTip("按人工判定筛选；「未判定」用于一条条走完")
+        self.decision_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
+        opts2.addWidget(self.decision_combo)
+        self.next_unjudged_btn = QPushButton("下一条未判")
+        self.next_unjudged_btn.setToolTip("跳到当前可见记录里下一条还没判定的（快捷键 N）")
+        self.next_unjudged_btn.clicked.connect(self.next_unjudged)
+        opts2.addWidget(self.next_unjudged_btn)
         opts2.addStretch(1)
         lay.addLayout(opts2)
 
@@ -491,6 +514,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.wave_panel.clickedAt.connect(self._on_wave_clicked)
         v_split.addWidget(self.wave_panel)
         self.result_panel = ResultPanel()
+        self.result_panel.measurementActivated.connect(self._on_measurement_activated)
         v_split.addWidget(self.result_panel)
         # 标注面板（标注模式才显示）
         self.annotate_panel = AnnotatePanel()
@@ -643,11 +667,11 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
     # ------------------------------------------------------------------
     # 启动模式 / 自动体检
     # ------------------------------------------------------------------
-    def _apply_start_mode(self, dataset: str) -> None:
-        """真实数据默认进「检查 MFAST」；demo/测试保持测量模式。"""
-        mode = getattr(self.cfg, "start_mode", "auto") or "auto"
-        if mode == "auto":
-            mode = MODE_CHECK if dataset == "config" else MODE_MEASURE
+    def _apply_start_mode(self) -> None:
+        """回到上次用的模式；首次启动默认测量（分析为主，检查仍可一键切）。"""
+        mode = str(getattr(self.cfg, "last_mode", "") or "")
+        if mode not in (MODE_MEASURE, MODE_ANNOTATE, MODE_CHECK, MODE_EV):
+            mode = MODE_MEASURE
         idx = self.mode_combo.findData(mode)
         if idx >= 0 and idx != self.mode_combo.currentIndex():
             self.mode_combo.setCurrentIndex(idx)
@@ -707,6 +731,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
                 f"可疑 {c.get('warn', 0)} · 无网格 {c.get('no_data', 0)} · 稳 {c.get('ok', 0)}"
                 f"（可疑合计 {c.get('suspicious', 0)}）")
         if (getattr(self.cfg, "auto_health_focus", True)
+                and self._check_mode()
                 and c.get("suspicious", 0)
                 and self.health_combo.currentData() == "all"):
             idx = self.health_combo.findData("susp")
@@ -752,6 +777,10 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.load_dataset(self.dataset_combo.currentData())
 
     PROJECT_ROOT = "/home/ljl/dsh/dsh_workflow"
+
+    def show_help_dialog(self) -> None:
+        from .help_dialog import show_help_dialog
+        show_help_dialog(self)
 
     def show_about(self) -> None:
         QMessageBox.information(

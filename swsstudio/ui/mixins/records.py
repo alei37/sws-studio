@@ -301,6 +301,8 @@ class RecordsMixin:
                 continue
             if not self._health_ok(rec):
                 continue
+            if not self._decision_ok(rec):
+                continue
             ids.append(rid)
         if self.dedupe_check.isChecked():
             ids = self._dedupe_ids(ids)

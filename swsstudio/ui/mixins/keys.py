@@ -149,6 +149,10 @@ class KeysMixin:
             return lambda: self.set_decision(DECISION_FAIL)
         if key in (Qt.Key.Key_3, Qt.Key.Key_U):
             return lambda: self.set_decision(DECISION_FLAG)
+        if key == Qt.Key.Key_N:
+            return self.next_unjudged
+        if key == Qt.Key.Key_Question:
+            return self.show_help_dialog
         if key == Qt.Key.Key_F:
             return self._on_f_key
         if key == Qt.Key.Key_W:
