@@ -1,0 +1,166 @@
+"""ProductionMap（生产表行 → .res/.clustxy）与配置迁移测试。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from swsstudio.config import AppConfig, CALIBER_PRESETS
+from swsstudio.core.production import ProductionMap
+
+
+def _rec():
+    return SimpleNamespace(id="real|p1+2|BAS|2023.334.16.24.BAS", lineage="real",
+                           station="BAS", event="2023.334.16.24.BAS",
+                           period="p1+2", mfast=[])
+
+
+def _res_line(record: str) -> str:
+    parts = [""] * 41
+    parts[0] = record
+    parts[15] = "7.995000"
+    parts[16] = "9.478636"
+    parts[19] = "3.21494"
+    parts[20] = "0.055000"
+    parts[21] = "0.078750"
+    parts[22] = "19.000"
+    parts[23] = "24.750"
+    parts[25] = "34.2"
+    parts[30] = "ACl"
+    parts[31] = "2"
+    parts[32] = "3"
+    parts[36] = "23.5840244"
+    parts[39] = "8.295"
+    return ",".join(parts)
+
+
+def _make_tree(tmp_path: Path) -> tuple[Path, Path, Path]:
+    root = tmp_path / "mfast"
+    sta = root / "real" / "BAS"
+    sta.mkdir(parents=True)
+    record = "2023.334.16.24.BAS.2-3.fb1"
+    (sta / f"{record}.11月.res").write_text(_res_line(record) + "\n", encoding="utf-8")
+    (sta / f"{record}.clustxy").write_text(
+        "0 7.995000 9.478636 19.0 24.75 0.055 0.07875\n"
+        "1 7.395000 9.478636 51.0 45.25 0.045 0.2\n", encoding="utf-8")
+    table = tmp_path / "table.tsv"
+    table.write_text("lineage\tstation\tevent\tphi_deg\tdt_s\n", encoding="utf-8")
+    master = tmp_path / "master.tsv"
+    master.write_text(
+        "lineage\tstation\tevent\trecord\tphi_deg\tdt_s\n"
+        f"real\tBAS\t2023.334.16.24.BAS\t{record}\t19.0\t0.055\n", encoding="utf-8")
+    return root, table, master
+
+
+def _cfg(tmp_path: Path, root: Path, table: Path, master: Path) -> AppConfig:
+    return AppConfig(mfast_root=str(root), mfast_clustxy_root=str(root),
+                     mfast_table_tsv=str(table), production_index_tsv=str(master),
+                     cache_dir=str(tmp_path / "cache"))
+
+
+def _row():
+    return {"source": "prod_ab", "phi_deg": 19.0, "dt_s": 0.055,
+            "phi_err_deg": 24.75, "dt_err_s": 0.07875, "snr": 3.21,
+            "grade": "ACl", "lambdamax": 23.58}
+
+
+def test_master_index_resolution_with_window(tmp_path):
+    root, table, master = _make_tree(tmp_path)
+    pm = ProductionMap(_cfg(tmp_path, root, table, master))
+    e = pm.resolve(_rec(), _row(), with_window=True)
+    assert e is not None
+    assert e.record.endswith(".2-3.fb1")
+    assert e.wbeg == pytest.approx(7.995) and e.wend == pytest.approx(9.478636)
+    assert e.band == (2.0, 3.0)
+    assert e.has_grid
+    assert e.phi == 19.0 and e.dt == pytest.approx(0.055)
+
+
+def test_res_fallback_without_master_index(tmp_path):
+    root, table, master = _make_tree(tmp_path)
+    cfg = _cfg(tmp_path, root, table, master)
+    cfg.production_index_tsv = ""          # 强制 .res 回退
+    pm = ProductionMap(cfg)
+    e = pm.resolve(_rec(), _row(), with_window=True)
+    assert e is not None and e.source == "res"
+    assert e.record.endswith(".2-3.fb1")
+    assert e.wbeg == pytest.approx(7.995)
+
+
+def test_stale_master_falls_back_to_res(tmp_path):
+    root, table, master = _make_tree(tmp_path)
+    master.write_text(
+        "lineage\tstation\tevent\trecord\tphi_deg\tdt_s\n"
+        "real\tBAS\t2023.334.16.24.BAS\t2023.334.16.24.BAS.2-3.fb1\t11.0\t0.02\n",
+        encoding="utf-8")
+    pm = ProductionMap(_cfg(tmp_path, root, table, master))
+    e = pm.resolve(_rec(), _row(), with_window=True)
+    assert e is not None and e.source == "res"
+
+
+def test_missing_grid_returns_entry_without_grid(tmp_path):
+    root, table, master = _make_tree(tmp_path)
+    (root / "real" / "BAS" / "2023.334.16.24.BAS.2-3.fb1.clustxy").unlink()
+    cfg = _cfg(tmp_path, root, table, master)
+    pm = ProductionMap(cfg)
+    e = pm.resolve(_rec(), _row(), with_window=True)
+    # master 校验不过（grid 不在）⇒ .res 回退仍给出记录，但 has_grid=False
+    assert e is not None and not e.has_grid
+
+
+def test_prepare_all_and_cache(tmp_path):
+    root, table, master = _make_tree(tmp_path)
+    cfg = _cfg(tmp_path, root, table, master)
+    pm = ProductionMap(cfg)
+    out = pm.prepare_all([(_rec(), _row())])
+    assert _rec().id in out
+    assert pm.save_cache() is None
+    # 第二次：缓存命中仍能解析
+    pm2 = ProductionMap(cfg)
+    e = pm2.resolve(_rec(), _row(), with_window=False)
+    assert e is not None and e.record.endswith(".2-3.fb1")
+
+
+def test_config_migration_from_snr2(tmp_path):
+    old = {
+        "mfast_root": "/mnt/wdblue3t/mfast_in",
+        "mfast_resel_root": "/mnt/wdblue3t/mfast_in_snrmax2_resel",
+        "mfast_clustxy_root": "/mnt/wdblue3t/mfast_in_snrmax2",
+        "mfast_all_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
+                          "mfast_all_grades_snr2.tsv"),
+        "mfast_nograde_tsv": ("/home/ljl/dsh/dsh_workflow/results/mfast_quality/"
+                              "nograde_diagnosis_snr2.tsv"),
+        "mfast_config_shim": "/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2",
+    }
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(old), encoding="utf-8")
+    cfg = AppConfig.load(p)
+    assert cfg.mfast_clustxy_root.endswith("snrmax2")
+    assert cfg.migrate_legacy()
+    assert cfg.caliber == "snr3"
+    assert cfg.mfast_clustxy_root == CALIBER_PRESETS["snr3"]["mfast_clustxy_root"]
+    assert cfg.mfast_config_shim == ""
+    assert list(tmp_path.glob("config.json.bak_snr2_*"))
+    cfg.save()
+    assert json.loads(p.read_text(encoding="utf-8"))["config_version"] == 2
+
+
+def test_config_migration_keeps_custom_paths(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"mfast_clustxy_root": "/my/custom/clustxy"}), encoding="utf-8")
+    cfg = AppConfig.load(p)
+    cfg.migrate_legacy()
+    assert cfg.mfast_clustxy_root == "/my/custom/clustxy"
+    assert cfg.caliber == "custom"
+
+
+def test_apply_caliber_sets_whole_group(tmp_path):
+    cfg = AppConfig(db_path=str(tmp_path / "review.sqlite"))
+    assert cfg.apply_caliber("snr2")
+    assert cfg.caliber == "snr2"
+    assert cfg.effective_table_tsv().endswith("results/mfast_snr2/mfast_ab_measurements.tsv")
+    assert cfg.apply_caliber("snr3")
+    assert cfg.mfast_resel_root == ""
+    assert cfg.production_index_tsv.endswith("master_index.tsv")

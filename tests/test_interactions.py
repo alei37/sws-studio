@@ -61,7 +61,7 @@ def test_load_dataset_respects_argument(win, qtbot, monkeypatch, tmp_path: Path)
 
     calls: list[list[str]] = []
 
-    def fake(roots, mfast_root, label):
+    def fake(roots, mfast_root, label, table_tsv=None):
         calls.append(list(roots))
 
     fake_root = str(tmp_path / "some_root")

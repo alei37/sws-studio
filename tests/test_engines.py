@@ -144,12 +144,12 @@ def test_mfast_measures_real_record(tmp_path: Path):
     assert rows
     ok = [m for m in rows if m.status == "ok"]
     if "2023.334.16.24" in e.name:
-        # 口径锚点：必须复现生产表（snrmax=2 重选）的 −7.0° / 45 ms / ACl，
-        # 而不是旧 snr3 口径的 19.0° / 55 ms。φ 保留 MFAST 原生有符号值。
+        # 口径锚点：v0.15 起默认 snrmax=3，必须复现生产表的 19.0° / 55 ms / ACl
+        # （旧 snr2 重选口径是 −7.0° / 45 ms）。φ 保留 MFAST 原生有符号值。
         assert ok, f"预期有测量，实际: {[(m.status, m.note) for m in rows]}"
         best = ok[0]
-        assert best.phi_deg == pytest.approx(-7.0, abs=1.5), best.phi_deg
-        assert best.dt_s == pytest.approx(0.045, abs=0.01), best.dt_s
+        assert best.phi_deg == pytest.approx(19.0, abs=1.5), best.phi_deg
+        assert best.dt_s == pytest.approx(0.055, abs=0.01), best.dt_s
         assert best.grade and best.grade.startswith(("A", "B"))
     else:
         for m in ok:

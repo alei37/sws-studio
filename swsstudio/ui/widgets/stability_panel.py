@@ -27,7 +27,7 @@ from typing import Any
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from .. import theme as T
 from .hint_label import HintLabel
@@ -62,12 +62,16 @@ def _fmt_ms(v: Any) -> str:
 
 
 def _tip_phi(x: float, y: float, data: Any) -> str:
-    """φ 图散点的 tooltip：窗止 / δt / Dφ。"""
+    """φ 图散点的 tooltip：绝对 φ / 窗止 / δt / Dφ。"""
     d = data if isinstance(data, dict) else {}
     wend = _num(d.get("wend"))
     dt = _num(d.get("dt"))
     dphi = _num(d.get("dphi"))
-    lines = [f"φ = {float(y):.1f}°"]
+    phi = _num(d.get("phi"))
+    if phi is not None:
+        lines = [f"φ = {phi:.1f}°（相对生产解 {float(y):+.1f}°）"]
+    else:
+        lines = [f"φ − 参考 = {float(y):+.1f}°"]
     lines.append("窗止 = —" if wend is None else f"窗止 = {wend:.2f} s")
     lines.append("δt = —" if dt is None else f"δt = {dt * 1000.0:.0f} ms")
     lines.append("Dφ = —" if dphi is None else f"Dφ = {dphi:.1f}°")
@@ -87,6 +91,11 @@ def _tip_dt(x: float, y: float, data: Any) -> str:
     return "\n".join(lines)
 
 
+def _axial_rel(a: float, ref: float) -> float:
+    """轴向角相对差，落在 (−90, +90]；0/180 回绕不会画成 ±180。"""
+    return ((float(a) - float(ref) + 90.0) % 180.0) - 90.0
+
+
 class StabilityPanel(QWidget):
     """窗口稳定性视图：上=φ 对窗起点的散布，下=δt 对窗终点的散布 + 统计摘要。"""
 
@@ -100,15 +109,23 @@ class StabilityPanel(QWidget):
         layout.setContentsMargins(2, 0, 2, 0)
         layout.setSpacing(2)
 
+        # 体检结论（稳/可疑/不可信）；没有 qc_level 时隐藏（EV 兜底/无生产表）
+        self.verdict_label = QLabel("")
+        self.verdict_label.setWordWrap(True)
+        self.verdict_label.setVisible(False)
+        layout.addWidget(self.verdict_label)
+
         self.glw = pg.GraphicsLayoutWidget()
+        # 两幅图 + 轴标签需要足够高度；否则数据区会被压成 1 px（v0.15 实测）
+        self.glw.setMinimumHeight(280)
         layout.addWidget(self.glw, 1)
 
         # ---------------- 上图：φ ~ 窗起点
-        self.p_phi = self.glw.addPlot(row=0, col=0, title="φ 随窗起点散布")
+        self.p_phi = self.glw.addPlot(row=0, col=0, title="φ 相对参考解的偏离（换窗）")
         # ---------------- 下图：δt ~ 窗终点
         self.p_dt = self.glw.addPlot(row=1, col=0, title="δt 随窗终点散布")
         for plot, xlabel, ylabel in (
-            (self.p_phi, "窗起点 wbeg (s)", "φ (°)"),
+            (self.p_phi, "窗起点 wbeg (s)", "φ − 参考 φ (°)"),
             (self.p_dt, "窗终点 wend (s)", "δt (s)"),
         ):
             plot.showGrid(x=True, y=True, alpha=0.12)
@@ -121,16 +138,18 @@ class StabilityPanel(QWidget):
             # 底轴标签：pyqtgraph 把标签画在轴框**外侧**（底部往下 5 px），而固定轴高时
             # 并不会自动给标签留位（与文档说的不一致）⇒ 手动留够「刻度字 + 标签字」的高度，
             # 否则窄面板里标签会压在刻度数字上。
-            plot.getAxis("bottom").setHeight(34)
+            plot.getAxis("bottom").setHeight(30)
         # 行距要容得下上幅图探出来的轴标签，否则会压到下一幅图的标题
         self.glw.ci.layout.setSpacing(20)
 
         # 散点（φ 用快波色、δt 用慢波色，与波形面板一致）
         self.scatter_phi = pg.ScatterPlotItem(size=8, pen=pg.mkPen(T.BG2, width=0.6),
                                               brush=pg.mkBrush(T.COLOR_FAST))
+        self.scatter_phi.setZValue(1)
         self.p_phi.addItem(self.scatter_phi)
         self.scatter_dt = pg.ScatterPlotItem(size=8, pen=pg.mkPen(T.BG2, width=0.6),
                                              brush=pg.mkBrush(T.COLOR_SLOW))
+        self.scatter_dt.setZValue(1)
         self.p_dt.addItem(self.scatter_dt)
 
         # 生产解参考线（红色虚线）
@@ -138,10 +157,21 @@ class StabilityPanel(QWidget):
                                              pen=pg.mkPen(T.BAD, width=1.2, style=Qt.DashLine))
         self.prod_dt_line = pg.InfiniteLine(angle=0, movable=False,
                                             pen=pg.mkPen(T.BAD, width=1.2, style=Qt.DashLine))
-        self.prod_phi_line.setZValue(10)
-        self.prod_dt_line.setZValue(10)
+        # 参考线画在散点**下面**：φ 稳定时点会贴线，线压在上面会把点盖掉
+        self.prod_phi_line.setZValue(-1)
+        self.prod_dt_line.setZValue(-1)
         self.p_phi.addItem(self.prod_phi_line)
         self.p_dt.addItem(self.prod_dt_line)
+
+        # 生产窗点（红圈星）：告诉审核人「MFAST 自己挑的是这一个窗」
+        self.prod_window_phi = pg.ScatterPlotItem(
+            size=15, symbol="star", pen=pg.mkPen(T.BAD, width=1.4),
+            brush=pg.mkBrush(T.BG2))
+        self.prod_window_dt = pg.ScatterPlotItem(
+            size=15, symbol="star", pen=pg.mkPen(T.BAD, width=1.4),
+            brush=pg.mkBrush(T.BG2))
+        self.p_phi.addItem(self.prod_window_phi)
+        self.p_dt.addItem(self.prod_window_dt)
 
         # 空态提示文字（画在图中央）
         self.empty_phi_text = pg.TextItem(EMPTY_TEXT, color=T.FG_DIM, anchor=(0.5, 0.5))
@@ -177,6 +207,9 @@ class StabilityPanel(QWidget):
         self._summary = dict(summary or {})
         self._source = source or ""
 
+        prod_phi_ref = _num(self._summary.get("prod_phi"))
+        if prod_phi_ref is None:
+            prod_phi_ref = _num(self._summary.get("phi_median"))
         phi_x: list[float] = []
         phi_y: list[float] = []
         phi_d: list[dict] = []
@@ -193,8 +226,9 @@ class StabilityPanel(QWidget):
             ddt = _num(row.get("ddt"))
             if wbeg is not None and phi is not None:
                 phi_x.append(wbeg)
-                phi_y.append(phi)
-                phi_d.append({"wend": wend, "dt": dt, "dphi": dphi})
+                rel = _axial_rel(phi, prod_phi_ref) if prod_phi_ref is not None else phi
+                phi_y.append(rel)
+                phi_d.append({"wend": wend, "dt": dt, "dphi": dphi, "phi": phi})
             if wend is not None and dt is not None:
                 dt_x.append(wend)
                 dt_y.append(dt)
@@ -203,15 +237,28 @@ class StabilityPanel(QWidget):
         self.scatter_phi.setData(phi_x, phi_y, data=phi_d, hoverable=True, tip=_tip_phi)
         self.scatter_dt.setData(dt_x, dt_y, data=dt_d, hoverable=True, tip=_tip_dt)
 
-        # 生产解参考线
-        prod_phi = _num(self._summary.get("prod_phi"))
+        # 生产解参考线：φ 图参考 0（相对轴），δt 图参考生产 δt
         prod_dt = _num(self._summary.get("prod_dt"))
-        self._set_ref_line(self.prod_phi_line, prod_phi)
+        self._set_ref_line(self.prod_phi_line, 0.0 if prod_phi_ref is not None else None)
         self._set_ref_line(self.prod_dt_line, prod_dt)
 
-        # 纵轴范围：把生产解一起算进去（否则参考线可能落在视野外）
-        self._set_y_range(self.p_phi, phi_y, prod_phi, min_span=1.0)
+        # 生产窗星标
+        prod_wbeg = _num(self._summary.get("prod_wbeg"))
+        prod_wend = _num(self._summary.get("prod_wend"))
+        if prod_wbeg is not None and prod_phi_ref is not None:
+            self.prod_window_phi.setData([prod_wbeg], [0.0])
+        else:
+            self.prod_window_phi.setData([], [])
+        if prod_wend is not None and prod_dt is not None:
+            self.prod_window_dt.setData([prod_wend], [prod_dt])
+        else:
+            self.prod_window_dt.setData([], [])
+
+        # 纵轴范围：把参考线/星标一起算进去
+        self._set_y_range_symmetric(self.p_phi, phi_y, min_span=20.0)
         self._set_y_range(self.p_dt, dt_y, prod_dt, min_span=0.02)
+        self._set_verdict(self._summary.get("qc_level"),
+                          self._summary.get("qc_reasons") or [])
 
         self.empty_phi_text.setVisible(not phi_x)
         self.empty_dt_text.setVisible(not dt_x)
@@ -229,6 +276,10 @@ class StabilityPanel(QWidget):
         self.scatter_dt.setData([], [])
         self.prod_phi_line.setVisible(False)
         self.prod_dt_line.setVisible(False)
+        self.prod_window_phi.setData([], [])
+        self.prod_window_dt.setData([], [])
+        self.verdict_label.setVisible(False)
+        self.verdict_label.setText("")
         self.empty_phi_text.setVisible(True)
         self.empty_dt_text.setVisible(True)
         self._set_summary_text("")
@@ -254,6 +305,9 @@ class StabilityPanel(QWidget):
         self.scatter_dt.setPen(pg.mkPen(T.BG2, width=0.6))
         self.prod_phi_line.setPen(pg.mkPen(T.BAD, width=1.2, style=Qt.DashLine))
         self.prod_dt_line.setPen(pg.mkPen(T.BAD, width=1.2, style=Qt.DashLine))
+        for item in (self.prod_window_phi, self.prod_window_dt):
+            item.setPen(pg.mkPen(T.BAD, width=1.4))
+            item.setBrush(pg.mkBrush(T.BG2))
         self.empty_phi_text.setColor(T.FG_DIM)
         self.empty_dt_text.setColor(T.FG_DIM)
         self.summary_label.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
@@ -265,12 +319,39 @@ class StabilityPanel(QWidget):
         """当前有没有画上散点。"""
         return bool(len(self.scatter_phi.getData()[0]) or len(self.scatter_dt.getData()[0]))
 
+    def _set_verdict(self, level: Any, reasons: list) -> None:
+        """体检结论条：稳（绿）/可疑（黄）/不可信（红）；没有 level 就隐藏。"""
+        if not level:
+            self.verdict_label.setVisible(False)
+            self.verdict_label.setText("")
+            return
+        label = {"ok": "稳", "warn": "可疑", "bad": "不可信",
+                 "no_data": "无网格", "no_prod": "无生产测量"}.get(str(level), str(level))
+        color = {"ok": T.OK, "warn": T.WARN, "bad": T.BAD}.get(str(level), T.FG_DIM)
+        text = f"体检：{label}"
+        rs = [str(x) for x in (reasons or []) if str(x).strip()]
+        if rs:
+            text += "（" + "；".join(rs[:4]) + "）"
+        elif label == "稳":
+            text += "（窗口稳定性通过）"
+        self.verdict_label.setText(text)
+        self.verdict_label.setStyleSheet(
+            f"color:{color}; font-size:12px; font-weight:600; padding:1px 2px;")
+        self.verdict_label.setVisible(True)
+
     def _set_ref_line(self, line: pg.InfiniteLine, value: float | None) -> None:
         if value is None:
             line.setVisible(False)
             return
         line.setPos(float(value))
         line.setVisible(True)
+
+    @staticmethod
+    def _set_y_range_symmetric(plot: pg.PlotItem, ys: list[float],
+                               min_span: float = 20.0) -> None:
+        """相对 φ 轴以 0 为中心：保证生产解红线在中间、点不被极端窗挤到边上。"""
+        span = max([abs(float(v)) for v in ys] + [min_span / 2.0]) * 1.08
+        plot.setYRange(-span, span, padding=0)
 
     @staticmethod
     def _set_y_range(plot: pg.PlotItem, ys: list[float], extra: float | None,
@@ -306,31 +387,41 @@ class StabilityPanel(QWidget):
         self.summary_label.setMinimumHeight(fm.height() * nlines + 2)
 
     def _summary_text(self) -> str:
-        """统计摘要的文字（φ 1 位小数、δt 用 ms）。"""
+        """统计摘要：控制在 5–6 行，给两幅图留出高度。"""
         s = self._summary
         n = _num(s.get("n"))
         n_null = _num(s.get("n_null"))
         head = "窗口数 n = —" if n is None else f"窗口数 n = {int(n)}"
         if n_null is not None:
-            head += f"（null {int(n_null)}"
-            frac = _num(s.get("null_frac"))
-            if frac is None and n:
-                frac = n_null / n
-            if frac is not None:
-                head += f"，{frac * 100.0:.0f}%"
-            head += "）"
+            head += f"（null {int(n_null)}）"
         lines = [head]
-        lines.append(
-            "φ 圆中位 {} · 离散中位 {} · 两两最大差 {}".format(
-                _fmt_deg(s.get("phi_median")), _fmt_deg(s.get("phi_spread")),
-                _fmt_deg(s.get("phi_max_pair"))))
+        lines.append("φ 圆中位 {} · 离散 {} · 两两最大差 {}".format(
+            _fmt_deg(s.get("phi_median")), _fmt_deg(s.get("phi_spread")),
+            _fmt_deg(s.get("phi_max_pair"))))
         lines.append("δt 中位 {} · 离散 {}".format(
             _fmt_ms(s.get("dt_median")), _fmt_ms(s.get("dt_spread"))))
-        prod_phi = _num(s.get("prod_phi"))
-        prod_dt = _num(s.get("prod_dt"))
-        lines.append("生产解：φ {} · δt {}（偏离：φ {} · δt {}）".format(
-            _fmt_deg(prod_phi), _fmt_ms(prod_dt),
+        lines.append("生产解：φ {} · δt {}（偏离 φ {} · δt {}）".format(
+            _fmt_deg(s.get("prod_phi")), _fmt_ms(s.get("prod_dt")),
             _fmt_deg(s.get("prod_phi_dev")), _fmt_ms(s.get("prod_dt_dev"))))
+        off30 = _num(s.get("frac_phi_off30"))
+        ortho = _num(s.get("frac_phi_ortho"))
+        if off30 is not None:
+            extra = f"换窗：>30° 窗 {off30 * 100:.0f}%"
+            if ortho is not None:
+                extra += f" · 正交 {ortho * 100:.0f}%"
+            grid_ok = s.get("grid_has_prod")
+            if grid_ok is not None:
+                extra += " · 网格含生产值 " + ("✓" if grid_ok else "✗")
+            lines.append(extra)
+        xp = _num(s.get("cross_phi"))
+        xd = _num(s.get("cross_dt"))
+        if xp is not None or xd is not None:
+            bits = []
+            if xp is not None:
+                bits.append(f"Δφ {xp:.0f}°")
+            if xd is not None:
+                bits.append(f"Δδt {xd * 1000:.0f} ms")
+            lines.append("跨血缘：" + " · ".join(bits))
         if self._source:
             lines.append(f"来源：{self._source}")
         return "\n".join(lines)

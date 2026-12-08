@@ -382,17 +382,22 @@ def _parse_summ(path: Path) -> list[dict]:
 
 
 def build_index(mfast_root: Optional[Path],
-                all_grades_tsv: Optional[Path] = None) -> dict[tuple[str, str, str], list[dict]]:
+                all_grades_tsv: Optional[Path] = None,
+                table_tsv: Optional[Path] = None) -> dict[tuple[str, str, str], list[dict]]:
     """历史 MFAST 测量索引。
 
-    正常来源 = `mfast_ab_measurements.tsv`（AB 级、非 null）；
+    正常来源 = 生产测量表（默认 ``<mfast_root>/mfast_ab_measurements.tsv``；
+    v0.15 起可由 ``table_tsv`` 指到 snr2 对照表）；
     若另给 **全评级表**（A/B/C/D/N，见 scripts/mfast_all_grades_tsv.py），则合并进来
     ⇒ GUI 能看到 C/D 评级与 null 测量，供人眼核算。
     """
     index: dict[tuple[str, str, str], list[dict]] = {}
-    if mfast_root and Path(mfast_root).exists():
-        index.update(load_mfast_tsv(Path(mfast_root) / "mfast_ab_measurements.tsv",
-                                    source="prod_ab"))
+    table = Path(table_tsv) if table_tsv else (
+        Path(mfast_root) / "mfast_ab_measurements.tsv" if mfast_root else None)
+    if table is not None and table.is_file():
+        index.update(load_mfast_tsv(table, source="prod_ab"))
+    elif table is not None:
+        LOG.warning("生产测量表不存在：%s", table)
     if all_grades_tsv:
         extra = load_mfast_tsv(Path(all_grades_tsv), source="all_grades")
         for k, rows in extra.items():
@@ -439,6 +444,7 @@ def scan_workspace(
     progress: Optional[Callable[[int, int], None]] = None,
     all_grades_tsv: Optional[str | Path] = None,
     verify_sizes: bool = True,
+    table_tsv: Optional[str | Path] = None,
 ) -> tuple[list[Record], dict]:
     """扫描多个数据根目录并关联历史 MFAST，返回 (records, stats)。
 
@@ -467,7 +473,8 @@ def scan_workspace(
     n_mfast = 0
     if mfast_root or all_grades_tsv:
         index = build_index(Path(mfast_root) if mfast_root else None,
-                            Path(all_grades_tsv) if all_grades_tsv else None)
+                            Path(all_grades_tsv) if all_grades_tsv else None,
+                            Path(table_tsv) if table_tsv else None)
         n_mfast = attach_mfast(records, index)
     grades: dict[str, int] = {}
     for rec in records:

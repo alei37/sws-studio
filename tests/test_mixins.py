@@ -24,6 +24,7 @@ MIXINS = {
     "queue": "QueueMixin",
     "settings": "SettingsMixin",
     "keys": "KeysMixin",
+    "qc": "QcMixin",
 }
 
 
@@ -41,7 +42,7 @@ def test_main_window_inherits_every_mixin():
     for cls in MIXINS.values():
         assert cls in bases, f"MainWindow 没有继承 {cls}"
     mro_names = [c.__name__ for c in MainWindow.__mro__]
-    # 顺序不能变：records → measure → annotate → queue → settings → keys
+    # 顺序不能变：records → measure → annotate → queue → settings → keys → qc
     order = [n for n in mro_names if n in set(MIXINS.values())]
     assert order == list(MIXINS.values())
     # QMainWindow 必须在所有 mixin 之后（MRO 里 mixin 优先）

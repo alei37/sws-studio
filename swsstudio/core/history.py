@@ -134,6 +134,8 @@ def _parse_res_file(path: Path, base: str, lineage: str) -> list[dict]:
                 source="res",
                 wbeg=float(parts[15]), wend=float(parts[16]),
                 snr=float(parts[19]), tlag=float(parts[20]),
+                # Dtlag = δt 的形式误差（生产表的 dt_err_s 就是这一列）
+                ddt=float(parts[21]) if parts[21] not in ("", "nan") else None,
                 dphi=float(parts[23]) if parts[23] not in ("", "nan") else None,
                 # ⚠ φ 保留 MFAST **原生有符号 ±90°** 值（不折到 [0,180)）：
                 #   生产表 mfast_ab_measurements.tsv 的 phi_deg 就是这个口径（如 −7.0），
@@ -141,6 +143,7 @@ def _parse_res_file(path: Path, base: str, lineage: str) -> list[dict]:
                 phi=float(parts[22]),
                 grade=parts[30].strip(),
                 band_lo=float(parts[31]), band_hi=float(parts[32]),
+                lambdamax=(float(parts[36]) if parts[36] not in ("", "nan") else None),
                 ttime=float(parts[39]) if parts[39] not in ("", "nan") else None,
             ))
         except (ValueError, IndexError):
@@ -155,18 +158,36 @@ def _align(ew: np.ndarray, nw: np.ndarray, phi: float, dt: float, fs: float):
     return _impl(ew, nw, phi, dt, fs)
 
 
+def _is_prod_row(r: dict, prod: dict | None) -> bool:
+    """这一条 .res 行是不是生产表里的那一行（φ/δt 双匹配；表是四舍五入后的值）。"""
+    if not prod:
+        return False
+    try:
+        return (abs(float(r.get("phi")) - float(prod.get("phi_deg"))) < 0.01
+                and abs(abs(float(r.get("tlag"))) - float(prod.get("dt_s"))) < 1e-4)
+    except (TypeError, ValueError, KeyError):
+        return False
+
+
 def build_measurements(wf: Waveform, rows: Iterable[dict],
-                       max_rows: int = 6) -> list[Measurement]:
-    """把 ``.res`` 行转成可显示的 :class:`Measurement`（含 artifacts 与自选窗）。"""
+                       max_rows: int = 6, prod_row: dict | None = None) -> list[Measurement]:
+    """把 ``.res`` 行转成可显示的 :class:`Measurement`（含 artifacts 与自选窗）。
+
+    ``prod_row``：生产表里的那一行（``best_row(rec)`` 的 dict）。给了就把它标成
+    ``quality["is_production"]=True`` 并排在最前 —— 面板/快慢波/自选窗必须与生产表
+    显示的是同一条测量，不能靠「评级字母 + SNR」二次挑行。
+    """
     out: list[Measurement] = []
     clean = [r for r in rows if r.get("grade")]
-    # 优先显示好评级、其次 SNR 高的
+    # 生产表行永远第一；其余按评级、SNR 排
     order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
-    clean.sort(key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
+    clean.sort(key=lambda r: (0 if _is_prod_row(r, prod_row) else 1,
+                              order.get(str(r.get("grade", ""))[:1].upper(), 9),
                               -float(r.get("snr") or 0.0)))
     for r in clean[:max_rows]:
         wbeg, wend = float(r["wbeg"]), float(r["wend"])
         phi, dt = float(r["phi"]), abs(float(r["tlag"]))
+        is_prod = _is_prod_row(r, prod_row)
         i0, i1 = window_indices(wf, wbeg, wend)
         t = wf.t0 + np.arange(i1 - i0) / wf.fs
         ew = wf.e[i0:i1] - np.mean(wf.e[i0:i1])
@@ -185,10 +206,16 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             snr=r.get("snr"), dfast_deg=r.get("dphi"),
             source=str(r.get("source") or "res"),
         )]
-        # ⚠ 来源不同，标签必须不同：resel = 生产口径（snrmax=2 重选，与生产表逐行一致），
-        #   res = mfast_in 里 snrmax=3 的旧 .res（φ/δt 可能对不上表）。
         src = r.get("source")
-        variant = ("历史 MFAST（生产重选）" if src == "resel" else "历史 MFAST（旧 .res）")
+        if is_prod:
+            variant = "历史 MFAST（生产表口径）"
+            note = "历史 MFAST 生产表那一行（读盘上 .res，未重跑）"
+        elif src == "resel":
+            variant = "历史 MFAST（生产重选）"
+            note = "历史 MFAST 结果（重选 summ，未重跑）"
+        else:
+            variant = "历史 MFAST（.res 候选）"
+            note = f"历史 MFAST 候选（读自 {Path(str(r.get('res_file'))).name}，未重跑）"
         out.append(Measurement(
             engine="mfast", variant=variant, mode="history", status="ok",
             phi_deg=phi, dt_s=dt, window=(wbeg, wend),
@@ -197,17 +224,15 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             # ⚠ dfast_deg 必须带上：main_window 的「挑哪条显示」用 |Dfast| 最小做决胜，
             #   历史行缺这个键 ⇒ 该规则恒失效（只剩 created_at 同秒的并列）。
             quality={"snr": r.get("snr"), "dfast_deg": r.get("dphi"),
-                     "res_file": r.get("res_file"),
-                     "lineage": r.get("lineage")},
-            note=("历史 MFAST 结果（生产口径·重选 summ，未重跑）"
-                  if r.get("source") == "resel" else
-                  f"历史 MFAST 结果（读自 {Path(str(r.get('res_file'))).name}，未重跑）"),
-            runtime_s=0.0, created_at=iso_now(), artifacts=art,
+                     "ddt": r.get("ddt"), "lambdamax": r.get("lambdamax"),
+                     "res_file": r.get("res_file"), "record": r.get("record"),
+                     "lineage": r.get("lineage"), "is_production": bool(is_prod)},
+            note=note, runtime_s=0.0, created_at=iso_now(), artifacts=art,
         ))
     return out
 
 
-def summarize(rows: Iterable[dict]) -> str:
+def summarize(rows: Iterable[dict], caliber_label: str = "") -> str:
     """一行摘要：带数 + 最好评级的 φ/δt。"""
     rows = list(rows)
     if not rows:
@@ -215,7 +240,7 @@ def summarize(rows: Iterable[dict]) -> str:
     order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
     best = sorted(rows, key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
                                        -float(r.get("snr") or 0.0)))[0]
-    caliber = "生产口径(snrmax=2 重选)" if any(r.get("source") == "resel" for r in rows) else "旧口径 .res"
+    caliber = caliber_label or ("生产表口径" if any(r.get("source") == "resel" for r in rows) else "盘上 .res")
     return (f"历史 MFAST〔{caliber}〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
             f"φ={float(best.get('phi') or 0):.1f}° δt={abs(float(best.get('tlag') or 0)) * 1000:.0f} ms "
             f"（{best.get('band_lo')}–{best.get('band_hi')} Hz，窗 {float(best.get('wbeg') or 0):.2f}–"

@@ -97,7 +97,7 @@ class MeasureMixin:
                                      resel_root=resel_root)
             if not rows:
                 return 0
-            hist = build_history(wf, rows)
+            hist = build_history(wf, rows, prod_row=self.best_mfast(rec))
         except Exception:  # noqa: BLE001 — 历史结果读失败不该挡住看图
             LOG.exception("读取历史 MFAST 结果失败：%s", rec.event)
             return 0
@@ -107,9 +107,11 @@ class MeasureMixin:
         self._latest_by_record[rec.id] = hist + base
         self._history_record_id = rec.id
         self._show_measurements(self._latest_by_record[rec.id])
-        self.status_left.setText(summarize_history(rows))
+        cal = (self._caliber_text() if hasattr(self, "_caliber_text")
+               else getattr(self.cfg, "caliber", "snr3"))
+        self.status_left.setText(summarize_history(rows, caliber_label=cal))
         self.measure_hint.setText(
-            "已显示历史 MFAST 结果（生产口径 snrmax=2，读自盘上结果、未重跑）："
+            f"已显示历史 MFAST 结果（生产表口径 {cal}，读自盘上结果、未重跑）："
             "橙色虚线带 = MFAST 自选窗；Ctrl+M 可用当前窗重算一次作对照。")
         return len(hist)
 
@@ -248,12 +250,11 @@ class MeasureMixin:
     _GRADE_ORDER_UI = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
 
     def _pick_active(self, rows: list):
-        """挑一条来画图／报数：按**生产重选规则**挑（A/B 优先 → SNR 最大 → |Dfast| 最小），
-        再按时间取最新。
+        """挑一条来画图／报数：**生产表那一行优先**；其余按 A/B → SNR 最大 → |Dfast| 最小。
 
-        为什么不能「取最新」：MFAST 一条记录会出多个滤波带（如 1–5 Hz 得 ACl φ=−7.0°、
-        0.8–6 Hz 得 ACl φ=−8.0°），生产表里的那一行是**重选后**的（优先 AB、同级取 SNR 最大）。
-        若按时间取最新，面板会显示 −8.0° 而表格显示 −7.0° —— 审核人一眼就以为对不上表。
+        v0.15 起 ``build_measurements(..., prod_row=...)`` 会给生产行打
+        ``is_production``；这里把它排在最前，面板/快慢波/自选窗与表格显示同一条。
+        没打标的旧路径仍按生产重选规则兜底（避免历史结果全空）。
         """
         if not rows:
             return None
@@ -276,7 +277,8 @@ class MeasureMixin:
                 "dfast_deg": 999.0 if dfast is None else abs(dfast),
             })
             has_fs = 1 if (m.artifacts or {}).get("fast") is not None else 0
-            return (is_ab, snr, neg_dfast, has_fs, m.created_at or "")
+            is_prod = 1 if q.get("is_production") else 0
+            return (is_prod, is_ab, snr, neg_dfast, has_fs, m.created_at or "")
 
         return max(rows, key=rank)
 
@@ -307,7 +309,7 @@ class MeasureMixin:
             self.measure_hint.setText(
                 f"MFAST 自选窗（{band}）：{w['wbeg']:.2f}–{w['wend']:.2f} s"
                 f"（φ={w.get('phi', float('nan')):.1f}° δt={w.get('dt_s', 0) * 1000:.0f} ms）"
-                f"；共 {len(wins)} 个滤波带（生产重选取 ACl/SNR 最大那条）")
+                f"；共 {len(wins)} 个滤波带（默认显示生产表那一行）")
 
     def set_decision(self, decision: str) -> None:
         rec = self.current

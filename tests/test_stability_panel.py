@@ -47,6 +47,13 @@ SUMMARY = {
     "prod_dt": 0.34,
     "prod_phi_dev": 1.5,
     "prod_dt_dev": 0.01,
+    "prod_wbeg": 1.2,
+    "prod_wend": 2.6,
+    "frac_phi_off30": 0.2,
+    "frac_phi_ortho": 0.0,
+    "grid_has_prod": True,
+    "qc_level": "warn",
+    "qc_reasons": ["φ离散 3.2°>3°"],
 }
 
 
@@ -59,7 +66,7 @@ def test_set_data_draws_points_on_both_plots(panel):
     assert len(x_phi) == 6 and len(y_phi) == 6
     assert len(x_dt) == 6 and len(y_dt) == 6
     assert x_phi[0] == pytest.approx(1.0)
-    assert y_phi[-1] == pytest.approx(95.5)
+    assert y_phi[-1] == pytest.approx(5.5)   # 相对生产 φ=90° 的偏离
     assert x_dt[0] == pytest.approx(2.4)
     assert y_dt[0] == pytest.approx(0.30)
     assert panel.has_data()
@@ -103,6 +110,9 @@ def test_clear_resets_to_empty_state(panel):
     assert panel.summary_label.text() == ""
     assert not panel.prod_phi_line.isVisible()
     assert not panel.prod_dt_line.isVisible()
+    assert len(panel.prod_window_phi.getData()[0]) == 0
+    assert len(panel.prod_window_dt.getData()[0]) == 0
+    assert not panel.verdict_label.isVisible()
 
 
 def test_set_data_hides_placeholders(panel):
@@ -117,8 +127,14 @@ def test_production_reference_lines_are_drawn(panel):
 
     assert panel.prod_phi_line.isVisible()
     assert panel.prod_dt_line.isVisible()
-    assert panel.prod_phi_line.value() == pytest.approx(90.0)
+    # φ 图改成「相对生产解」轴 ⇒ 生产参考线固定在 0
+    assert panel.prod_phi_line.value() == pytest.approx(0.0)
     assert panel.prod_dt_line.value() == pytest.approx(0.34)
+    # 生产窗星标落在 (prod_wbeg, 0) / (prod_wend, prod_dt)
+    assert panel.prod_window_phi.getData()[0][0] == pytest.approx(1.2)
+    assert panel.prod_window_phi.getData()[1][0] == pytest.approx(0.0)
+    assert panel.prod_window_dt.getData()[0][0] == pytest.approx(2.6)
+    assert panel.prod_window_dt.getData()[1][0] == pytest.approx(0.34)
     # 参考线确实挂在各自的 plot 上
     assert panel.prod_phi_line in panel.p_phi.items
     assert panel.prod_dt_line in panel.p_dt.items
@@ -128,6 +144,9 @@ def test_reference_lines_hidden_without_prod_values(panel):
     panel.set_data(_rows(), {"n": 6}, "")
     assert not panel.prod_phi_line.isVisible()
     assert not panel.prod_dt_line.isVisible()
+    assert len(panel.prod_window_phi.getData()[0]) == 0
+    assert len(panel.prod_window_dt.getData()[0]) == 0
+    assert not panel.verdict_label.isVisible()
 
 
 # ---------------------------------------------------------------- ④ 边界
@@ -156,7 +175,20 @@ def test_tooltip_mentions_window_end_and_dt(panel):
     """散点 tooltip 要给出窗止 / δt / Dφ。"""
     from swsstudio.ui.widgets.stability_panel import _tip_phi
 
-    text = _tip_phi(1.0, 92.0, {"wend": 2.4, "dt": 0.35, "dphi": 2.5})
+    text = _tip_phi(1.0, 2.0, {"wend": 2.4, "dt": 0.35, "dphi": 2.5, "phi": 92.0})
     assert "窗止" in text and "2.40 s" in text
     assert "350 ms" in text
     assert "2.5°" in text
+    assert "φ = 92.0°" in text
+
+
+def test_verdict_and_axial_relative_plot(panel):
+    """轴向角 −7° 与 170° 相差 3°：相对轴必须把它们画在一起，不出现 ±177°。"""
+    rows = [{"wbeg": 1.0, "wend": 2.4, "phi": 170.0, "dphi": 2.0, "dt": 0.05, "ddt": 0.01},
+            {"wbeg": 1.2, "wend": 2.6, "phi": -7.0, "dphi": 2.0, "dt": 0.05, "ddt": 0.01}]
+    summary = dict(SUMMARY, prod_phi=-7.0)
+    panel.set_data(rows, summary, "x")
+    _, y = panel.scatter_phi.getData()
+    assert min(y) == pytest.approx(-3.0)
+    assert max(y) == pytest.approx(0.0)
+    assert "可疑" in panel.verdict_label.text()

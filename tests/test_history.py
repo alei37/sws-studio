@@ -71,6 +71,7 @@ def test_find_rows_parses_res(tmp_path: Path):
     assert (r["band_lo"], r["band_hi"]) == pytest.approx((2.0, 3.0))
     assert r["grade"] == "ACl"
     assert r["lineage"] == "real"
+    assert r["ddt"] == pytest.approx(0.006)
 
 
 def test_find_rows_falls_back_to_other_lineage(tmp_path: Path):
@@ -132,3 +133,21 @@ def test_summarize_mentions_best_grade(tmp_path: Path):
     txt = summarize(find_rows(tmp_path, "real", "BAS", rec))
     assert "历史 MFAST" in txt and "ACl" in txt and "19.0" in txt and "55" in txt
     assert summarize([]) == ""
+
+
+def test_build_measurements_puts_production_row_first(tmp_path: Path):
+    """生产表那一行即使评级/SNR 不占优，也必须排最前并打 is_production。"""
+    rec = "2023.334.16.24.BAS"
+    _write_res(tmp_path, "BAS", f"{rec}.2-3.fb1.11月.res", [
+        _res_line(rec, wbeg=8.0, wend=9.5, phi=19.0, tlag=0.055,
+                  band_lo=2.0, band_hi=3.0, grade="ACl", snr=8.0),
+        _res_line(rec, wbeg=8.1, wend=9.6, phi=21.0, tlag=0.050,
+                  band_lo=2.0, band_hi=6.0, grade="CCl", snr=3.2),
+    ])
+    wf = _waveform()
+    rows = find_rows(tmp_path, "real", "BAS", rec)
+    ms = build_measurements(wf, rows, prod_row={"phi_deg": 21.0, "dt_s": 0.050})
+    assert ms[0].phi_deg == pytest.approx(21.0)
+    assert ms[0].quality.get("is_production") is True
+    assert ms[0].variant == "历史 MFAST（生产表口径）"
+    assert ms[1].quality.get("is_production") is False

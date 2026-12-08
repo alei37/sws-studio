@@ -479,3 +479,59 @@ mixin **不反向 import main_window**（否则循环依赖）。
 
 ⚠ **口径**：生产解用**有符号 φ**（与生产表 `mfast_ab_measurements.tsv` 逐位一致，如 −7.0），
 但 λ² 面的 φ 网格是 `[0,180)` ⇒ 画生产解标记时折到 `phi % 180`。
+
+### 3.17 v0.15：生产表锚定 + 批量体检
+
+**口径**：默认 snr3（`mfast_in/mfast_ab_measurements.tsv`，3638 行）；snr2 作为
+`CALIBER_PRESETS["snr2"]` 整组路径保留。`AppConfig.migrate_legacy()` 只迁移仍等于旧 snr2
+默认值的字段，写 `config.json.bak_snr2_YYYYMMDD`，自定义字段不动（`caliber="custom"`）。
+
+**新模块 `core/production.py`**（纯计算、只读）：
+
+| 成员 | 作用 |
+|---|---|
+| `ProductionEntry` | 生产表一行 → `record / band / wbeg / wend / clustxy_path / res_path / source` |
+| `ProductionMap.resolve(rec, table_row, with_window=False)` | 单条解析：master_index 快路径（校验键/φ/δt/`.clustxy` 存在，坏条目回退）→ `.res` 反查（φ/δt/Dφ/Dδt 四元组） |
+| `ProductionMap.prepare_all` | 批量解析 + 进度/取消 + 缓存（`production_map_v1_*.json`） |
+
+`.res` 文件名带月份（`<record>.11月.res`），**record 只能从行首列取**；`.clustxy` 文件名无月份。
+
+**新模块 `core/qc.py`**（纯计算）：
+
+- `summarize_windows` 新增 `frac_phi_off15/off30/ortho`、`frac_ddt_unc`、`grid_has_prod`、
+  `prod_wbeg/prod_wend/prod_band`；
+- `classify()` → `ok/warn/bad/no_data/no_prod` + 中文 reasons + 连续 score；
+- `analyze_target(rec, table_row, entry, cross, grid_rows=None)` → `QcResult`；
+- `cross_max(group)`：同 (station, period, event) 生产行两两最大 Δφ/Δδt；
+- `QcCache`：`~/.cache/swsstudio/qc_v1_<namespace>_<caliber>_<tablehash>.json`，条目带
+  `.clustxy` mtime/size，表/阈值/文件变化自动失效；GUI 与 CLI 命名空间隔离。
+
+**UI**：
+
+- `ui/workers.py::QcThread`：批量体检线程（progress/finished/failed + 中断）；
+- `ui/qc_dialog.py::QcDialog`：范围（全部/当前可见/队列）、进度/取消、默认按
+  等级+score 排序、只看可疑/搜索、双击 `recordActivated` 跳记录、可选 CSV；
+- `ui/mixins/qc.py::QcMixin`：`qc_targets(scope)` / `goto_record(id)`（去重/过滤下找代表）；
+- 检查页 `_run_check` 改为 `best_row → ProductionMap → .clustxy → analyze_target`；
+  `_apply_check_state` 明确 `no_prod/no_entry/no_data`，不再 EV 扫窗兜底；
+- 稳定性页改为 **φ − 生产 φ** 相对轴（±90°），生产窗星标 + 结论条；两幅图最小高度 280 px；
+- `build_measurements(..., prod_row=...)` 把生产行标 `is_production` 并排最前。
+
+**数据流**
+
+```
+mfast_ab_measurements.tsv
+   │ best_row(rec)
+   ├─→ ProductionMap ── master_index / .res ──→ record, band, wbeg/wend
+   │                                               │
+   │                                               └─ <record>.clustxy ─→ summarize_windows
+   │                                                                          │
+   └─ (station, period, event) 分组 → cross_max ──────────────────────────────┤
+                                                                              ▼
+                                                                         classify()
+                                                                              │
+                                                    QcDialog 表 / 检查页结论条
+```
+
+**配置/缓存**：`production_index_tsv`（master_index 快路径）、`mfast_table_tsv`（snr2 用）；
+缓存只写 `~/.cache/swsstudio/`，数据文件只读。

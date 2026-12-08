@@ -64,3 +64,53 @@ def test_set_check_surface_marks_production_solution(win):
     )
     assert "MFAST 生产解" in win.result_panel.surf_hint.text()
     assert "解唯一" in win.result_panel.surf_hint.text()
+
+
+def test_check_mode_no_production_record_is_explicit(win):
+    """demo 没有生产表 ⇒ 必须明确 no_prod，不能拿 EV 扫窗冒充稳定性。"""
+    from PySide6.QtCore import Qt  # noqa: F401
+    win.mode_combo.setCurrentIndex(win.mode_combo.findData(MODE_CHECK))
+    if win.current is None:
+        win.table.selectRow(0)
+    win._run_check()
+    payload = win._last_check_payload
+    assert payload.get("state") == "no_prod"
+    assert "不在生产表" in win.status_left.text()
+    assert not win.result_panel.stability_panel.has_data()
+
+
+def test_check_mode_uses_production_row_and_grid(win, qtbot, tmp_path):
+    """生产表行 + 临时 .clustxy ⇒ 检查页的 φ/δt 必须来自生产行，且窗口稳定。"""
+    from types import SimpleNamespace
+
+    grid = tmp_path / "x.clustxy"
+    lines = []
+    for i in range(20):
+        wbeg = 1.0 + 0.1 * (i % 5)
+        wend = 2.0 + 0.1 * (i // 5)
+        phi = 10.0 if i != 0 else 10.0
+        dt = 0.05 if i != 0 else 0.05
+        lines.append(f"{i} {wbeg} {wend} {phi} 3.0 {dt} 0.01")
+    grid.write_text("\n".join(lines), encoding="utf-8")
+    entry = SimpleNamespace(record="x.2-3.fb1", clustxy_path=str(grid),
+                            wbeg=1.0, wend=2.0, band_lo=2.0, band_hi=3.0,
+                            band=(2.0, 3.0), source="test", res_path="",
+                            has_grid=True)
+    prod = {"source": "prod_ab", "phi_deg": 10.0, "dt_s": 0.05,
+            "grade": "ACl", "snr": 4.0, "phi_err_deg": 3.0, "dt_err_s": 0.01,
+            "lambdamax": 2.0}
+    pm = SimpleNamespace(resolve=lambda rec, row, with_window=True: entry)
+    win.best_mfast = lambda rec: prod          # type: ignore[method-assign]
+    win._production_map = lambda: pm           # type: ignore[method-assign]
+    win.mode_combo.setCurrentIndex(win.mode_combo.findData(MODE_CHECK))
+    if win.current is None:
+        win.table.selectRow(0)
+    win._run_check()
+    qtbot.waitUntil(lambda: win._last_check_payload.get("state") == "ok", timeout=8000)
+    payload = win._last_check_payload
+    assert payload["prod"]["phi"] == 10.0
+    assert payload["prod"]["dt"] == 0.05
+    assert payload["summary"]["grid_has_prod"] is True
+    assert payload["summary"]["window_ok"] is True
+    assert payload["qc"]["level"] in ("ok", "warn")
+    assert win.result_panel.stability_panel.has_data()

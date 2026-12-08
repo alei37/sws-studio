@@ -77,6 +77,7 @@ from .mixins.measure import MeasureMixin
 from .mixins.annotate import AnnotateMixin
 from .mixins.check import CheckMixin
 from .mixins.queue import QueueMixin
+from .mixins.qc import QcMixin
 from .mixins.settings import SettingsMixin
 from .mixins.keys import KeysMixin
 
@@ -124,10 +125,21 @@ def _compact(combo, chars: int = 10, min_w: int = 100) -> None:
 
 
 class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
-               QueueMixin, SettingsMixin, KeysMixin, QMainWindow):
+               QueueMixin, SettingsMixin, KeysMixin, QcMixin, QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
-        self.cfg = config or AppConfig.load()
+        if config is None:
+            self.cfg = AppConfig.load()
+            # v0.15：把 v0.14 及以前的 snr2 默认配置迁到现行 snr3；
+            # 显式传入的 config（测试/realcheck）不迁移、不写用户配置。
+            if self.cfg.migrate_legacy():
+                try:
+                    self.cfg.save()
+                except OSError:
+                    pass
+        else:
+            self.cfg = config
+        self._migration_note = getattr(self.cfg, "_migration_note", "")
         self.cfg.ensure_dirs()
         discover_external()
         self.store = ReviewStore(self.cfg.db_path)
@@ -150,7 +162,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._auto_pending = False                    # 上一次测量期间还有待测请求（换记录/改窗）
         self._history_record_id: str | None = None   # 当前显示的是历史 .res 结果
         self._scan_thread: ScanThread | None = None
-        self._pending_scans: list[tuple[list[str], str | None, str]] = []
+        self._pending_scans: list[tuple[list[str], str | None, str, str | None]] = []
         self._row_ids: list[str] = []                 # 与表格行平行（**只含可见行**）
         self._row_index: dict[str, int] = {}          # record_id → 行号（O(1) 定位）
         self._latest_by_record: dict[str, list] = {}
@@ -159,6 +171,10 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._queue_ids: set[str] = set()
         self._queue_priority_ids: set[str] = set()
         self._queue_only = False
+        # v0.15 批量体检：结果、摘要、对话框单例（跨扫描保留到下次扫描）
+        self._qc_results: dict[str, dict] = {}
+        self._qc_summary: dict = {}
+        self._qc_dialog = None
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
         self.resize(1500, 940)
@@ -450,6 +466,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.annotate_panel.undoRequested.connect(self._undo_annotation)
         v_split.addWidget(self.annotate_panel)
         v_split.setSizes([430, 430])
+        self._right_split = v_split
         lay.addWidget(v_split, 1)
 
         # HintLabel：单行省略，不参与最小宽度计算（否则长提示会把右栏顶宽、分隔条拖不动）
@@ -501,6 +518,22 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         act_queue_export.triggered.connect(self.export_queue_tsv)
         m_file.addAction(act_queue_export)
         m_file.addSeparator()
+        act_qc = QAction("MFAST 体检（批量）…", self)
+        act_qc.setToolTip("一次扫全部生产测量：窗口稳定性 / 生产偏离 / 跨血缘，"
+                          "按可疑度排序；双击结果跳到记录")
+        act_qc.triggered.connect(self.open_qc_dialog)
+        m_file.addAction(act_qc)
+        # 口径：snr3（现行）/ snr2（历史对照）——整组路径切换，切换后重新扫描
+        m_cal = m_file.addMenu("口径")
+        self._caliber_actions = {}
+        for key, label in (("snr3", "snr3 现行（3638 行）"),
+                           ("snr2", "snr2 历史对照（4837 行）")):
+            act = QAction(label, self, checkable=True)
+            act.setChecked(getattr(self.cfg, "caliber", "snr3") == key)
+            act.triggered.connect(lambda _=False, k=key: self._switch_caliber(k))
+            m_cal.addAction(act)
+            self._caliber_actions[key] = act
+        m_file.addSeparator()
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
@@ -537,6 +570,65 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         act_about = QAction("关于 / 快捷键", self)
         act_about.triggered.connect(self.show_about)
         m_help.addAction(act_about)
+
+    # ------------------------------------------------------------------
+    # 批量体检 / 口径
+    # ------------------------------------------------------------------
+    def open_qc_dialog(self) -> None:
+        if not self.records:
+            self.status_left.setText("先载入有记录的目录，再批量体检")
+            return
+        from .qc_dialog import QcDialog
+        if self._qc_dialog is None:
+            self._qc_dialog = QcDialog(self)
+            self._qc_dialog.recordActivated.connect(self.goto_record)
+            self._qc_dialog.resultsReady.connect(self.set_qc_results)
+        try:
+            self._qc_dialog._refresh_scope_label()
+        except Exception:  # noqa: BLE001
+            pass
+        self._qc_dialog.show()
+        self._qc_dialog.raise_()
+        self._qc_dialog.activateWindow()
+
+    def set_qc_results(self, results: dict, summary: dict) -> None:
+        """接收批量体检结果；当前记录在结果里就刷新检查页。"""
+        self._qc_results = dict(results or {})
+        self._qc_summary = dict(summary or {})
+        if (self.current is not None and self.current.id in self._qc_results
+                and self._check_mode()):
+            self._schedule_check(80)
+
+    def _sync_caliber_actions(self) -> None:
+        cur = getattr(self.cfg, "caliber", "snr3")
+        for key, act in getattr(self, "_caliber_actions", {}).items():
+            act.setChecked(key == cur)
+
+    def _switch_caliber(self, name: str) -> None:
+        if getattr(self.cfg, "caliber", "") == name:
+            return
+        label = {"snr3": "snr3 现行（3638 行）", "snr2": "snr2 历史对照（4837 行）"}.get(name, name)
+        ans = QMessageBox.question(
+            self, "切换生产口径",
+            f"切换到 {label}？\n\n"
+            "会整组切换生产表/.clustxy/全评级表/snrmax shim，并重新扫描目录。\n"
+            "SQLite 里的判定不会丢；体检缓存按口径隔离。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if ans != QMessageBox.Yes:
+            self._sync_caliber_actions()
+            return
+        if not self.cfg.apply_caliber(name):
+            self.status_left.setText(f"未知口径：{name}")
+            return
+        self._save_config(silent=True)
+        self._invalidate_check_context()
+        self._qc_results = {}
+        self._qc_summary = {}
+        if self._qc_dialog is not None:
+            self._qc_dialog._set_results({}, {}, note="口径已切换，请重新体检")
+        self._sync_caliber_actions()
+        self.status_left.setText(f"口径已切到 {label}，重新扫描…")
+        self.reload_dataset()
 
     def _load_demo_truth(self) -> dict[str, dict]:
         path = Path(DEMO_DATA_DIR) / "manifest.json"
@@ -599,6 +691,12 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         QThread 还活着而窗口被析构 ⇒ `QThread: Destroyed while thread is still running`
         ⇒ 进程直接 abort（退出码 134）。所以必须先 requestInterruption + wait。
         """
+        # 批量体检线程挂在对话框上；先关对话框（其 closeEvent 会中断并等待）
+        if getattr(self, "_qc_dialog", None) is not None:
+            try:
+                self._qc_dialog.close()
+            except Exception:  # noqa: BLE001
+                pass
         for name in ("_scan_thread", "_measure_thread", "_check_thread"):
             th = getattr(self, name, None)
             if th is None:

@@ -12,7 +12,7 @@
 |---|---|---|
 | ![motion](docs/screenshots/tab_motion.png) | ![waves](docs/screenshots/tab_waves.png) | ![surface](docs/screenshots/tab_surface.png) |
 
-真实数据（`real_std_m95`，3218 条记录）里选中一条历史 A 级记录重测，**与历史 tsv 完全一致**
+真实数据（`real_std_m95`，3218 条记录）里选中一条历史 A 级记录重测，**与现行生产表完全一致**
 （φ=19.0°、δt=55 ms、ACl，|Δφ|=0.00°、|Δδt|=0.0 ms）：
 
 ![真实数据 MFAST](docs/screenshots/real_mfast.png)
@@ -34,12 +34,12 @@
 - **人工判定**：合格 / 不合格 / 待复核 + 备注，写 SQLite（`~/.config/swsstudio/review.sqlite`）；
   默认「判完自动跳下一条待判」；菜单导出审查 CSV。
 - **核验队列对接**：可直接载入主项目的人眼核验优先队列 TSV
-  （`results/mfast_review/priority_queue.tsv`，3125 行，其中 `QUEUE` 625 条），
+  （`results/mfast_review/review_index.tsv`，1875 行，其中 `QUEUE` 375 条），
   只看队列内记录、把队列里的 `φ_cluster / dt_cluster / mfast_phi / _flags` 写进台站名 tooltip，
   判完**另存**一份填好 `review` 列的 TSV（`ok / bad / unsure`），**不覆盖原件**。
 - **血缘去重**：三条定位血缘（real / nlloc / velest）切的是同一事件的三个样本 ⇒ 8341 条记录
   其实只有 **4214 个事件**。默认每组只显示一条（优先 `real > nlloc > velest`），
-  队列模式 3125 行 → **1396 个事件**；勾「只看 QUEUE 优先」→ **293 个**。
+  队列模式 1875 行 → **1809 条去重**；勾「只看 QUEUE 优先」→ **375 条**。
   导出时判定**按组回写**（同事件三条血缘一起写 `review`）。
 - **全评级可见**：「MFAST」列读**全评级表**（A/B/C/D/N），不只 AB ⇒ 可筛「仅 C+D」做人眼核算。
 - **无评级原因**：「—」不再是无解释的空白 —— 单元格直接写 `SNR<3` / `崩` / `拒`（颜色区分），
@@ -50,14 +50,17 @@
   `~/.config/swsstudio/config.json`（菜单「文件 → 保存当前设置」可手动存一次）。
 - **导出当前视图**：菜单「文件 → 导出当前视图 CSV…」只导**当前看得见**的那些行
   （含评级、无评级原因、判定、当前测量的 φ/δt/窗/频带），正好是人眼这一轮真正过的那批。
-- **检查 MFAST 模式**（v0.14）：读**盘上**的生产结果（不重跑），并用 MFAST 自带的
-  `.clustxy`（**逐窗 φ/δt 真值表**，每条记录 75 个候选窗 = 5 起点 × 15 终点）评估
-  「换个测量窗，φ/δt 会动多少」⇒ **窗口稳定性**页；同时在 MFAST 自己选的那一窗上算
-  Silver & Chan 的 λ² 目标函数面 ⇒ 看**解是否唯一、有多尖**（白十字 = EV 最优解，红圈 = MFAST 生产解）。
-  该记录没有 `.clustxy` 时自动退回「EV 扰动扫窗」（自算 15 窗）。
+- **检查 MFAST 模式**（v0.15）：生产解直接取**现行生产表**（snrmax=3，3638 行）；用 MFAST 自带的
+  `.clustxy`（逐窗 φ/δt 表，每条 71–80 个候选窗）评估「换个测量窗，φ/δt 会动多少」⇒
+  **窗口稳定性**页：φ 相对生产解的偏离、δt 散布、生产窗星标、>30°/正交窗占比、跨血缘差异；
+  顶部给**稳/可疑/不可信**结论与原因。无 `.clustxy` 时明确显示「无法评估」，不再拿 EV 扫窗冒充。
+- **批量体检**（v0.15，新）：菜单「文件 → MFAST 体检（批量）…」一次扫**全部生产测量**
+  （3638 条），按窗口稳定性 / 生产解偏离 / 跨血缘差异分级排序；范围可选「全部 / 当前可见 /
+  已载入队列」，双击任意一条跳到记录，结果写缓存（二次打开秒开）。实测 3638 条一次冷扫
+  77 s、缓存 2 s；分级 **稳 2729 / 可疑 493 / 不可信 416**（可疑合计 909，23.1%）。
 - **EV 手动模式**（v0.14）：强制 EV 快核、拖窗即重算，用来快速看「换个窗 EV 给什么」，
   并把 EV 的 λ² 目标函数面摊在「目标函数」页上。
-- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/标注/交互/表格模型/检查模式 共 245 项）、真实数据 MFAST 验收脚本。
+- **稳定性**：离屏截图自检、pytest（core/engines/GUI/queue/标注/交互/表格模型/检查模式/体检 共 269 项）、真实数据 MFAST 验收脚本。
 
 ## 2. 快速开始
 
@@ -129,11 +132,11 @@ make run / make run-real  # 同上
 ### 3.1 核验队列模式（对接主项目的优先队列）
 
 主项目已有「人眼核验优先队列」`results/mfast_review/priority_queue.tsv`
-（3125 行 = 每条记录一行，含 `φ_cluster / dt_cluster / mfast_phi / mfast_grade / review` 等列；
-`_queue=QUEUE` 的 **625 条**是优先核验对象）。本 GUI 能直接把它变成一条流水线：
+（3638 行 = 每条生产测量一行，含 `phi_deg / dt_s / grade / review` 等列；
+`_queue=QUEUE` 的 **1710 条**（去重后 375 个事件）是优先核验对象）。本 GUI 能直接把它变成一条流水线：
 
 1. 菜单「**文件 → 载入核验队列 TSV…**」→ 选 `priority_queue.tsv`
-   （实测 **3125/3125** 全部对到扫描出的记录，键 = `<lineage>|<period>|<台站>|<basename>`）；
+   （实测 **3638/3638** 全部对到扫描出的记录，键 = `<lineage>|<period>|<台站>|<basename>`）；
 2. 自动勾上「**只看队列中的记录**」⇒ 表里只剩队列条目；
    鼠标悬到台站名上，tooltip 显示队列里的 `phi_cluster / dt_cluster / mfast_phi / _flags / _priority`，
    以及**同事件其它血缘的 φ/δt**（便于判断三份是否一致）；
@@ -144,17 +147,17 @@ make run / make run-real  # 同上
 判定同时留在 SQLite 里（可在 GUI 内继续复查），TSV 是给下游脚本用的。
 
 **去重后的队列（推荐直接载入）**：主项目已用 `scripts/make_dedup_queue.py`
-把 3125 行按 `(台站, 期, 事件)` 去重成每事件一行：
+把 3638 行按 `(台站, 期, 事件)` 去重成每事件一行：
 
 | 文件 | 行数 | 说明 |
 |---|---|---|
-| `results/mfast_review/priority_queue_dedup.tsv` | **1396** | 全部队列事件，每事件一条（保留 `real` 血缘） |
-| `results/mfast_review/priority_queue_dedup_QUEUE.tsv` | **293** | 其中 `_queue=QUEUE` 的优先事件 |
+| `results/mfast_review/priority_queue_dedup.tsv` | **1875** | 全部队列事件，每事件一条（保留 `real` 血缘） |
+| `results/mfast_review/priority_queue_dedup_QUEUE.tsv` | **375** | 其中 `_queue=QUEUE` 的优先事件 |
 
-⇒ 人眼真正要看的是 **293 个事件**（不是 625 行）。
+⇒ 人眼真正要看的是 **375 个事件**（不是 1710 行）。
 新列 `_n_lineages / _lineages_all / _lineage_kept / _phi_cluster_spread / _dt_cluster_spread /
 _snr_spread` 记录了同事件各血缘的离散度（角度按轴向折叠 mod 180）。
-GUI 里勾「**只看 QUEUE 优先**」即只显示这 293 条；导出时判定会**按组回写**
+GUI 里勾「**只看 QUEUE 优先**」即只显示这 375 条；导出时判定会**按组回写**
 （同事件的三条血缘一起写 `review`）。
 
 
@@ -191,6 +194,8 @@ v0.12 的 code review 留了三件事，这版做完：
 
 ### 3.13 v0.14.0：检查 MFAST 模式 + EV 手动模式（2026-11-16）
 
+> ⚠ v0.15 起生产口径已切回 **snrmax=3**，检查页数字取 3638 行生产表；本节保留 v0.14 的历史说明。
+
 工具栏「模式」下拉现在有四项：
 
 | 模式 | 干什么 | 关键页面 |
@@ -218,21 +223,75 @@ v0.12 的 code review 留了三件事，这版做完：
 - **φ 离散大（几十度）** ⇒ 换窗结果就变 ⇒ 这条要么重挑窗，要么直接剔除；
 - **面锐度里出现竞争极小** ⇒ λ² 面有两个谷 ⇒ 解不唯一 ⇒ δt 不可信。
 
-**数据来源**：`.clustxy` 在 `/mnt/wdblue3t/mfast_in_snrmax2/<血缘>/<STA>/`
-（snr2 新跑口径，18 023 个文件）；旧口径目录 `mfast_in` 里只有 40 个。
-没有 `.clustxy` 的记录会自动用 EV 扰动扫窗兜底（5 起点 × 3 终点）。
+**数据来源**：v0.14 当时用 `/mnt/wdblue3t/mfast_in_snrmax2/<血缘>/<STA>/`
+（snr2 口径，18 023 个文件）；v0.15 起默认用 `mfast_in`（snr3，13 863 个）。
+没有 `.clustxy` 的记录在 v0.15 会明确报「无法评估窗稳定性」，不再自动用 EV 扫窗兜底。
 
-**实测例子**（`real|p1+2|BAS|2023.334.16.24.BAS`，生产解 φ=−7.0° δt=45 ms）：
+**实测例子**（`real|p1+2|BAS|2023.334.16.24.BAS`，v0.15 现行生产解 φ=19.0° δt=55 ms）：
 
 ```
-[realcheck] 检查模式: 检查完成：MFAST .clustxy（自带 75 窗网格） · 窗 75 个（null 0）
-                   · 生产解偏离圆中位 2.5° · δt 偏离 0 ms
-[realcheck] 检查用的生产解: φ=-7.0° dt=0.045s  窗 75 个（null 0）
+[realcheck] 检查模式: 检查完成：snr3 现行 · 稳 · φ离散 8.5° · 生产偏离 2.5° · δt离散 5 ms · 窗 75（null 0）
+[realcheck] 检查用的生产解: φ=+19.0° dt=0.055s  窗 75 个（null 0）
 [realcheck] 检查解 vs 历史值: |dphi|=0.00°  |ddt|=0.0 ms
 ```
 
 ⇒ 检查模式用的生产解与生产表 `mfast_ab_measurements.tsv` **逐位一致**；
-φ 离散中位 2.5°、两两最大差 19.0° ⇒ 这一条的窗选得稳。
+生产窗 7.995–9.479 s / 2–3 Hz，φ 离散 8.5°、生产偏离 2.5° ⇒ 这一条的窗选得稳。
+
+### 3.14 v0.15.0：snr3 口径 + 批量体检（2026-12-08）
+
+**口径切换（snr3 为现行，snr2 保留为对照）**
+
+| 项 | snr3（默认，现行） | snr2（历史对照） |
+|---|---|---|
+| 生产表 | `mfast_in/mfast_ab_measurements.tsv`（3638 行） | `results/mfast_snr2/mfast_ab_measurements.tsv`（4837 行） |
+| `.clustxy` | `mfast_in`（13 863 个） | `mfast_in_snrmax2`（18 023 个） |
+| 重选目录 | 不需要（空） | `mfast_in_snrmax2_resel` |
+| 全评级 / 无评级 | `mfast_all_grades.tsv` / `nograde_diagnosis.tsv` | 对应 `_snr2.tsv` |
+| snrmax shim | 空（全局安装即 3） | `scripts/mfast_snrmax2` |
+
+菜单「文件 → 口径」整组切换并重新扫描；旧 v0.14 配置在首次启动时自动迁移（只改仍等于
+旧 snr2 默认的字段，写 `config.json.bak_snr2_YYYYMMDD` 备份）。检查页/表格/体检一律以
+**生产表那一行**为准，不再用重选规则二次挑行。
+
+**批量体检怎么用**
+
+1. 菜单「文件 → **MFAST 体检（批量）…**」（或检查模式右栏）。
+2. 选范围：全部生产测量 / 当前可见（含过滤、去重、队列）/ 仅已载入队列；点「开始体检」。
+3. 结果表默认按「不可信 → 可疑 → 无网格 → 稳」排，同级按 score；可勾「只看可疑」、
+   搜索台站/事件；双击任意行跳到该记录，右侧检查页给同一套结论与原因。
+4. 结果写 `~/.cache/swsstudio/qc_v1_gui_<口径>_<表指纹>.json`；二次打开秒开，表变了自动失效。
+   可选「导出 CSV…」。
+
+**体检指标/阈值**（`swsstudio/core/qc.py` 的 `QcThresholds`）：
+
+| 指标 | 可疑 | 不可信 |
+|---|---|---|
+| φ 离散（圆中位残差中位） | >10° | >15° |
+| 生产 φ 偏离圆中位 | >10° | >20° |
+| δt 离散（MAD） | >20 ms | >50 ms |
+| 生产 δt 偏离中位 | >20 ms | >50 ms |
+| 偏离生产 φ >30° 的窗占比 | >40% | >60% |
+| 偏离生产 φ >60°（正交）窗占比 | >30% | — |
+| 跨血缘 Δφ / Δδt | >20° / >0.15 s | — |
+| 网格里找不到生产值 / 生产窗与网格不一致 | — | 不可信 |
+| 无 `.clustxy` | 无网格（不猜） | — |
+
+**实测（2026-12-08，3638 条，snr3）**：
+
+| 等级 | 条数 | 占比 |
+|---|---|---|
+| 稳 | 2729 | 75.0% |
+| 可疑 | 493 | 13.6% |
+| 不可信 | 416 | 11.4% |
+| 可疑合计 | 909 | 25.0% |
+
+冷扫 77 s / 缓存 2 s；主要红旗 = δt 离散 >50 ms、>30° 窗占比、正交窗、生产 φ 偏离。
+锚点 `BAS 2023.334.16.24`：稳（φ 离散 8.5°、生产偏离 2.5°、δt 离散 5 ms）。
+
+| 批量体检 | 检查页（生产窗星标 + 结论） |
+|---|---|
+| ![qc_batch](docs/screenshots/qc_batch.png) | ![real_check](docs/screenshots/real_check.png) |
 
 ## 4. 交互（实际快捷键）
 
@@ -270,28 +329,34 @@ v0.12 的 code review 留了三件事，这版做完：
 - **历史 MFAST 关联**按 `(lineage, station, event)`——`event` 是完整 basename（如 `2023.334.16.24.BAS`），
   不是去掉站码的短名。
 
-### 5.1 生产口径（snrmax=2）与「数字能不能直接对表」
+### 5.1 生产口径（snrmax=3）与「数字能不能直接对表」
 
-2026-11-12 起，主项目的 MFAST 生产口径是 **`snrmax=2` + 自建重选**（不是 MFAST 安装包默认的 3）：
+2026-11-16 起，主项目 MFAST 生产口径是 **`snrmax=3`**（MFAST 安装包默认），
+生产表 **3638 行**。v0.15 起 GUI 默认对齐这个口径：
 
 | 环节 | 具体做法 | 位置 |
 |---|---|---|
-| SNR 闸门 | `sn_rms_filtprod` 宏里 `setbb snrmax 2`（全局安装仍是 3，**不动**） | `/home/ljl/dsh/dsh_workflow/scripts/mfast_snrmax2/macros/sn_rms_filtprod` |
-| 让闸门生效 | 把 shim 目录放在 `PATH` **最前面**（`mfast_mfm` 按 PATH 顺序 `source mfast_config`） | `scripts/mfast_snrmax2/mfast_config`；GUI 里由 `AppConfig.mfast_config_shim` 自动注入 |
-| 重选 | 同一条记录多个滤波带/多条测量里，**优先 A/B，同级取 SNR 最大，再取 \|Dfast\| 最小** | 主项目 `scripts/mfast_snr_reselect.py` |
-| 结果表 | `mfast_in_snrmax2_resel/<血缘>/<STA>/selroseAB.<STA>.summ` → `mfast_ab_measurements.tsv`（4837 条） | `/mnt/wdblue3t/mfast_in_snrmax2_resel/` |
+| SNR 闸门 | 全局安装即 `snrmax=3`，不再注入 shim | `AppConfig.mfast_config_shim = ""` |
+| 生产表 | `mfast_in/mfast_ab_measurements.tsv`（3638 行） | `/mnt/wdblue3t/mfast_in/` |
+| 生产记录映射 | `results/mfast_review/master_index.tsv` 逐条 → 带频带的 record | `/home/ljl/dsh/dsh_workflow/results/mfast_review/` |
+| 逐窗表 | `<record>.clustxy`（13 863 个，71–80 窗/条） | `/mnt/wdblue3t/mfast_in/<血缘>/<STA>/` |
+| 全评级 / 无评级 | `mfast_all_grades.tsv`（5045 行）/ `nograde_diagnosis.tsv` | `results/mfast_quality/` |
 
-GUI 只用生产口径：
-- 「历史 MFAST」优先读上面那个 **resel 目录**（`cfg.mfast_resel_root`），读不到才回落旧 `.res`；
-- `Ctrl+M` 重跑的 MFAST 也走同一个 shim（`cfg.mfast_config_shim`）⇒ 与表同口径；
-- 全评级/无评级两张表默认指向 `results/mfast_quality/*_snr2.tsv`。
+检查/体检链路：`best_row(rec)` 取生产表那一行 → `ProductionMap` 定位 record/频带/生产窗
+（优先 `master_index`，缺失时按 `.res` 的 φ/δt/Dφ/Dδt 反查）→ 读 `.clustxy` 逐窗表。
+**不再用重选规则二次挑行**；面板、表格、检查页、体检都显示同一条生产测量。
+
+snr2 只作历史对照：菜单「文件 → 口径 → snr2 历史对照」整组切到
+`results/mfast_snr2/mfast_ab_measurements.tsv`（4837 行）+ `mfast_in_snrmax2`；
+切换后需要重新扫描，SQLite 判定不丢。
 
 **锚点记录验收**（`scripts/realcheck.py` 每次跑）：
-`real|p1+2|BAS|2023.334.16.24.BAS` → **ACl φ=−7.0° δt=45 ms**、自选窗 1–5 Hz / 8.00–8.93 s、
-SNR 2.399、lambdamax 26.51，与 `mfast_ab_measurements.tsv` 那一行**逐位相同**。
+`real|p1+2|BAS|2023.334.16.24.BAS` → **ACl φ=19.0° δt=55 ms**、生产窗 7.995–9.479 s / 2–3 Hz、
+SNR 3.215、lambdamax 23.58；`.clustxy` 同窗 Dφ=24.75°、Dδt=78.75 ms，与生产表**逐位相同**。
+MFAST 重跑也复现 19.0°/55 ms（`|Δφ|=0.00°`、`|Δδt|=0.0 ms`）。
 
-当前 8341 条记录的评级覆盖（`scan_workspace` 实测）：A 4655 / B 182 / C 108 / D 338 / N 1128 /
-**无评级 1930**（其中 `snr_gate` 1862、`grader_crash` 38、`pre_reject` 30）。
+> v0.14 及以前的面板数字是 snr2 的 **−7.0°/45 ms**；若看到旧截图/旧文档，按 v0.15 的
+> 19.0°/55 ms 为准（`docs/screenshots/real_check.png` 已重出）。
 
 ## 6. 架构与扩展
 
@@ -496,12 +561,12 @@ pyqtgraph 画布（波形 / 质点运动 / 快慢波 / 目标函数）会跟着�
 ### 3.10 拿本工具**审批** MFAST 结果（与主项目核验表对接）
 
 主项目已经备好人眼核验材料（`/home/ljl/dsh/dsh_workflow/results/mfast_review/`：
-逐条表 `master_index.tsv` 4837 条、去重表 `review_index.tsv` 2522 条、645 页画廊 PNG）。
+逐条表 `master_index.tsv` 3638 条、去重表 `review_index.tsv` 1875 条、645 页画廊 PNG）。
 本工具可以把「看图打勾」换成「**看波形 + 实时复算 + 判定**」，流程如下：
 
 | 步骤 | 操作 | 结果 |
 |---|---|---|
-| 1 | 菜单「文件 → **载入核验队列 TSV…**」选 `results/mfast_review/review_index.tsv` | 2522 条全部对到当前扫描记录（实测 2522/2522），自动只显示队列内记录 |
+| 1 | 菜单「文件 → **载入核验队列 TSV…**」选 `results/mfast_review/review_index.tsv` | 1875 条全部对到当前扫描记录（实测 1875/1875；去重 1809 条），自动只显示队列内记录 |
 | 2 | 逐条看：波形（可双击设窗）、橙色带 = MFAST 自选窗、页签顶部「当前显示：MFAST 生产链 · 历史 .res · 评级 XCl · φ=… · δt=…」 | 不用重跑 MFAST，2–4 ms 出结果 |
 | 3 | `1`=合格 / `2`=不合格 / `3`=待复核（自动跳下一条待判） | 判定写进 `~/.config/swsstudio/review.sqlite` |
 | 4 | 菜单「文件 → **导出核验结果 TSV…**」 | 另存 `<名字>.reviewed.tsv`（**原件不动**），`review` 列填 `ok` / `bad` / `unsure`；导出后会弹出**回填命令**（可一键复制） |
@@ -516,9 +581,9 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 
 > **队列文件有两种，用途不同**：
-> `priority_queue.tsv`（4837 条逐条，带 `_queue` 优先标记与 `phi_cluster` 聚类值）
-> 与 `review_index.tsv`（2522 条去重，**没有 `_period` 列**、列名是 `grade/phi_deg/page/…`）。
-> GUI 两者都能载入：缺期次时按 **(血缘, 台站, 事件)** 反查（实测 2522/2522 全对上），
+> `priority_queue.tsv`（3638 条逐条，带 `_queue` 优先标记与 `phi_cluster` 聚类值）
+> 与 `review_index.tsv`（1875 条去重，**没有 `_period` 列**、列名是 `grade/phi_deg/page/…`）。
+> GUI 两者都能载入：缺期次时按 **(血缘, 台站, 事件)** 反查（实测 1875/1875 全对上），
 > tooltip 也自动切到审核表的列名。自检：`make queue-check`（默认检查这两张表）。
 
 ⚠ 三条口径：

@@ -60,19 +60,22 @@ class RecordsMixin:
             self._scan_roots([str(DEMO_DATA_DIR)], None, "demo")
             return
         roots = [str(Path(p).expanduser()) for p in self.cfg.data_roots]
-        self._scan_roots(roots, str(self.cfg.mfast_root), "real")
+        self._scan_roots(roots, str(self.cfg.mfast_root), "real",
+                         table_tsv=self.cfg.effective_table_tsv())
 
-    def _scan_roots(self, roots: list[str], mfast_root: str | None, label: str) -> None:
+    def _scan_roots(self, roots: list[str], mfast_root: str | None, label: str,
+                    table_tsv: str | None = None) -> None:
         if self._scan_thread is not None and self._scan_thread.isRunning():
             # 首次启动的 demo 扫描可能还没结束；此时切数据源不能静默丢弃请求，
             # 排队等当前扫描结束再跑（先进先出，别互相覆盖）。
-            self._pending_scans.append((roots, mfast_root, label))
+            self._pending_scans.append((roots, mfast_root, label, table_tsv))
             self.status_left.setText(f"已排队扫描：{label}（等待当前扫描结束）")
             return
         self.status_left.setText(f"扫描中：{label} …")
         self.reload_btn.setEnabled(False)
         th = ScanThread(roots, mfast_root, self,
-                        all_grades_tsv=getattr(self.cfg, "mfast_all_tsv", None))
+                        all_grades_tsv=getattr(self.cfg, "mfast_all_tsv", None),
+                        table_tsv=table_tsv)
         th.progress.connect(lambda n, total: self.status_left.setText(
             f"扫描中：{label} … 已收录 {n} 条 / 文件名 {total}"))
         th.ok.connect(lambda recs, stats: self._on_scanned(recs, stats, label))
@@ -95,8 +98,14 @@ class RecordsMixin:
         pend = self._pending_scans.pop(0)
         QTimer.singleShot(0, lambda: self._scan_roots(*pend))
 
+
     def _on_scanned(self, records: list[Record], stats: dict, label: str) -> None:
         self.reload_btn.setEnabled(True)
+        # 重新扫描/换口径：生产映射、体检缓存、跨血缘分组全部作废
+        if hasattr(self, "_invalidate_check_context"):
+            self._invalidate_check_context()
+        self._qc_results = {}
+        self._last_check_payload = {}
         self.records = sorted(records, key=lambda r: (r.station, r.event, r.period or ""))
         self.rec_by_id = {r.id: r for r in self.records}
         try:

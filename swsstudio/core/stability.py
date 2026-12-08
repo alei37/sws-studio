@@ -287,7 +287,9 @@ def _none_if_nan(x: float | None):
 
 
 def summarize_windows(rows: list[dict], prod_phi: float | None = None,
-                      prod_dt: float | None = None) -> dict:
+                      prod_dt: float | None = None,
+                      prod_window: tuple[float, float] | None = None,
+                      prod_band: tuple[float, float] | None = None) -> dict:
     """稳定性统计（对一份 ``.clustxy`` 逐窗网格做汇总）。
 
     返回键：
@@ -307,6 +309,13 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
     ``prod_dt``        生产解 δt（回显入参）
     ``prod_phi_dev``   生产 φ 与 φ 圆中位的夹角（°，0–90）
     ``prod_dt_dev``    生产 δt − δt 中位（s）
+    ``frac_phi_off15`` 偏离生产 φ >15° 的窗占比（无生产 φ 时 None）
+    ``frac_phi_off30`` 偏离生产 φ >30° 的窗占比
+    ``frac_phi_ortho`` 偏离生产 φ >60°（正交歧义）的窗占比
+    ``frac_ddt_unc``   Dδt >0.1 s 的窗占比
+    ``grid_has_prod``  网格里是否找得到生产 φ/δt（±0.01° / ±0.1 ms）
+    ``prod_wbeg/prod_wend`` 生产窗（回显入参）
+    ``prod_band``      生产频带（回显入参）
     ================== =========================================================
 
     ⚠ φ/δt 的统计量只在**非 null 窗**上计算（null 窗的 φ/δt 没有意义）。
@@ -347,6 +356,29 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
     if prod_dt is not None and dt_median is not None:
         prod_dt_dev = float(float(prod_dt) - dt_median)
 
+    # 以生产解为参照的「换窗偏离」占比（体检阈值用；没有生产 φ 时为 None）
+    frac_off15 = frac_off30 = frac_ortho = frac_ddt_unc = None
+    grid_has_prod = None
+    if prod_phi is not None and phis:
+        p = float(prod_phi)
+        devs = [_ang_diff(x, p) for x in phis]
+        frac_off15 = float(sum(1 for d in devs if d > 15.0) / len(devs))
+        frac_off30 = float(sum(1 for d in devs if d > 30.0) / len(devs))
+        frac_ortho = float(sum(1 for d in devs if d > 60.0) / len(devs))
+    if prod_dt is not None:
+        ddts = [float(r["ddt"]) for r in valid if r.get("ddt") is not None]
+        if ddts:
+            frac_ddt_unc = float(sum(1 for x in ddts if x > 0.1) / len(ddts))
+        # 「网格里能不能找到生产值」：严格一点（0.01° / 0.1 ms）
+        try:
+            grid_has_prod = any(
+                _ang_diff(float(r["phi"]), float(prod_phi)) <= 0.01
+                and abs(float(r["dt"]) - float(prod_dt)) <= 1e-4
+                for r in valid
+                if r.get("phi") is not None and r.get("dt") is not None)
+        except (TypeError, ValueError):
+            grid_has_prod = None
+
     return {
         "n": int(n),
         "n_null": int(n_null),
@@ -362,6 +394,15 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
         "prod_dt": None if prod_dt is None else float(prod_dt),
         "prod_phi_dev": prod_phi_dev,
         "prod_dt_dev": prod_dt_dev,
+        "frac_phi_off15": frac_off15,
+        "frac_phi_off30": frac_off30,
+        "frac_phi_ortho": frac_ortho,
+        "frac_ddt_unc": frac_ddt_unc,
+        "grid_has_prod": grid_has_prod,
+        "prod_wbeg": None if prod_window is None else float(prod_window[0]),
+        "prod_wend": None if prod_window is None else float(prod_window[1]),
+        "prod_band": None if prod_band is None else [float(prod_band[0]), float(prod_band[1])],
+        "n_win": int(n),
     }
 
 

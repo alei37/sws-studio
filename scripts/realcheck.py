@@ -9,7 +9,8 @@
 检查项：
 1. 真实目录扫描出的记录数、历史 MFAST 关联数；
 2. 选中记录 → 工具栏内核切到 MFAST → 测量完成；
-3. 测量状态 ok / grade / φ / δt 与历史 `mfast_ab_measurements.tsv` 一致（容差 φ≤2°、δt≤10 ms）；
+3. 测量状态 ok / grade / φ / δt 与现行生产表（snrmax=3，3638 行）一致
+   （容差 φ≤2°、δt≤10 ms）；
 4. artifacts 能渲染（fast/slow/e_rec/n_rec 非空）；
 5. 截图。
 """
@@ -29,7 +30,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from swsstudio.config import AppConfig  # noqa: E402
-from swsstudio.core.models import mfast_row_rank
+from swsstudio.core.catalog import best_row
 from swsstudio.ui.main_window import MainWindow  # noqa: E402
 from swsstudio.ui.theme import apply_theme  # noqa: E402
 
@@ -114,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     hist_all = list(rec.mfast or [])
     # ⚠ 挑选口径必须与生产重选规则一致（AB 同级 → SNR 最大 → |Dfast| 最小），
     #   原来按 lambdamax 最大 ⇒ 可能挑到**不是生产表那条**（审核锚点就错了）。
-    hist = max(hist_all, key=mfast_row_rank) if hist_all else None
+    # v0.15：生产表那一行优先（不再用重选规则二次挑）
+    hist = best_row(rec) if hist_all else None
     if len(hist_all) > 1:
         print(f"[realcheck] 历史 MFAST 候选 {len(hist_all)} 条：")
         for h in hist_all:
