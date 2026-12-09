@@ -37,6 +37,7 @@ class AnnotateMixin:
             if hasattr(self, "_schedule_config_save"):
                 self._schedule_config_save()
         anno = mode == MODE_ANNOTATE
+        self.wave_panel.set_instant_click(anno)
         self.annotate_panel.setVisible(anno)
         self.result_panel.setVisible(not anno)
         if anno:

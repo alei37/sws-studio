@@ -50,6 +50,8 @@ class WaveformPanel(QWidget):
         self._click_timer.setInterval(CLICK_DELAY_MS)
         self._click_timer.timeout.connect(self._emit_pending_click)
         self._pending_click: tuple[float, int] | None = None
+        #: 标注模式：单击立即发 clickedAt（不等 200 ms 双击判定）
+        self._instant_click = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -75,7 +77,11 @@ class WaveformPanel(QWidget):
             if i > 0:
                 p.setXLink(self.plots["e"])
             self.plots[comp] = p
-            self.curves[comp] = p.plot([], [], pen=pg.mkPen(colors[comp], width=1.0))
+            self.curves[comp] = p.plot(
+                [], [], pen=pg.mkPen(colors[comp], width=1.0),
+                clipToView=True, autoDownsample=True)
+            self.curves[comp].setClipToView(True)
+            self.curves[comp].setDownsampling(auto=True, method="peak")
             s_line = pg.InfiniteLine(angle=90, movable=False,
                                      pen=pg.mkPen(T.FG, width=1, style=Qt.DashLine))
             s_line.setZValue(20)
@@ -248,6 +254,10 @@ class WaveformPanel(QWidget):
         except Exception:  # noqa: BLE001
             mod_bits = 0
         self.last_click_modifiers = mod_bits
+        if self._instant_click:
+            self._pending_click = None
+            self.clickedAt.emit(x)
+            return
         self._pending_click = (x, mod_bits)
         self._click_timer.start()
 
@@ -260,6 +270,12 @@ class WaveformPanel(QWidget):
         x, mod_bits = pending
         self.last_click_modifiers = mod_bits
         self.clickedAt.emit(x)
+
+    def set_instant_click(self, instant: bool) -> None:
+        """标注模式开启后单击 0 ms 响应；退出恢复「单击等双击」判定。"""
+        self._instant_click = bool(instant)
+        if not self._instant_click:
+            self._cancel_pending_click()
 
     def _cancel_pending_click(self) -> None:
         """取消待发的单击（双击 / 清空波形时）。"""

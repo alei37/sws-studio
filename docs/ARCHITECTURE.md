@@ -623,3 +623,19 @@ mfast_ab_measurements.tsv
   30″ 才 `grdsample -I0.002` + `-Fg1.5`；再 `grdgradient -A315 -Ne0.55`、
   `grdimage -Clight.cpt -I... -nb -t62`（局部 72）。
 - `STYLE_VERSION=3`；`STUDY_BOX` 把区域图限制在研究区，不再跑到 100°E 以东。
+
+### 3.24 v0.22.0：流畅度/顺手度（P0–P2）
+
+- `core/sacio.py`：`_NativeUnsupported`、`_parse_native(raw, path)`、`_read_native_full(path)`
+  （一次 `read_bytes`，`632+4×npts` 校验，截断抛错）；`read_sac(prefer_native=True)`；
+  `load_record` 逐分量原生优先，非标准才回退「`read_header_fast` + `check_file_size` + obspy」。
+- `ui/record_cache.py`：`RecordCache`（wf/filtered/history，cap=40，`RLock`）。
+- `ui/prefetch.py`：`PrefetchThread(cache, records, mfast_root)`，逐条查中断；父对象 = QApplication。
+- `ui/mixins/nav.py`：`NavMixin._init_nav/_on_selection/_is_nav_burst/_post_select/_run_post_select/
+  _start_prefetch/_stop_prefetch/_cache_clear`；`select_record` 仍是同步入口。
+- `ui/mixins/render.py`：`RenderMixin._redraw_waveforms`（从 records.py 拆出，滤波缓存）。
+- `ui/threads.py`：`orphan_thread()` / `running_orphans()`；check/qc 线程非阻塞停止。
+- `core/review_store.py`：WAL + 批量 `_rekey_reviews`；`undo_review()`。
+- `ui/workers.py::MapThread`；`ui/event_map.py` 占位窗 + `set_result/set_error`。
+- `ui/record_table.py`：`sort()`（数值/语义序）、`orderChanged`、`selectRow()` 自动 `scrollTo`。
+- 配置新增 `project_root` / `last_record_id` / `splitter_sizes`。

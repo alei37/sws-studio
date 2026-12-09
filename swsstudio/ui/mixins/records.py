@@ -108,6 +108,8 @@ class RecordsMixin:
         if hasattr(self, "_stop_qc_thread"):
             self._stop_qc_thread()
         self._station_coords_cache = None
+        if hasattr(self, "_cache_clear"):
+            self._cache_clear()
         # 重新扫描/换口径：生产映射、体检缓存、跨血缘分组全部作废
         if hasattr(self, "_invalidate_check_context"):
             self._invalidate_check_context()
@@ -132,9 +134,11 @@ class RecordsMixin:
             # 空目录：必须清掉 current —— 否则判定/测量会作用在上一个数据集的旧记录上
             self._clear_current(
                 "该目录没有可用的三分量记录（需要同名 .e/.n/.z）。")
-        # 自动选中第一条，界面一打开就有波形/预览（测量在后台跑）
+        # 恢复上次的工作现场；没有则自动选中第一条
         elif self.current is None:
-            self.table.selectRow(0)
+            last = getattr(self.cfg, "last_record_id", "") or ""
+            row = self._row_index.get(last)
+            self.table.selectRow(row if row is not None else 0)
         self.status_left.setText(
             f"{label}：{stats.get('n_records', len(records))} 条记录 / "
             f"{stats.get('n_stations', 0)} 台 / 历史 MFAST 关联 {stats.get('n_with_mfast', 0)} 条")
@@ -336,9 +340,11 @@ class RecordsMixin:
             if q:
                 row.tooltip = q
             rows.append(row)
+        self.table.set_rows(rows)
+        # 模型可能按表头排序重排 ⇒ 以模型实际顺序为准
+        rows = self.table.rows()
         self._row_ids = [r.record_id for r in rows]
         self._row_index = {r.record_id: i for i, r in enumerate(rows)}
-        self.table.set_rows(rows)
         self._ensure_current_visible()
         self._refresh_stats(shown=len(rows))      # 显示条数会随过滤/去重变化
 
@@ -385,46 +391,32 @@ class RecordsMixin:
             return None
         return self.rec_by_id.get(rid)
 
+    def _on_rows_reordered(self) -> None:
+        """表头排序后同步 _row_ids/_row_index，并把当前行重新选中。"""
+        rows = self.table.rows()
+        self._row_ids = [r.record_id for r in rows]
+        self._row_index = {r.record_id: i for i, r in enumerate(rows)}
+        rid = self.current.id if self.current is not None else ""
+        row = self._row_index.get(rid)
+        if row is not None:
+            self.table.selectRow(row)
+
     def _on_selection(self) -> None:
         rec = self._selected_record()
         if rec is None or rec is self.current:
             return
         self.select_record(rec)
 
-    def _redraw_waveforms(self, wf=None, s_pick=None, win=None) -> None:
-        """按「显示滤波后」复选框决定显示原始还是当前频带滤波后的波形。
-
-        测量始终用滤波后数据（引擎内部处理）；这里只改*显示*，不改变测量输入。
-        """
-        wf = wf if wf is not None else self.current_wf
-        if wf is None:
-            return
-        s_pick = s_pick if s_pick is not None else getattr(self, "current_s_pick", None)
-        if win is None:
-            try:
-                win = self.wave_panel.get_window()
-            except Exception:  # noqa: BLE001
-                win = getattr(self, "_current_win", None)
-        if win is None:
-            dur = float(wf.t[-1])
-            win = (max(0.0, (s_pick or 0.0) - self.cfg.default_window_pre),
-                   min(dur, (s_pick or 0.0) + self.cfg.default_window_post))
-        display = wf
-        if self.filtered_check.isChecked():
-            try:
-                e, n, z = preprocess_components(wf.e, wf.n, wf.z, wf.fs, self._current_band())
-                display = Waveform(fs=wf.fs, e=e, n=n, z=z, t0=wf.t0, sac_meta=wf.sac_meta)
-            except Exception:  # noqa: BLE001
-                LOG.exception("显示滤波失败，退回原始波形")
-                display = wf
-        self.wave_panel.set_waveform(display, s_pick, win)
-        self._sync_window_spins(win)
-
     def select_record(self, rec: Record) -> None:
         self._save_comment_draft()
         self.current = rec
+        cache = getattr(self, "_cache", None)
+        wf = cache.get_wf(rec.id) if cache is not None else None
         try:
-            wf = load_record(rec)
+            if wf is None:
+                wf = load_record(rec)
+                if cache is not None:
+                    cache.put_wf(rec.id, wf)
         except Exception as exc:  # noqa: BLE001
             self.current_wf = None
             self.current_s_pick = None
@@ -455,7 +447,10 @@ class RecordsMixin:
         else:
             default_win = (max(0.0, dur * 0.2), min(dur, dur * 0.2 + 2.5))
         self._current_win = default_win
-        self._redraw_waveforms(wf, s_pick, default_win)
+        # 键盘连续快速切换：波形重绘与历史/自动测量一起延后 45 ms，只画最后一条
+        defer = getattr(self, "_nav_from_table", False) and self._is_nav_burst()
+        if not defer:
+            self._redraw_waveforms(wf, s_pick, default_win)
         if s_pick is None:
             # 无 S 拾取：不允许硬凑窗，提示标注「无有效 S（排除）」
             self.measure_hint.setText(
@@ -468,8 +463,8 @@ class RecordsMixin:
         self._load_annotation_for_current()
         # 切记录先清掉上一条的 MFAST 自选窗
         self.wave_panel.clear_mfast_windows()
-        # 历史 MFAST（盘上 .res）——审核用：瞬时、不重跑
-        self._show_history_mfast(rec, wf)
+        # 历史 MFAST / 检查 / 预取：连续快速切换时由 _post_select 去抖合并
+        self._post_select(rec, wf, defer=defer, s_pick=s_pick, win=default_win)
 
         meta = rec.meta or {}
         ms = f"{rec.station}  {self._event_label(rec)}"
@@ -512,8 +507,7 @@ class RecordsMixin:
         else:
             self.result_panel.clear()
             self._schedule_auto_measure(delay_ms=0)   # 走去抖通道：测量中也不会丢请求
-        # 检查 MFAST 模式：切记录后重算窗口稳定性 + 目标函数
-        self._schedule_check()
+
 
     def _fallback_s_pick(self, wf) -> float | None:
         meta = wf.sac_meta or {}

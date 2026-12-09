@@ -64,8 +64,12 @@ _NULL_INT = -12345
 # ---------------------------------------------------------------------------
 # 原生（无 obspy）读取
 # ---------------------------------------------------------------------------
-def _read_native(path: Path) -> tuple[np.ndarray, dict]:
-    raw = Path(path).read_bytes()
+class _NativeUnsupported(Exception):
+    """原生解析不适用（非标准 SAC/尺寸不符）⇒ 交给 obspy。"""
+
+
+def _parse_native(raw: bytes, path: Path) -> tuple[np.ndarray, dict]:
+    """在已读入的字节缓冲上解析标准 float32 SAC（不重复开文件）。"""
     if len(raw) < 632:
         raise ValueError(f"SAC 文件过短: {path}")
     best = None
@@ -81,7 +85,7 @@ def _read_native(path: Path) -> tuple[np.ndarray, dict]:
             best = (endian, floats, ints, npts, delta)
             break
     if best is None:
-        raise ValueError(f"无法识别 SAC 字节序: {path}")
+        raise _NativeUnsupported(f"无法识别 SAC 字节序: {path}")
     endian, floats, ints, npts, delta = best
     hdr: dict = {}
     for key, off in _SAC_FLOAT_OFFSETS.items():
@@ -94,6 +98,44 @@ def _read_native(path: Path) -> tuple[np.ndarray, dict]:
         hdr[key] = raw[off:off + 8].decode("ascii", "replace").strip() if off + 8 <= len(raw) else ""
     data = np.frombuffer(raw, dtype=endian + "f4", count=npts, offset=632).astype(np.float64)
     return data, hdr
+
+
+def _read_native(path: Path) -> tuple[np.ndarray, dict]:
+    """原生读取（不做尺寸校验，供 read_sac 兜底）。"""
+    return _parse_native(Path(path).read_bytes(), Path(path))
+
+
+def _read_native_full(path: Path) -> tuple[np.ndarray, float, dict]:
+    """一次 ``read_bytes()`` 完成：尺寸自洽校验 + 头段 + 波形（P0-1）。
+
+    标准 float32 SAC（``632 + 4×npts`` 字节）走这里；截断文件仍显式报错，
+    尺寸不符（更长/非标准）抛 :class:`_NativeUnsupported` 交给 obspy。
+    """
+    path = Path(path)
+    raw = path.read_bytes()
+    if len(raw) < 632:
+        raise ValueError(f"SAC 文件过短: {path}")
+    # 先只解析头段拿 npts，再决定是否走原生（不解析数据，避免越界）
+    floats = np.frombuffer(raw, dtype="<f4", count=70, offset=0)
+    ints = np.frombuffer(raw, dtype="<i4", count=40, offset=280)
+    npts = int(ints[_SAC_INT_OFFSETS["npts"] // 4])
+    delta = float(floats[0])
+    if not (0 < npts < 100_000_000 and 1e-5 < delta < 10):
+        floats = np.frombuffer(raw, dtype=">f4", count=70, offset=0)
+        ints = np.frombuffer(raw, dtype=">i4", count=40, offset=280)
+        npts = int(ints[_SAC_INT_OFFSETS["npts"] // 4])
+        delta = float(floats[0])
+        if not (0 < npts < 100_000_000 and 1e-5 < delta < 10):
+            raise _NativeUnsupported(f"无法识别 SAC 头段: {path}")
+    expect = 632 + 4 * npts
+    if len(raw) < expect:
+        raise ValueError(
+            f"SAC 文件被截断 .{path.suffix.lstrip('.')}: {path}"
+            f"（实际 {len(raw)} B < 期望 {expect} B）")
+    if len(raw) != expect:
+        raise _NativeUnsupported(f"SAC 尺寸非标准（{len(raw)}B ≠ {expect}B）: {path}")
+    data, hdr = _parse_native(raw, path)
+    return data, 1.0 / float(hdr["delta"]), hdr
 
 
 
@@ -179,9 +221,18 @@ def _header_from_obspy(tr) -> dict:
     return hdr
 
 
-def read_sac(path: Path) -> tuple[np.ndarray, float, dict]:
-    """读取单分量 SAC → (data float64, fs, header dict)。"""
+def read_sac(path: Path, *, prefer_native: bool = True) -> tuple[np.ndarray, float, dict]:
+    """读取单分量 SAC → (data float64, fs, header dict)。
+
+    P0-1：标准 float32 SAC 先走原生一次读入（快，且不在 GUI 线程里碰 obspy 的
+    import/IO）；非标准格式才回退 obspy。
+    """
     path = Path(path)
+    if prefer_native:
+        try:
+            return _read_native_full(path)
+        except _NativeUnsupported:
+            pass
     try:
         import obspy  # noqa: WPS433
 
@@ -307,21 +358,26 @@ def load_record(record: Record) -> Waveform:
         path = record.paths.get(comp)
         if not path or not Path(path).exists():
             raise FileNotFoundError(f"缺少分量 .{comp}: {record.paths}")
-        # 先核字节数（头段 npts 与文件长度必须自洽），再读数据 ——
-        # 截断文件读起来会越界/报 obspy 的错，症状离根因很远。
-        # ⚠ 头段快速解析失败时不阻塞加载（交给 obspy 读），只跳过尺寸核对。
+        # P0-1：标准 float32 SAC 一次 read_bytes() 完成尺寸校验+头段+波形；
+        # 非标准/更长文件回退「头段校验 + obspy」，行为与旧实现一致。
         try:
-            hdr_head = read_header_fast(Path(path))
-        except Exception:  # noqa: BLE001
-            hdr_head = {}
-        if hdr_head:
-            ok, actual, expect = check_file_size(Path(path), int(hdr_head.get("npts") or 0))
-            if not ok:
-                size_detail[comp] = f"{actual}B≠{expect}B"
-                if actual < expect:
-                    raise ValueError(
-                        f"SAC 文件被截断 .{comp}: {path}（实际 {actual} B < 期望 {expect} B）")
-        data, fs, hdr = read_sac(Path(path))
+            data, fs, hdr = _read_native_full(Path(path))
+        except _NativeUnsupported:
+            # 先核字节数（头段 npts 与文件长度必须自洽），再读数据 ——
+            # 截断文件读起来会越界/报 obspy 的错，症状离根因很远。
+            # ⚠ 头段快速解析失败时不阻塞加载（交给 obspy 读），只跳过尺寸核对。
+            try:
+                hdr_head = read_header_fast(Path(path))
+            except Exception:  # noqa: BLE001
+                hdr_head = {}
+            if hdr_head:
+                ok, actual, expect = check_file_size(Path(path), int(hdr_head.get("npts") or 0))
+                if not ok:
+                    size_detail[comp] = f"{actual}B≠{expect}B"
+                    if actual < expect:
+                        raise ValueError(
+                            f"SAC 文件被截断 .{comp}: {path}（实际 {actual} B < 期望 {expect} B）")
+            data, fs, hdr = read_sac(Path(path), prefer_native=False)
         arrays[comp] = data
         hdrs[comp] = hdr
         fs_list.append(fs)

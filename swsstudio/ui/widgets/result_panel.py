@@ -46,6 +46,20 @@ def _style(plot: pg.PlotItem, xlabel: str = "", ylabel: str = "") -> None:
     plot.getAxis("left").setWidth(40)
 
 
+#: 256 级固定颜色查表（v0.21.2：不再每个采样点新建 QColor）
+_MOTION_LUT: list = []
+
+
+def _motion_lut():
+    if not _MOTION_LUT:
+        for i in range(256):
+            f = i / 255.0
+            _MOTION_LUT.append(pg.mkColor(int(60 + 180 * f),
+                                          int(170 - 90 * f),
+                                          int(240 - 140 * f)))
+    return _MOTION_LUT
+
+
 class MotionPlot(pg.PlotItem):
     """E–N 质点运动，按时间着色。"""
 
@@ -72,17 +86,10 @@ class MotionPlot(pg.PlotItem):
         m = max(np.max(np.abs(e)), np.max(np.abs(n)), 1e-12)
         e = np.asarray(e) / m
         n = np.asarray(n) / m
-        frac = np.linspace(0.0, 1.0, len(e))
-        # 颜色按**唯一色值**缓存：一条记录几千个点 ⇒ 不再每个采样点新建 QColor
-        colors = []
-        for f in frac:
-            rgb = (int(60 + 180 * f), int(170 - 90 * f), int(240 - 140 * f))
-            col = _COLOR_CACHE.get(rgb)
-            if col is None:
-                col = pg.mkColor(*rgb)
-                _COLOR_CACHE[rgb] = col
-            colors.append(col)
-        self.scatter.setData(e, n, brushes=colors)
+        lut = _motion_lut()
+        idx = np.clip((np.linspace(0.0, 255.0, len(e))).astype(np.int32), 0, 255)
+        brushes = [lut[i] for i in idx]
+        self.scatter.setData(e, n, brushes=brushes)
         self.curve.setData(e, n)
 
 
@@ -415,9 +422,11 @@ class ResultPanel(QWidget):
                 self.table.selectRow(idx)
         except Exception:  # noqa: BLE001
             pass
-        self.clear_plots()
+        # v0.21.2：不再先 clear_plots 再重画（切换测量时避免闪一下白）；
+        # 各子图按新数据覆写，没有数据的才清空。
         self.source_label.setText(self._describe(m) if m is not None else "")
         if m is None:
+            self.clear_plots()
             return
         art = m.artifacts or {}
         self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
@@ -428,12 +437,12 @@ class ResultPanel(QWidget):
         t = art.get("t")
         if t is not None:
             t = np.asarray(t)
-            if art.get("fast") is not None:
-                self.fast_curve.setData(t, art["fast"])
-            if art.get("slow") is not None:
-                self.slow_curve.setData(t, art["slow"])
-            if art.get("slow_aligned") is not None:
-                self.slow_aligned_curve.setData(t, art["slow_aligned"])
+            self.fast_curve.setData(t, art["fast"]) if art.get("fast") is not None \
+                else self.fast_curve.setData([], [])
+            self.slow_curve.setData(t, art["slow"]) if art.get("slow") is not None \
+                else self.slow_curve.setData([], [])
+            self.slow_aligned_curve.setData(t, art["slow_aligned"]) \
+                if art.get("slow_aligned") is not None else self.slow_aligned_curve.setData([], [])
             if art.get("slow") is not None and len(t) == len(art["slow"]):
                 self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
         surf = art.get("surface")

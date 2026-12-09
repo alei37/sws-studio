@@ -132,8 +132,8 @@ class KeysMixin:
             return lambda: self.move_record(1)
         # ---- 带 Ctrl 的组合键 ----
         if ctrl:
-            if key == Qt.Key.Key_Z and self._annotate_mode():
-                return self._undo_annotation
+            if key == Qt.Key.Key_Z:
+                return self.undo_decision
             if key == Qt.Key.Key_M:
                 return self._measure_with_mfast
             return None
@@ -179,13 +179,30 @@ class KeysMixin:
             return False
         if event is self._last_key_event:
             return True        # 同一按键事件向父控件传播的副本 —— 忽略
-        # 焦点在文本框 / 数字框 ⇒ 放行给控件（打字不能触发判定！）
-        if self._focus_is_text_editor():
-            return False
         key = event.key()
         mods = event.modifiers()
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        fw = QApplication.focusWidget()
+        # 备注框：Esc / Enter 交回表格（保留已输入内容）；Ctrl+1/2/3 放行做判定
+        if fw is getattr(self, "comment_edit", None) and key in (
+                Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.table.setFocus()
+            return True
+        # 焦点在文本框 / 数字框 ⇒ 放行给控件（打字不能触发判定！）
+        # 例外：Ctrl+1/2/3 是「带备注提交」的显式组合键
+        if self._focus_is_text_editor():
+            if not (ctrl and key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3)):
+                return False
+        if ctrl and key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3):
+            decision = {Qt.Key.Key_1: DECISION_PASS, Qt.Key.Key_2: DECISION_FAIL,
+                        Qt.Key.Key_3: DECISION_FLAG}[key]
+            self._last_key_event = event
+            try:
+                self.set_decision(decision)
+            finally:
+                self._last_key_event = None
+            return True
         action = self._resolve_key_action(key, ctrl, shift)
         if action is None:
             return False

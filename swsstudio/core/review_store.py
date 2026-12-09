@@ -78,6 +78,12 @@ class ReviewStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path))
         self.conn.row_factory = sqlite3.Row
+        # 扫描入库是写多读少：WAL 降低写锁竞争，NORMAL 在 WAL 下仍能保证一致性
+        try:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.DatabaseError:      # 只读文件系统/特殊 VFS ⇒ 退回默认
+            pass
         self.conn.executescript(SCHEMA)
         self._migrate()
         self.conn.commit()
@@ -131,24 +137,35 @@ class ReviewStore:
         触发场景：扫描范围/路径层级变了 ⇒ id 从 `na|na|BAS|…` 变成 `real|p1+2|BAS|…`，
         人工判定会跟丢。这里按稳定键（台站|基名）把判定搬到新 id 上（不覆盖已有的新判定）。
         """
-        moved = 0
+        # P1-5：先一次性把「稳定键 → 新 id」和已有 reviews 读进内存，
+        # 只对确实要迁移的行做批量 UPDATE（旧实现每条记录 2 次 SELECT，几千条很慢）。
+        key_to_id: dict[str, str] = {}
         for r in records:
             key = stable_key(r.station, r.basename)
-            if not key.strip("|"):
+            if key.strip("|"):
+                key_to_id[key] = r.id
+        if not key_to_id:
+            return 0
+        existing = {row["record_id"] for row in
+                    self.conn.execute("SELECT record_id FROM reviews")}
+        rows = list(self.conn.execute(
+            "SELECT record_id, stable_key FROM reviews "
+            "WHERE stable_key IS NOT NULL AND stable_key<>''"))
+        moves = []
+        seen_targets: set[str] = set()
+        for row in rows:
+            old_id = row["record_id"]
+            new_id = key_to_id.get(row["stable_key"] or "")
+            if not new_id or new_id == old_id:
                 continue
-            old = self.conn.execute(
-                "SELECT record_id FROM reviews WHERE stable_key=? AND record_id<>? LIMIT 1",
-                (key, r.id)).fetchone()
-            if old is None:
+            if new_id in existing or new_id in seen_targets:
                 continue
-            exists = self.conn.execute(
-                "SELECT 1 FROM reviews WHERE record_id=?", (r.id,)).fetchone()
-            if exists is None:
-                self.conn.execute(
-                    "UPDATE reviews SET record_id=?, stale=0, updated_at=updated_at WHERE record_id=?",
-                    (r.id, old["record_id"]))
-                moved += 1
-        return moved
+            seen_targets.add(new_id)
+            moves.append((new_id, old_id))
+        if moves:
+            self.conn.executemany(
+                "UPDATE reviews SET record_id=?, stale=0 WHERE record_id=?", moves)
+        return len(moves)
 
     # ------------------------------------------------------------ 判定
     def get_reviews(self) -> dict[str, Review]:
@@ -215,6 +232,33 @@ class ReviewStore:
         """某条记录的判定历史（旧 → 新）。"""
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM reviews_history WHERE record_id=? ORDER BY id ASC", (record_id,))]
+
+    def undo_review(self, record_id: str) -> Optional[Review]:
+        """撤销上一次判定：回到 reviews_history 里最近一条；没有历史则删除当前判定。
+
+        返回撤销后的状态（``decision="pending"`` 表示回到未判定）；无判定可撤销返回 None。
+        """
+        hist = self.conn.execute(
+            "SELECT * FROM reviews_history WHERE record_id=? ORDER BY id DESC LIMIT 1",
+            (record_id,)).fetchone()
+        cur = self.get_review(record_id)
+        if hist is None:
+            if cur is None:
+                return None
+            self.conn.execute("DELETE FROM reviews WHERE record_id=?", (record_id,))
+            self.conn.commit()
+            return Review(record_id=record_id, decision="pending", comment="",
+                          reviewer="", updated_at=iso_now())
+        self.conn.execute(
+            "UPDATE reviews SET decision=?, comment=?, reviewer=?, updated_at=?, stale=0 "
+            "WHERE record_id=?",
+            (hist["decision"], hist["comment"] or "", hist["reviewer"] or "",
+             hist["updated_at"] or "", record_id))
+        self.conn.execute("DELETE FROM reviews_history WHERE id=?", (hist["id"],))
+        self.conn.commit()
+        return Review(record_id=record_id, decision=hist["decision"],
+                      comment=hist["comment"] or "", reviewer=hist["reviewer"] or "",
+                      updated_at=hist["updated_at"] or "")
 
     def clear_review(self, record_id: str) -> None:
         self._archive_review(record_id)

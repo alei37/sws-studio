@@ -146,7 +146,11 @@ class QueueMixin:
 
     def _show_apply_hint(self, path: str, filled: int) -> None:
         """导出后给出「回填主项目 + 重算」的命令（可一键复制）。"""
-        cmd = (f"cd {self.PROJECT_ROOT} && python3 scripts/mfast_review_apply.py "
+        from ...config import DEFAULT_PROJECT_ROOT
+        cfg = getattr(self, "cfg", None)
+        root = (getattr(cfg, "project_root", None)
+                or getattr(self, "PROJECT_ROOT", "") or DEFAULT_PROJECT_ROOT)
+        cmd = (f"cd {root} && python3 scripts/mfast_review_apply.py "
                f"--from {path} --recompute")
         box = self._msgbox()
         box.setWindowTitle("已导出核验结果")

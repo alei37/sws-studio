@@ -92,7 +92,13 @@ class MeasureMixin:
         if not root:
             return 0
         try:
-            rows = find_history_rows(root, rec.lineage, rec.station, rec.event)
+            cache = getattr(self, "_cache", None)
+            key = (str(root), rec.lineage, rec.station, rec.event)
+            rows = cache.get_history(key) if cache is not None else None
+            if rows is None:
+                rows = find_history_rows(root, rec.lineage, rec.station, rec.event)
+                if cache is not None:
+                    cache.put_history(key, rows)
             if not rows:
                 return 0
             hist = build_history(wf, rows, prod_row=self.best_mfast(rec))
@@ -475,6 +481,40 @@ class MeasureMixin:
         if (not filter_active and self.auto_next_check.isChecked()
                 and decision in (DECISION_PASS, DECISION_FAIL)):
             self.move_record(1, next_pending=True)
+
+    def undo_decision(self) -> None:
+        """Ctrl+Z：撤销上一条人工判定（标注模式走标注自己的撤销）。"""
+        if self._annotate_mode():
+            self._undo_annotation()
+            return
+        rec = self.current
+        if rec is None:
+            self.status_left.setText("先选择一条记录")
+            return
+        try:
+            prev = self.store.undo_review(rec.id)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "撤销失败", str(exc))
+            return
+        if prev is None:
+            self.status_left.setText("没有可撤销的判定（当前记录尚未判定）")
+            return
+        if prev.decision == "pending":
+            self.reviews.pop(rec.id, None)
+            self.comment_edit.clear()
+            self.status_left.setText(f"{rec.station} {rec.event} → 已撤销判定（回到未判）")
+        else:
+            self.reviews[rec.id] = prev
+            self.comment_edit.setText(prev.comment)
+            self.status_left.setText(
+                f"{rec.station} {rec.event} → 已撤销到 "
+                f"{DECISION_LABELS.get(prev.decision, prev.decision)}")
+        drafts = getattr(self, "_comment_drafts", None)
+        if drafts:
+            drafts.pop(rec.id, None)
+        self._update_row_decision(rec.id)
+        self._refresh_stats()
+        self.goto_record(rec.id)
 
     def _update_row_decision(self, record_id: str) -> None:
         """判定变化 ⇒ 只更新那一行（模型局部更新，不重建整表）。"""

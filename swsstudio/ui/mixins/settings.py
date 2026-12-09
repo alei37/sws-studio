@@ -23,6 +23,14 @@ class SettingsMixin:
         kind = self.dataset_combo.currentData()
         if kind in ("demo", "config"):
             self.cfg.last_dataset = kind
+        # 工作现场：分栏宽度 + 当前记录（下次启动恢复）
+        sp = getattr(self, "main_splitter", None)
+        if sp is not None:
+            sizes = [int(x) for x in sp.sizes()]
+            if len(sizes) == 2 and all(x > 0 for x in sizes):
+                self.cfg.splitter_sizes = sizes
+        if getattr(self, "current", None) is not None:
+            self.cfg.last_record_id = self.current.id
 
     def _save_config(self, silent: bool = True) -> Path | None:
         """写 ~/.config/swsstudio/config.json（坏文件不会阻塞启动）。"""

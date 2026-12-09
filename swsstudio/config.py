@@ -9,11 +9,13 @@ from datetime import date
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.21.1"
+APP_VERSION = "0.22.0"
 #: 配置 schema 版本（v0.16 起 3 = 仅 snr3；旧配置在 MainWindow 启动时迁移）
 CONFIG_VERSION = 3
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+#: 主项目（dsh_workflow）根目录——导出后「回填」命令用；换机器改 config.json
+DEFAULT_PROJECT_ROOT = "/home/ljl/dsh/dsh_workflow"
 DEFAULT_CONFIG_DIR = Path(os.environ.get("SWSSTUDIO_CONFIG_DIR",
                                          os.path.expanduser("~/.config/swsstudio")))
 DEFAULT_CACHE_DIR = Path(os.environ.get("SWSSTUDIO_CACHE_DIR",
@@ -110,6 +112,11 @@ class AppConfig:
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)
     reviewer: str = "ljl"
+    #: 主项目根目录（导出后「回填」命令用；换机器可改 config.json）
+    project_root: str = DEFAULT_PROJECT_ROOT
+    #: 上次选中的记录与左右分栏宽度（下次启动恢复工作现场）
+    last_record_id: str = ""
+    splitter_sizes: list[int] = field(default_factory=list)
     default_band: tuple[float, float] = (1.0, 8.0)
     # 默认测量窗 = S 拾取前 0.5 s 到后 0.9 s（共 1.4 s）。
     # 依据（2026-11-12 窗长正交试验）：窗长是主导误差项，0.5 s 窗 δt 饱和 24–29 %、

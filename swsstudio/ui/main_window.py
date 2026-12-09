@@ -73,6 +73,8 @@ from .workers import (
 
 from .mixins import (CTRL_MOD, MODE_ANNOTATE, MODE_CHECK, MODE_EV,
                      MODE_MEASURE, SHIFT_MOD, _ANNO_COALESCE_TAGS)
+from .mixins.nav import NavMixin
+from .mixins.render import RenderMixin
 from .mixins.records import RecordsMixin
 from .mixins.measure import MeasureMixin
 from .mixins.annotate import AnnotateMixin
@@ -126,7 +128,7 @@ def _compact(combo, chars: int = 10, min_w: int = 100) -> None:
     combo.setMinimumWidth(min_w)
 
 
-class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
+class MainWindow(NavMixin, RenderMixin, RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
                QueueMixin, SettingsMixin, KeysMixin, QcMixin, MapMixin, QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
@@ -178,6 +180,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._qc_summary: dict = {}
         self._qc_dialog = None
         self._qc_thread: QcThread | None = None
+        self._init_nav()
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
         self.resize(1500, 940)
@@ -338,7 +341,9 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         bar2.addWidget(self.comment_edit, 1)
 
         self.auto_next_check = QCheckBox("判定后跳下一条")
-        self.auto_next_check.setToolTip("判定（1/2/3）后自动跳到下一条还没判的记录")
+        self.auto_next_check.setToolTip(
+            "判定合格/不合格（1/2）后自动跳到下一条还没判的记录；"
+            "3=待复核不跳（留给人眼复核）")
         self.auto_next_check.setChecked(True)
         bar2.addWidget(self.auto_next_check)
         root.addLayout(bar2)
@@ -349,6 +354,10 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         splitter.addWidget(self._build_left_panel())
         splitter.addWidget(self._build_right_panel())
         splitter.setSizes([560, 980])
+        self.main_splitter = splitter
+        sizes = list(getattr(self.cfg, "splitter_sizes", None) or [])
+        if len(sizes) == 2 and all(int(x) > 0 for x in sizes):
+            splitter.setSizes([int(x) for x in sizes])
         # 拖动时优先压缩左表、右图保持可读；同时允许右栏被压到很窄
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -478,6 +487,7 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         # v0.13：QTableWidget → QTableView + QAbstractTableModel（模型只装**可见行**）
         self.table = RecordTableView()
         self.table.rowSelected.connect(self._on_selection)
+        self.table.orderChanged.connect(self._on_rows_reordered)
         lay.addWidget(self.table, 1)
 
         self.stats_label = ElideLabel("")
@@ -679,7 +689,13 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             self.next_susp_btn.setEnabled(bool(self._qc_results))
         if hasattr(self, "_rows_by_id") and self._rows_by_id:
             self._refresh_health_cells()
-            self._apply_filter()
+            # 未开体检筛选：整表重绘一次即可；开了筛选才需要重建可见行
+            combo = getattr(self, "health_combo", None)
+            mode = combo.currentData() if combo is not None else "all"
+            if mode in (None, "all"):
+                self.table.refresh()
+            else:
+                self._apply_filter()
         if (self.current is not None and self.current.id in self._qc_results
                 and self._check_mode()):
             self._schedule_check(80)
@@ -701,18 +717,6 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             return
         QTimer.singleShot(80, self.start_auto_health)
 
-    def _stop_qc_thread(self, timeout_ms: int = 3000) -> None:
-        th = getattr(self, "_qc_thread", None)
-        if th is None:
-            return
-        try:
-            th.requestInterruption()
-            if th.isRunning():
-                th.wait(timeout_ms)
-        except Exception:  # noqa: BLE001
-            pass
-        self._qc_thread = None
-
     def start_auto_health(self) -> None:
         """扫描完成后在后台体检全部生产测量（不阻塞界面）。"""
         if not getattr(self.cfg, "auto_health_check", True):
@@ -723,6 +727,11 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         targets = self.qc_targets("all")
         if not targets:
             self.health_label.setText("体检：无生产测量")
+            return
+        from .threads import running_orphans
+        if running_orphans(self, QcThread):
+            # 旧体检线程还在跑：两个线程会写同一份 QcCache ⇒ 稍后重试
+            QTimer.singleShot(300, self.start_auto_health)
             return
         self._stop_qc_thread()
         th = QcThread(targets, self._mfast_group_rows(), self.cfg, parent=self)
@@ -794,6 +803,11 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.dataset_combo.blockSignals(False)
         self._scan_roots([path], None, "目录: " + Path(path).name)
 
+    @property
+    def PROJECT_ROOT(self) -> str:
+        """兼容旧引用：主项目根目录改为配置项（v0.21.2）。"""
+        return self.cfg.project_root
+
     def reload_dataset(self) -> None:
         """重新扫描**上一次实际扫的那份**（不是下拉框当前项）。"""
         spec = getattr(self, "_active_scan", None)
@@ -801,8 +815,6 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             self._scan_roots(*spec)
             return
         self.load_dataset(self.dataset_combo.currentData())
-
-    PROJECT_ROOT = "/home/ljl/dsh/dsh_workflow"
 
     def show_help_dialog(self) -> None:
         from .help_dialog import show_help_dialog
@@ -833,7 +845,8 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             except Exception:  # noqa: BLE001
                 pass
         self._orphan_threads = []
-        for name in ("_scan_thread", "_measure_thread", "_check_thread"):
+        for name in ("_scan_thread", "_measure_thread", "_check_thread",
+                     "_prefetch_thread", "_map_thread"):
             th = getattr(self, name, None)
             if th is None:
                 continue

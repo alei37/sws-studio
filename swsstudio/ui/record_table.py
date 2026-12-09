@@ -100,8 +100,23 @@ class TableRow:
         self.has_annotation = bool(self.has_annotation)
 
 
+_GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 4, "—": 5, "": 6}
+_DECISION_ORDER = {"pass": 0, "fail": 1, "flag": 2, "pending": 3, "": 4}
+_HEALTH_ORDER = {"ok": 0, "warn": 1, "bad": 2, "no_data": 3, "no_prod": 4, "": 5}
+
+
+def _as_float(text) -> float:
+    try:
+        return float(str(text).replace("±", " ").split()[0])
+    except (TypeError, ValueError, IndexError):
+        return float("inf")
+
+
 class RecordTableModel(QAbstractTableModel):
     """记录表的表格模型：只装**当前可见**的行（过滤 = 重建）。"""
+
+    #: 排序完成（调用方据此同步 _row_ids/_row_index）
+    sorted = Signal()
 
     #: 列名（与模块级 COLUMNS 同一个元组）。
     COLUMNS: tuple[str, ...] = COLUMNS
@@ -123,6 +138,8 @@ class RecordTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._rows: list[TableRow] = []
         self._index: dict[str, int] = {}      # record_id → 行号（O(1) 定位）
+        self._sort_col = -1
+        self._sort_order = Qt.AscendingOrder
 
     # ------------------------------------------------------------------ 装载
     def set_rows(self, rows: list[TableRow]) -> None:
@@ -134,12 +151,51 @@ class RecordTableModel(QAbstractTableModel):
                 self._rows.append(r)
             else:                       # 容忍裸字符串（当 record_id 用），不抛异常
                 self._rows.append(TableRow(record_id=str(r), cells=[]))
+        self._apply_sort()
         self._reindex()
         self.endResetModel()
 
     def rows(self) -> list[TableRow]:
         """当前可见的行（返回内部列表本体，便于调用方拿到同一批对象）。"""
         return self._rows
+
+    # ------------------------------------------------------------------ 排序
+    def _sort_key(self, tr: TableRow, col: int):
+        cells = tr.cells
+        text = cells[col] if col < len(cells) else ""
+        if col == self.COL_S:
+            return (_as_float(text), tr.record_id)
+        if col in (self.COL_PHI, self.COL_DT):
+            return (_as_float(text), tr.record_id)
+        if col == self.COL_MFAST:
+            grade = tr.nograde_code or text
+            return (_GRADE_ORDER.get(grade, 9), grade, tr.record_id)
+        if col == self.COL_DECISION:
+            dec = tr.decision or "pending"
+            return (_DECISION_ORDER.get(dec, 5), tr.record_id)
+        if col == self.COL_ANNOTATION:
+            return (0 if tr.has_annotation else 1, tr.record_id)
+        if col == self.COL_HEALTH:
+            return (_HEALTH_ORDER.get(tr.health_level, 6), text, tr.record_id)
+        return (text, tr.record_id)
+
+    def _apply_sort(self) -> None:
+        if self._sort_col < 0:
+            return
+        rev = self._sort_order == Qt.DescendingOrder
+        self._rows.sort(key=lambda tr: self._sort_key(tr, self._sort_col), reverse=rev)
+
+    def sort(self, column: int, order=Qt.AscendingOrder) -> None:  # noqa: N802
+        """表头点击排序：数值列按数值、评级/判定/体检按语义序。"""
+        if not (0 <= int(column) < len(self.COLUMNS)):
+            return
+        self._sort_col = int(column)
+        self._sort_order = order
+        self.beginResetModel()
+        self._apply_sort()
+        self._reindex()
+        self.endResetModel()
+        self.sorted.emit()
 
     def _reindex(self) -> None:
         self._index = {}
@@ -159,6 +215,16 @@ class RecordTableModel(QAbstractTableModel):
         return ""
 
     # ------------------------------------------------------------------ 局部更新
+    def selectRow(self, row: int) -> None:  # noqa: N802
+        """选中一行并滚入视野（v0.21.2：高频翻页时当前行始终可见）。"""
+        super().selectRow(row)
+        try:
+            idx = self._record_model.index(row, 0)
+            if idx.isValid():
+                self.scrollTo(idx, QAbstractItemView.PositionAtCenter)
+        except Exception:  # noqa: BLE001
+            pass
+
     def update_row(self, row: int, **changes) -> None:
         """改一行（``decision`` / ``has_annotation`` / ``cells`` …）并发 ``dataChanged``。
 
@@ -321,11 +387,18 @@ class RecordTableView(QTableView):
 
     #: 选中行变化（行号；-1 = 没有选中行）
     rowSelected = Signal(int)
+    #: 表头排序完成（MainWindow 据此同步 _row_ids/_row_index）
+    orderChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._record_model = RecordTableModel(self)
+        self._record_model.sorted.connect(self.orderChanged)
         self.setModel(self._record_model)
+        self.setSortingEnabled(True)
+        self.horizontalHeader().setSortIndicatorShown(True)
+        # Qt 默认首次排序方向是降序；显式钉成升序，保持「按台站」的直觉
+        self.sortByColumn(0, Qt.AscendingOrder)
         self.verticalHeader().setVisible(False)         # 隐藏竖头
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -380,6 +453,16 @@ class RecordTableView(QTableView):
         return self._record_model.rows()
 
     # ------------------------------------------------------------------ 便捷
+    def selectRow(self, row: int) -> None:  # noqa: N802
+        """选中一行并滚入视野（v0.21.2：高频翻页时当前行始终可见）。"""
+        super().selectRow(row)
+        try:
+            idx = self._record_model.index(row, 0)
+            if idx.isValid():
+                self.scrollTo(idx, QAbstractItemView.PositionAtCenter)
+        except Exception:  # noqa: BLE001
+            pass
+
     def update_row(self, row: int, **changes) -> None:
         self._record_model.update_row(row, **changes)
 

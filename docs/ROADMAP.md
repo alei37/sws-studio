@@ -92,3 +92,9 @@
 
 - 地形改用主项目 3″ DEM（90 m），首次生成 11 MB 缓存；30″ 仅作兜底。
 - 区域图窗口收回研究区；`STYLE_VERSION=3`。
+
+## v0.22.0（2026-12-09，已做）
+
+- P0：原生 SAC 单次读、LRU+预取+去抖、体检就地刷新、线程非阻塞/孤儿回收。
+- P1：SQLite WAL+批量 rekey、异步地图、绘图 clip/downsample/LUT/不 clear。
+- P2：Ctrl+Z、备注键盘闭环、0 ms 标注点击、表头排序+scrollTo、工作现场记忆。

@@ -389,6 +389,23 @@ v0.12 的 code review 留了三件事，这版做完：
 > 首次打开地图时转成 `~/.cache/swsstudio/terrain/terrain_3s_yn.nc`（约 11 MB），之后秒开。
 > 换数据：`SWSSTUDIO_TERRAIN=/path/to/dem.tif`；关闭：`SWSSTUDIO_TERRAIN=off`。
 
+### 3.21 v0.22.0：流畅度与人眼筛查（2026-12-09）
+
+- **SAC 单次读取**：标准 float32 SAC 一次 `read_bytes()` 完成尺寸校验 + 头段 + 波形，
+  不再「先 `read_header_fast` 再 `obspy.read`」开两次盘；非标准格式仍回退 obspy。
+- **记录缓存 + 邻近预取**：40 条 LRU（波形/滤波后波形/历史 `.res`），选中后后台静默预取
+  `i+1/i+2/i-1`；连续快速 `←/→` 时波形重绘与历史/自动测量合并到 45 ms 后只跑最后一条。
+- **体检不再信号风暴**：批量体检完成只就地改 `TableRow` 并整表 `refresh()` 一次
+  （未开体检筛选时）；`goto_record` 清 6 个筛选控件时统一屏蔽信号，只 `_apply_filter()` 一次。
+- **线程不阻塞**：切记录/重扫只 `requestInterruption()`，运行中的检查/体检线程挂孤儿表，
+  结束自动移除；只有关窗才同步等待。地图渲染移到后台线程，先弹「渲染中…」占位窗。
+- **SQLite**：`journal_mode=WAL` + `synchronous=NORMAL`；判定迁移改为一次性读表 + 批量 UPDATE。
+- **绘图**：波形曲线 `clipToView` + `autoDownsample`；切换测量不再先 `clear_plots()`；
+  质点运动颜色用 256 级 LUT（不再逐点建 QColor）。
+- **顺手度**：`Ctrl+Z` 撤销上一次判定；备注框 `Esc/Enter` 交回表格、`Ctrl+1/2/3` 带备注提交；
+  标注模式单击 0 ms 响应；表头点击排序（数值列按数值）+ 选中行自动滚入视野；
+  记住左右分栏宽度与上次记录。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -741,6 +758,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.21.1（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.22.0（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

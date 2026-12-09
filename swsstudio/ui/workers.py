@@ -200,3 +200,32 @@ class QcThread(QThread):
             if self.isInterruptionRequested():
                 return
             self.failed.emit(f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}")
+
+
+class MapThread(QThread):
+    """后台渲染事件地图（GMT 子进程 + 地形裁剪，1–3 s），不阻塞主线程。"""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, rec, cache_dir, stations, phi=None, dt=None, parent=None):
+        super().__init__(parent)
+        self.rec = rec
+        self.cache_dir = cache_dir
+        self.stations = list(stations or [])
+        self.phi = phi
+        self.dt = dt
+        self.setObjectName("MapThread")
+
+    def run(self) -> None:  # noqa: D401
+        from ..core.event_map import render_event_map
+        try:
+            res = render_event_map(self.rec, self.cache_dir,
+                                   all_stations=self.stations,
+                                   phi_deg=self.phi, dt_s=self.dt)
+        except Exception as exc:  # noqa: BLE001
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
+            return
+        if not self.isInterruptionRequested():
+            self.done.emit(res)

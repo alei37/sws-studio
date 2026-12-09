@@ -46,23 +46,35 @@ class QcMixin:
                     f"同组已按血缘去重，已跳到 {rep.lineage} 行（{rid}）")
                 return True
         # 2) 清掉过滤，让它重新出现
-        self.filter_edit.clear()
-        for combo in (getattr(self, "grade_combo", None), getattr(self, "nograde_combo", None)):
-            if combo is not None:
-                idx = combo.findData("all")
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
-        if getattr(self, "queue_priority_check", None) is not None:
-            self.queue_priority_check.setChecked(False)
-        if getattr(self, "_queue_only", False):
-            self.act_queue_only.setChecked(False)
-        # 判定/体检筛选也会隐藏目标（v0.18 修：只清文本/评级时常见组合跳不过去）
-        for combo in (getattr(self, "decision_combo", None),
-                      getattr(self, "health_combo", None)):
-            if combo is not None:
-                idx = combo.findData("all")
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
+        # v0.21.2：6 个控件统一屏蔽信号后再改，避免每改一个就 _apply_filter 一次
+        widgets = [self.filter_edit,
+                   getattr(self, "grade_combo", None),
+                   getattr(self, "nograde_combo", None),
+                   getattr(self, "queue_priority_check", None),
+                   getattr(self, "act_queue_only", None),
+                   getattr(self, "decision_combo", None),
+                   getattr(self, "health_combo", None)]
+        widgets = [w for w in widgets if w is not None]
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self.filter_edit.clear()
+            for combo in (getattr(self, "grade_combo", None),
+                          getattr(self, "nograde_combo", None),
+                          getattr(self, "decision_combo", None),
+                          getattr(self, "health_combo", None)):
+                if combo is not None:
+                    idx = combo.findData("all")
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+            if getattr(self, "queue_priority_check", None) is not None:
+                self.queue_priority_check.setChecked(False)
+            if getattr(self, "act_queue_only", None) is not None:
+                self.act_queue_only.setChecked(False)
+            self._queue_only = False
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
         self._apply_filter()
         if record_id in self._row_index:
             self.table.selectRow(self._row_index[record_id])
@@ -71,6 +83,25 @@ class QcMixin:
             return True
         self.status_left.setText(f"记录被当前过滤隐藏：{record_id}")
         return False
+
+    def _stop_qc_thread(self, timeout_ms: int = 3000) -> None:
+        """请求中断批量体检；不在 GUI 线程 wait（关窗时才同步等）。"""
+        th = getattr(self, "_qc_thread", None)
+        if th is None:
+            return
+        try:
+            th.requestInterruption()
+        except Exception:  # noqa: BLE001
+            self._qc_thread = None
+            return
+        try:
+            running = th.isRunning()
+        except Exception:  # noqa: BLE001
+            running = False
+        if running:
+            from .threads import orphan_thread
+            orphan_thread(self, th, request=False)
+        self._qc_thread = None
 
     # ------------------------------------------------------------------
     # 体检列/过滤
@@ -123,8 +154,7 @@ class QcMixin:
             row.cells[10] = text
             row.health_level = level
             row.health_tooltip = tip
-            self.table.update_by_id(rid, health_text=text, health_level=level,
-                                    health_tooltip=tip)
+        # 不逐行 update_by_id（会触发 N 次 dataChanged）；调用方统一 refresh/过滤一次
 
     # ------------------------------------------------------------------
     # 一键筛可疑 / 下一条可疑（v0.16）

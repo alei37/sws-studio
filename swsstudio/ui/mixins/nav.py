@@ -1,0 +1,136 @@
+"""记录切换：去抖 + 邻近预取 + 缓存（P0-2）。
+
+``select_record`` 仍是同步入口（脚本/测试直接调用时行为不变）；表格选中
+（键盘 ←/→、鼠标）走这里：标题立即更新，波形/历史加载延后 45 ms，
+连续快速切换时只加载最后一条。
+"""
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+
+from ..prefetch import PrefetchThread
+from ..record_cache import RecordCache
+from ..threads import orphan_thread
+
+#: 连续切换时合并加载的延迟（ms）
+NAV_DEBOUNCE_MS = 45
+
+
+class NavMixin:
+    def _init_nav(self) -> None:
+        self._cache = RecordCache(40)
+        self._pending_rec = None
+        self._last_nav = 0.0
+        self._prefetch_thread: PrefetchThread | None = None
+        self._nav_timer = QTimer(self)
+        self._nav_timer.setSingleShot(True)
+        self._nav_timer.timeout.connect(self._apply_pending_selection)
+
+    # ------------------------------------------------------------------
+    # 选中 → 去抖
+    # ------------------------------------------------------------------
+    def _on_selection(self) -> None:
+        rec = self._selected_record()
+        if rec is None or rec is self.current:
+            return
+        # 选中即同步切记录（load_record 命中缓存时 <1 ms）；只有历史/自动测量
+        # 这类“重”负载在连续快速切换时合并（见 _post_select）
+        self._nav_from_table = True
+        try:
+            self.select_record(rec)
+        finally:
+            self._nav_from_table = False
+
+    def _apply_pending_selection(self) -> None:
+        pending = getattr(self, "_pending_post", None)
+        self._pending_post = None
+        if pending is not None:
+            rec, wf, s_pick, win = pending
+            if rec is self.current:
+                self._run_post_select(rec, wf, s_pick, win)
+
+    def _is_nav_burst(self) -> bool:
+        """连续快速切换（80 ms 内又来一次）⇒ 合并加载。"""
+        now = time.monotonic()
+        burst = (now - getattr(self, "_last_nav", 0.0)) < 0.08
+        self._last_nav = now
+        return burst
+
+    def _post_select(self, rec, wf, *, defer: bool = False,
+                     s_pick=None, win=None) -> None:
+        """波形重绘 / 历史 .res / 自动测量：键盘连续切换时 45 ms 合并。
+
+        脚本/测试直接调 ``select_record`` 时 ``defer=False``，行为保持同步。
+        """
+        if defer:
+            self._pending_post = (rec, wf, s_pick, win)
+            self._nav_timer.start(NAV_DEBOUNCE_MS)
+        else:
+            self._pending_post = None
+            self._run_post_select(rec, wf, s_pick, win)
+
+    def _run_post_select(self, rec, wf, s_pick=None, win=None) -> None:
+        if rec is not self.current:
+            return
+        if win is not None or s_pick is not None:
+            self._redraw_waveforms(wf, s_pick, win)
+        self._show_history_mfast(rec, wf)
+        self._schedule_check()
+        self._start_prefetch(rec)
+
+    # ------------------------------------------------------------------
+    # 预取
+    # ------------------------------------------------------------------
+    def _start_prefetch(self, rec) -> None:
+        cache = getattr(self, "_cache", None)
+        if cache is None or not self._row_ids:
+            return
+        idx = self._row_index.get(rec.id)
+        if idx is None:
+            return
+        ids = self._row_ids
+        targets = []
+        for i in (idx + 1, idx + 2, idx - 1):
+            if 0 <= i < len(ids):
+                r = self.rec_by_id.get(ids[i])
+                if r is not None and r is not rec:
+                    targets.append(r)
+        if not targets:
+            return
+        self._stop_prefetch()
+        # 父对象挂 QApplication：预取线程可能在关窗瞬间还在读 SAC，
+        # parent 是窗口时窗口析构会把运行中的 QThread 一起删掉
+        app = QApplication.instance()
+        th = PrefetchThread(cache, targets, getattr(self.cfg, "mfast_root", None),
+                            parent=app)
+        th.setObjectName("PrefetchThread")
+        th.finished.connect(th.deleteLater)
+        self._prefetch_thread = th
+        th.start()
+
+    def _stop_prefetch(self) -> None:
+        th = getattr(self, "_prefetch_thread", None)
+        if th is None:
+            return
+        try:
+            running = th.isRunning()
+        except RuntimeError:
+            running = False
+        if running:
+            orphan_thread(self, th)
+        self._prefetch_thread = None
+
+    # ------------------------------------------------------------------
+    # 缓存失效
+    # ------------------------------------------------------------------
+    def _cache_clear(self) -> None:
+        cache = getattr(self, "_cache", None)
+        if cache is not None:
+            cache.clear()
+        self._stop_prefetch()
+        if getattr(self, "_nav_timer", None) is not None:
+            self._nav_timer.stop()
+        self._pending_rec = None

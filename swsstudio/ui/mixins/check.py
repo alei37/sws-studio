@@ -129,7 +129,10 @@ class CheckMixin:
     # ------------------------------------------------------------------
     # 生产表 / 跨血缘（体检与检查页共用）
     # ------------------------------------------------------------------
-    def _health_service(self):
+    def _health_service(self, fresh: bool = False):
+        if fresh:
+            from ...core.health import HealthService
+            return HealthService(self.cfg)
         service = getattr(self, "_health", None)
         if service is None:
             from ...core.health import HealthService
@@ -195,7 +198,13 @@ class CheckMixin:
             )
             return
 
-        service = self._health_service()
+        from ..workers import CheckThread
+        from ..threads import running_orphans
+        # 旧检查线程还在跑时给它一份独立 service：不共用 self._health 的可变缓存
+        if running_orphans(self, CheckThread):
+            service = self._health_service(fresh=True)
+        else:
+            service = self._health_service()
         cross = self._cross_for(rec)
         tlag_max = float(self.tlag_spin.value())
         want_surface = self._surface_tab_active()
@@ -303,7 +312,6 @@ class CheckMixin:
                 "cross": {"phi": cross[0], "dt": cross[1]},
             }
 
-        from ..workers import CheckThread
         self._stop_check_thread()
         th = CheckThread(record_id, work, parent=self)
         th.ok.connect(self._on_check_ok)
@@ -333,17 +341,17 @@ class CheckMixin:
             return
         try:
             th.requestInterruption()
-            if th.isRunning():
-                th.wait(timeout_ms)
-            running = th.isRunning()
         except RuntimeError:          # C++ 对象已 deleteLater：没什么可等的
             self._check_thread = None
             return
+        try:
+            running = th.isRunning()
+        except RuntimeError:
+            running = False
         if running:
-            orphans = getattr(self, "_orphan_threads", None)
-            if orphans is None:
-                orphans = self._orphan_threads = []
-            orphans.append(th)
+            # 不在 GUI 线程 wait（冷启动实测会卡 3 s）；挂孤儿表，关窗时统一等
+            from ..threads import orphan_thread
+            orphan_thread(self, th, request=False)
         self._check_thread = None
 
     # ------------------------------------------------------------------
