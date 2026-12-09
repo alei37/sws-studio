@@ -44,12 +44,22 @@ class MapMixin:
             self.status_left.setText("先选择一条记录，再看事件地图")
             return
         from ..event_map import show_event_map_dialog
+        # 当前生产测量的快波方向/延迟（轴向；无生产行时不画）
+        phi = dt = None
+        row = self.best_mfast(rec) if hasattr(self, "best_mfast") else None
+        if row and row.get("source") == "prod_ab":
+            try:
+                phi = float(row.get("phi_deg"))
+                dt = abs(float(row.get("dt_s")))
+            except (TypeError, ValueError):
+                phi = dt = None
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.status_left.setText(f"生成事件地图：{rec.station} {rec.event} …")
         QApplication.processEvents()
         try:
             result = render_event_map(rec, self.cfg.cache_dir,
-                                      all_stations=self._station_coords())
+                                      all_stations=self._station_coords(),
+                                      phi_deg=phi, dt_s=dt)
         except MapError as exc:
             self.status_left.setText(f"地图不可用：{exc}")
             QApplication.restoreOverrideCursor()
@@ -70,10 +80,12 @@ class MapMixin:
             except Exception:  # noqa: BLE001
                 pass
         self._event_map_dialog = show_event_map_dialog(result, self)
-        self.status_left.setText(
-            f"事件位置：{rec.station} {rec.event} · 震中 "
-            f"{result.info.get('evla', 0):.3f}°N, {result.info.get('evlo', 0):.3f}°E · "
-            f"震中距 {result.info.get('dist_km', 0):.1f} km")
+        msg = (f"事件位置：{rec.station} {rec.event} · 震中 "
+               f"{result.info.get('evla', 0):.3f}°N, {result.info.get('evlo', 0):.3f}°E · "
+               f"震中距 {result.info.get('dist_km', 0):.1f} km")
+        if result.info.get("phi_deg") is not None:
+            msg += f" · 快波 φ={result.info['phi_deg']:+.1f}°"
+        self.status_left.setText(msg)
 
 
 __all__ = ["MapMixin"]

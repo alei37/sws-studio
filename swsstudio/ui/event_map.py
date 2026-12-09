@@ -46,21 +46,30 @@ class EventMapDialog(QDialog):
         images.addWidget(self.local_label, 1)
         lay.addLayout(images, 1)
 
+        phi_txt = ""
+        if info.get("phi_deg") is not None:
+            phi_txt = (f"　快波方向 <b>φ = {info['phi_deg']:+.1f}°</b>"
+                       f"（轴向，自正北）　δt = {_fmt((info.get('dt_s') or 0) * 1000, ' ms', 0)}")
+        mag_txt = (f"　M {_fmt(info.get('mag'), '', 1)}"
+                   if info.get("mag") is not None else "")
         info_txt = (
-            f"事件时间：{time_txt}（{info.get('time_basis', '文件时基')}）　M {_fmt(info.get('mag'), '', 1)}　"
+            f"事件时间：{time_txt}（{info.get('time_basis', '文件时基')}）{mag_txt}　"
             f"深度 {_fmt(info.get('evdp'), ' km', 1)}<br>"
             f"震中：{_fmt(info.get('evla'), '°N', 4)}，{_fmt(info.get('evlo'), '°E', 4)}<br>"
             f"台站 {info.get('station', '')}：{_fmt(info.get('stla'), '°N', 4)}，"
             f"{_fmt(info.get('stlo'), '°E', 4)}　"
             f"震中距 {_fmt(info.get('dist_km'), ' km', 1)}　"
-            f"反方位角 {_fmt(info.get('baz_deg'), '°', 1)}"
+            f"反方位角 {_fmt(info.get('baz_deg'), '°', 1)}{phi_txt}"
         )
         label = QLabel(info_txt)
         label.setTextFormat(Qt.RichText)
         label.setWordWrap(True)
         lay.addWidget(label)
-        note = QLabel("区域图：红星=事件，蓝三角=当前台站，灰三角=当前数据里的台站；"
-                      "局部图：虚线为事件—台站连线。地图由 GMT 6.7 生成。")
+        note = QLabel(
+            "红星=事件　红色粗线=快波方向 φ（轴向，穿过事件）　蓝色三角=当前台站　"
+            "灰色三角=当前数据里的台站　灰色细线=活动断层（DYJF 大盈江 / TCF 腾冲 / "
+            "NJF 怒江 / LRF 龙陵—瑞丽 / WDF 畹町—安定 / LCF 龙川江）　"
+            "红虚线=事件—台站连线。地图由 GMT 6.7 生成。")
         note.setStyleSheet("color:#888; font-size:11px;")
         note.setWordWrap(True)
         lay.addWidget(note)

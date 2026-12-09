@@ -41,3 +41,24 @@ def test_render_event_map(tmp_path):
     assert res.regional.is_file() and res.regional.stat().st_size > 2000
     assert res.local.is_file() and res.local.stat().st_size > 2000
     assert res.info["dist_km"] == pytest.approx(17.5)
+
+
+def test_faults_data_packaged():
+    from swsstudio.core.event_map import DEFAULT_FAULTS, faults_path
+    assert faults_path() is not None or DEFAULT_FAULTS.is_file() is False
+    if DEFAULT_FAULTS.is_file():
+        head = DEFAULT_FAULTS.read_text(encoding="utf-8")[:1]
+        assert head == ">"
+        assert DEFAULT_FAULTS.stat().st_size > 50_000
+
+
+@pytest.mark.skipif(find_gmt() is None, reason="本机没有 GMT")
+def test_render_with_fast_direction(tmp_path):
+    res = render_event_map(_rec(), tmp_path, all_stations=[("BAS", 25.118, 99.1466)],
+                           phi_deg=19.0, dt_s=0.055)
+    assert res.info["phi_deg"] == 19.0 and res.info["dt_s"] == pytest.approx(0.055)
+    assert res.info["faults"] is True
+    # 方向不同 ⇒ 缓存文件必须不同（不能复用旧图）
+    other = render_event_map(_rec(), tmp_path, all_stations=[("BAS", 25.118, 99.1466)],
+                             phi_deg=80.0, dt_s=0.055)
+    assert other.regional.name != res.regional.name

@@ -581,3 +581,15 @@ mfast_ab_measurements.tsv
 - `ui/mixins/measure.py`：判定筛选后显式选中“原下一条”；备注草稿按 record_id 保存。
 - `ui/main_window.py`：体检完成不自动切筛选/抢记录；分范围体检结果合并；`_active_scan` 记忆；
   `_orphan_threads` 参与关窗清理。
+
+### 3.21 v0.20：事件地图 v2（断层 + 快波方向）
+
+- `swsstudio/data/faults_yn.gmt` + `fault_labels_yn.txt`：CN-faults 裁剪到 97.55–99.50/23.91–26.00，
+  来自主项目 `results/azimuth_geometry/map_main/`；`faults_path()` 支持 `SWSSTUDIO_FAULTS` 覆盖。
+- `core/event_map.py::render_event_map(..., phi_deg, dt_s)`：在**事件位置**画轴向快波线
+  （`_fast_bar()` 按 km→经纬度换算端点；项目内已确认 GMT 6.7 的 `-Sv` 会退化成短线，不用它），
+  区域图半长 15 km、局部图 1.6 km；断层画两层（区域图带名、局部图不带名）。
+- 图内信息用 `gmt legend`（单框，ASCII；GMT 默认 ISO-8859-1，不能写中文/φ）。
+- 指北针 `_north_arrow()` 用线段 + 三角面绘制（不用 `-Sv`）。
+- 缓存键 = 坐标 + 台站集合 + φ/δt；换测量后重新出图。
+- `ui/mixins/map.py`：从 `best_mfast(rec)` 取 **生产表行**的 φ/δt 传入；状态栏同时显示 φ。
