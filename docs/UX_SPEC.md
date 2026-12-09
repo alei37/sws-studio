@@ -421,3 +421,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.34 v0.24.1（2026-12-09）
 
 - 事件图默认无地形（更干净、打开更快）；需要时勾「显示地形」。
+
+## 2.35 v0.24.2（2026-12-09）
+
+- `G` 打开即见全部事件（灰点），红星为当前事件；勾选后才只看筛选结果。

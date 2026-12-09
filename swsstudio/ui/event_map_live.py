@@ -26,7 +26,7 @@ from . import theme as T
 LOG = logging.getLogger("swsstudio.ui.event_map_live")
 
 _NOTE = (
-    "灰点=当前筛选内的事件　红星=当前事件　蓝色三角=当前台站　灰色三角=其他台站　"
+    "灰点=数据集中全部事件（可切换只看筛选结果）　红星=当前事件　蓝色三角=当前台站　灰色三角=其他台站　"
     "红色粗线=快波方向 φ（轴向）　红虚线框=右侧局部放大范围　深灰线=活动断层。"
     "底图默认留白；需要地形时勾选「显示地形」。"
 )
@@ -80,7 +80,7 @@ class LiveEventMapDialog(QDialog):
         row.button(QDialogButtonBox.Close).setText("关闭")
         row.rejected.connect(self.reject)
         self.only_filtered = QCheckBox("只显示当前筛选结果")
-        self.only_filtered.setChecked(True)
+        self.only_filtered.setChecked(False)   # 默认画**全部**事件；勾选后才只看筛选
         self.only_filtered.toggled.connect(lambda _: self._refresh_events())
         row.addButton(self.only_filtered, QDialogButtonBox.ActionRole)
         self.terrain_check = QCheckBox("显示地形")
@@ -180,8 +180,14 @@ class LiveEventMapDialog(QDialog):
             recs = [r for r in recs if r.id in self._visible_ids]
         pts = event_points(recs)
         arr = np.array([[p[0], p[1]] for p in pts]) if pts else np.empty((0, 2))
-        self._events_reg.set_offsets(arr)
-        self._events_loc.set_offsets(arr)
+        n = len(arr)
+        # 全量 8000+ 事件时缩小点，避免糊成一团
+        size = 6 if n > 2000 else (9 if n > 800 else 13)
+        alpha = 0.32 if n > 2000 else 0.55
+        for scatter in (self._events_reg, self._events_loc):
+            scatter.set_offsets(arr)
+            scatter.set_sizes([size])
+            scatter.set_alpha(alpha)
         self.canvas.draw_idle()
 
     def set_visible_ids(self, ids) -> None:

@@ -27,6 +27,9 @@ def test_live_map_gray_points_follow_filter(qtbot, demo_records, tmp_path):
                              cache_dir=str(tmp_path))
     qtbot.addWidget(dlg)
     dlg.show()
+    # 默认画全部事件；勾选后才只看筛选
+    assert len(dlg._events_reg.get_offsets()) == len(demo_records)
+    dlg.only_filtered.setChecked(True)
     assert len(dlg._events_reg.get_offsets()) == 3
     dlg.set_visible_ids([r.id for r in demo_records])
     assert len(dlg._events_reg.get_offsets()) == len(demo_records)

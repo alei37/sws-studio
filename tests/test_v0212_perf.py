@@ -663,6 +663,8 @@ def test_live_map_follows_filter_and_selection(win, qtbot):
     qtbot.waitUntil(lambda: getattr(win, "_event_map_dialog", None) is not None,
                     timeout=8000)
     dlg = win._event_map_dialog
+    assert len(dlg._events_reg.get_offsets()) == len(win.records)
+    dlg.only_filtered.setChecked(True)
     win.filter_edit.setText("BAS")
     win._apply_filter()
     qtbot.wait(50)

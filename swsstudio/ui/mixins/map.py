@@ -71,7 +71,7 @@ class MapMixin:
         dlg.finished.connect(lambda *_: self._forget_event_map(dlg))
         dlg.show()
         self.status_left.setText(
-            f"事件位置：{rec.station} {rec.event}（灰点 {len(ids)} 条，切记录自动跟随）")
+            f"事件位置：{rec.station} {rec.event}（全部 {len(self.records)} 条，切记录自动跟随）")
 
     def _forget_event_map(self, dlg) -> None:
         if getattr(self, "_event_map_dialog", None) is dlg:
