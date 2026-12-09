@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import os
 import shutil
@@ -23,18 +24,26 @@ from pathlib import Path
 
 from .models import Record
 
+LOG = logging.getLogger("swsstudio.event_map")
+
 PROJ = "-JM10c"
 
 #: 出图样式版本（改配色/字体/图层后 bump，旧缓存自然失效）
-STYLE_VERSION = "2"
+STYLE_VERSION = "3"
 
 #: 打包的断层数据（CN-faults 裁剪到滇西）；可用 SWSSTUDIO_FAULTS 覆盖
 _DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 DEFAULT_FAULTS = _DATA_DIR / "faults_yn.gmt"
 DEFAULT_FAULT_LABELS = _DATA_DIR / "fault_labels_yn.txt"
 
-#: 打包的 30″ 地形（SRTM/ETOPO 缓存，覆盖 97.4–99.4E / 23.9–26.1N）
+#: 打包的 30″ 地形（覆盖 97.4–99.4E / 23.9–26.1N），仅作兜底
 DEFAULT_TERRAIN = _DATA_DIR / "terrain_yn.nc"
+
+#: 主项目已下载的 3″ DEM（97–101E / 23–27N，45 MB）；优先使用，免去重新下载
+PROJECT_TERRAIN = Path("/home/ljl/dsh/dsh_workflow/plot/data/gmt/dem/tengchong_pre2022.tif")
+
+#: 研究区窗口（区域图不跑到 100°E 以东的空图幅）
+STUDY_BOX = (97.30, 99.70, 23.70, 26.20)
 
 #: 低对比灰度地形 CPT（0–3000 m 从白到浅灰，供 -C 使用）
 LIGHT_CPT = """-500 255 255 255 0 255 255 255
@@ -195,18 +204,24 @@ def _fault_labels() -> list[tuple[float, float, str]]:
 
 
 def terrain_path() -> Path | None:
-    """灰度地形网格：``SWSSTUDIO_TERRAIN`` 优先，其次仓内 30″ 缓存。"""
+    """灰度地形网格：环境变量 → 主项目 3″ DEM → 仓内 30″ 兜底。
+
+    3″ 那份是主项目 2026-12-06 为预 2022 图下载的（97–101E / 23–27N），
+    分辨率是 30″ 的 10 倍；不需要为本软件重新下载。
+    """
     v = os.environ.get("SWSSTUDIO_TERRAIN")
     if v and v.strip().lower() in ("off", "none", "0"):
         return None
     if v and Path(v).is_file():
         return Path(v)
+    if PROJECT_TERRAIN.is_file():
+        return PROJECT_TERRAIN
     return DEFAULT_TERRAIN if DEFAULT_TERRAIN.is_file() else None
 
 
-@lru_cache(maxsize=4)
-def _grid_box(path: str) -> tuple[float, float, float, float] | None:
-    """读网格覆盖范围（xmin, xmax, ymin, ymax）；失败返回 None。"""
+@lru_cache(maxsize=8)
+def _grid_info(path: str) -> tuple[float, float, float, float, float] | None:
+    """读网格覆盖与步长（xmin, xmax, ymin, ymax, dx）；失败返回 None。"""
     gmt = find_gmt()
     if not gmt or not Path(path).is_file():
         return None
@@ -222,9 +237,15 @@ def _grid_box(path: str) -> tuple[float, float, float, float] | None:
         return None
     try:
         # GMT 6.7 -C 输出：<file> xmin xmax ymin ymax zmin zmax dx dy nx ny ...
-        return (float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]))
-    except ValueError:
+        return (float(parts[1]), float(parts[2]), float(parts[3]),
+                float(parts[4]), abs(float(parts[7])))
+    except (IndexError, ValueError):
         return None
+
+
+def _grid_box(path: str) -> tuple[float, float, float, float] | None:
+    info = _grid_info(path)
+    return None if info is None else info[:4]
 
 
 def _fit_region(box, limit, *, keep_size: bool = True):
@@ -250,21 +271,66 @@ def _fit_region(box, limit, *, keep_size: bool = True):
     return (nx0, nx1, ny0, ny1)
 
 
+def _terrain_grid(cache_root: Path, gmt: str, env: dict) -> Path | None:
+    """把主项目的 3″ GeoTIFF 一次性转成研究区 NetCDF（~11 MB），之后直接读。
+
+    GMT 的 ``grdcut`` 对 TIFF 只能写图片格式（会丢成 0–255），所以先
+    ``grdconvert`` 成全幅 NC，再 ``grdcut``；产物放缓存目录，按源 mtime 失效。
+    """
+    src = terrain_path()
+    if src is None:
+        return None
+    if src.suffix.lower() not in (".tif", ".tiff"):
+        return src
+    out_dir = cache_root / "terrain"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = out_dir / "terrain_3s_yn.nc"
+    if dst.is_file() and dst.stat().st_mtime >= src.stat().st_mtime and dst.stat().st_size > 100_000:
+        return dst
+    full = out_dir / "full.tmp.nc"
+    tmp = out_dir / "terrain_3s_yn.tmp.nc"
+    try:
+        _run(gmt, ["grdconvert", str(src), str(full)], out_dir, env)
+        _run(gmt, ["grdcut", str(full),
+                   f"-R{STUDY_BOX[0]}/{STUDY_BOX[1]}/{STUDY_BOX[2]}/{STUDY_BOX[3]}",
+                   f"-G{tmp}"], out_dir, env)
+        os.replace(tmp, dst)
+    except MapError:
+        # 转换失败（磁盘满/GDAL 异常）⇒ 退回打包的 30″ 兜底，别让地图整体失败
+        LOG.warning("3″ 地形转换失败，退回打包 30″ 网格", exc_info=True)
+        return DEFAULT_TERRAIN if DEFAULT_TERRAIN.is_file() else None
+    finally:
+        for p in (full, tmp):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    if dst.is_file():
+        return dst
+    return DEFAULT_TERRAIN if DEFAULT_TERRAIN.is_file() else None
+
+
 def _draw_terrain(gmt: str, cwd: Path, env: dict, r: str, src: Path,
                   transp: int = 62) -> None:
-    """极简灰度晕渲：双三次加密 → 平滑 → NW 光照 → 浅灰 CPT + 60 % 透明。
+    """极简灰度晕渲：按源分辨率自适应平滑 → NW 光照 → 浅灰 CPT + 半透明。
 
-    30″ 网格直接晕渲会在局部图里露出一个个方块；先 grdsample 到 0.002°
-    （约 200 m）再高斯平滑，才能真正“柔和”。
+    3″（90 m）源只做 0.4 像元轻平滑，保留山脊细节；30″ 兜底源才加密到
+    0.002° 再高斯平滑（否则局部图会露方块）。先按图幅 ``grdcut``，不读整幅。
     """
-    dst = cwd / "dem.nc"
-    shutil.copy2(src, dst)
+    info = _grid_info(str(src))
+    dx = info[4] if info else 0.01
     (cwd / "light.cpt").write_text(LIGHT_CPT, encoding="ascii")
-    _run(gmt, ["grdsample", "dem.nc", "-I0.002", "-r", "-Gdem_f.nc"], cwd, env)
-    _run(gmt, ["grdfilter", "dem_f.nc", "-Fg1.5", "-D2", "-Gdem_s.nc"], cwd, env)
+    _run(gmt, ["grdcut", str(src), f"-R{r}", "-Gdem.nc"], cwd, env)
+    if dx >= 0.004:            # 30″：双三次加密到 ~200 m 再平滑
+        _run(gmt, ["grdsample", "dem.nc", "-I0.002", "-r", "-Gdem_f.nc"], cwd, env)
+        _run(gmt, ["grdfilter", "dem_f.nc", "-Fg1.5", "-D2", "-Gdem_s.nc"], cwd, env)
+    elif dx >= 0.0015:         # 6″：轻平滑
+        _run(gmt, ["grdfilter", "dem.nc", "-Fg1.0", "-D2", "-Gdem_s.nc"], cwd, env)
+    else:                      # 3″：0.8 像元轻平滑，保留山脊但不毛糙
+        _run(gmt, ["grdfilter", "dem.nc", "-Fg0.8", "-D2", "-Gdem_s.nc"], cwd, env)
     _run(gmt, ["grdgradient", "dem_s.nc", "-A315", "-Ne0.55", "-Gdem_i.nc"], cwd, env)
     _run(gmt, ["grdimage", "dem_s.nc", f"-R{r}", PROJ, "-Clight.cpt",
-               f"-Idem_i.nc", f"-t{transp}"], cwd, env)
+               "-Idem_i.nc", "-nb", f"-t{transp}"], cwd, env)
 
 
 def _fast_bar(lon: float, lat: float, phi: float, half_km: float) -> str:
@@ -476,11 +542,16 @@ def render_event_map(rec: Record, cache_dir: str | Path,
     info["faults"] = faults_path() is not None
     rlon0, rlon1, rlat0, rlat1, llon0, llon1, llat0, llat1 = _bounds(info)
 
-    terrain = terrain_path()
+    env = _gmt_env()
+    cache_root = Path(cache_dir).expanduser()
+    terrain = _terrain_grid(cache_root, gmt, env)
     tbox = _grid_box(str(terrain)) if terrain is not None else None
     info["terrain"] = False
     if tbox is not None:
-        reg = _fit_region((rlon0, rlon1, rlat0, rlat1), tbox)
+        # 先收进研究区窗口（保持 2.4° 视窗），再收进地形覆盖
+        reg = _fit_region((rlon0, rlon1, rlat0, rlat1), STUDY_BOX)
+        if reg is not None:
+            reg = _fit_region(reg, tbox)
         loc = _fit_region((llon0, llon1, llat0, llat1), tbox, keep_size=False)
         if reg is not None and loc is not None:
             rlon0, rlon1, rlat0, rlat1 = reg
@@ -491,7 +562,7 @@ def render_event_map(rec: Record, cache_dir: str | Path,
     else:
         terrain = None
 
-    out_dir = Path(cache_dir).expanduser() / "maps"
+    out_dir = cache_root / "maps"
     out_dir.mkdir(parents=True, exist_ok=True)
     key = "|".join(f"{v:.6f}" for v in (info["evla"], info["evlo"],
                                         info["stla"], info["stlo"],
@@ -522,11 +593,10 @@ def render_event_map(rec: Record, cache_dir: str | Path,
         local_facts.append(f"dt = {info['dt_s'] * 1000:.0f} ms")
 
     tmp = Path(tempfile.mkdtemp(prefix="sws_map_"))
-    env = _gmt_env()
     try:
         # ---------------- 区域图
         rbox = (rlon0, rlon1, rlat0, rlat1)
-        r = _base(gmt, tmp, env, "regional", rbox, "Regional", terrain)
+        r = _base(gmt, tmp, env, "regional", rbox, "Regional", terrain, 65)
         _draw_faults(gmt, tmp, env, r, rbox, labels=True, width="0.55p,#3f3f3f")
         _zoom_box(gmt, tmp, env, r, (llon0, llon1, llat0, llat1))
         pts = _station_points(rec, all_stations)
@@ -558,7 +628,7 @@ def render_event_map(rec: Record, cache_dir: str | Path,
 
         # ---------------- 局部图
         lbox = (llon0, llon1, llat0, llat1)
-        r = _base(gmt, tmp, env, "local", lbox, "Local", terrain, 70)
+        r = _base(gmt, tmp, env, "local", lbox, "Local", terrain, 74)
         _draw_faults(gmt, tmp, env, r, lbox, labels=False, width="0.7p,#3f3f3f")
         _plot(gmt, tmp, env, r, ["-W1.0p,#c0392b,3_2"],
               f"{info['stlo']:.6f} {info['stla']:.6f}\n"
@@ -577,16 +647,16 @@ def render_event_map(rec: Record, cache_dir: str | Path,
                    f"{info['stlo']:.6f} {info['stla']:.6f} {info['station']}",
                    color="#1b5fa8", size="9p", justify="CB", dy="0.32c")
         # 距离标签：沿垂直于测线的方向偏一点，避免压住红色虚线
-        mx = (info["evlo"] + info["stlo"]) / 2.0
-        my = (info["evla"] + info["stla"]) / 2.0
+        mx = info["evlo"] + 0.45 * (info["stlo"] - info["evlo"])
+        my = info["evla"] + 0.45 * (info["stla"] - info["evla"])
         ddx = info["stlo"] - info["evlo"]
         ddy = info["stla"] - info["evla"]
         norm = max(1e-9, math.hypot(ddx, ddy))
-        off = 0.05
+        off = 0.10
         mx += (-ddy / norm) * off * (llon1 - llon0)
         my += (ddx / norm) * off * (llat1 - llat0)
         _run(gmt, ["text", f"-R{r}", PROJ, "-F+f7.5p,Helvetica,#a93226+jCM",
-                   "-Gwhite@40"],
+                   "-Gwhite@55"],
              cwd=tmp, env=env,
              data=f"{mx:.6f} {my:.6f} {info['dist_km']:.1f} km")
         _info_box(gmt, tmp, env, r, local_facts, (llon0, llat1))

@@ -377,13 +377,17 @@ v0.12 的 code review 留了三件事，这版做完：
 
 | 改动 | 做法 |
 |---|---|
-| **极简灰度地形** | 30″ 网格先 `grdsample` 到 0.002° → `grdfilter -Fg1.5` 平滑 → `grdgradient -A315 -Ne0.55`（NW 光照）→ 浅灰 CPT + 62 % 透明；局部图 70 %。超出网格覆盖时自动退回纯色底 |
+| **极简灰度地形** | 优先用主项目已下载的 **3″ DEM**（`plot/data/gmt/dem/tengchong_pre2022.tif`，97–101E/23–27N，45 MB，免重新下载）：首次转成研究区 NC 缓存（11 MB），`grdcut` 图幅 → `grdfilter -Fg0.8` → `grdgradient -A315 -Ne0.55`（NW 光照）→ 浅灰 CPT + 62/72 % 透明；找不到 3″ 时退回打包的 30″ 网格（自动加密到 0.002°） |
 | **区域—局部联动框** | Regional 图上用白色描边 + 深红虚线画出 Local 的经纬度范围 |
 | **清理标注** | 去掉 Regional 左上参数框；Local 只留 `phi` / `dt` 两行，半透明白底、窄边距 |
 | **图层层级** | 河流 `0.14p` 淡蓝 @55 透明；国界浅灰虚线；断层深灰实线 `0.55p`；断层名改**白色 halo**（不再用白矩形底） |
 | **前景符号** | 事件星/台站三角加黑描边；快波红线加白色外描边；事件与台站名带 halo |
 | **标注避让** | Local 的 `18.8 km` 沿测线法向偏移 + 半透明白底；Regional 的 EVENT 标签按边距自动选边 |
 | **比例尺/指北针** | 自绘比例尺（半透明白底 + 黑白双段 + 0/km）；指北针线宽 0.8p、字号 7.5p；统一 Helvetica 字号层级 |
+
+> 地形来源：3″ DEM 是主项目 2026-12-06 为预 2022 图下载的，**不用再下一遍**；
+> 首次打开地图时转成 `~/.cache/swsstudio/terrain/terrain_3s_yn.nc`（约 11 MB），之后秒开。
+> 换数据：`SWSSTUDIO_TERRAIN=/path/to/dem.tif`；关闭：`SWSSTUDIO_TERRAIN=off`。
 
 ## 4. 交互（实际快捷键）
 
@@ -737,4 +741,4 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.21.0（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）
+**版本**：v0.21.1（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）

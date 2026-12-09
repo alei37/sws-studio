@@ -610,3 +610,16 @@ mfast_ab_measurements.tsv
 - `_halo_text()`：先画大 1.6p 的白字再画正文（事件/台站/断层名）；`_draw_faults` 标签也用 halo。
 - `_info_box()` 只在局部图用：`-F+gwhite@35+p0.4p,#b8b8b8+c0.05c`，两行 `phi`/`dt`。
 - 缓存键加 `s{STYLE_VERSION}`，改样式不用手删缓存。
+
+### 3.23 v0.21.1：地形换用主项目 3″ DEM
+
+- `PROJECT_TERRAIN = /home/ljl/dsh/dsh_workflow/plot/data/gmt/dem/tengchong_pre2022.tif`
+  （97–101E / 23–27N，3″/90 m，45 MB；主项目 2026-12-06 为预 2022 图下载）。
+- `terrain_path()` 顺序：`SWSSTUDIO_TERRAIN` → 3″ TIFF → 仓内 30″ `terrain_yn.nc`；`off` 关闭。
+- `_terrain_grid()`：GMT 的 `grdcut` 对 TIFF 只能写图片（会掉成 0–255），所以先 `grdconvert`
+  成临时 NC，再 `grdcut` 到 `STUDY_BOX`（97.3–99.7/23.7–26.2），缓存
+  `~/.cache/swsstudio/terrain/terrain_3s_yn.nc`（11 MB，按源 mtime 失效）；失败退回 30″。
+- `_draw_terrain()`：`grdcut` 图幅 → 按源步长自适应：3″ 用 `-Fg0.8`，6″ 用 `-Fg1.0`，
+  30″ 才 `grdsample -I0.002` + `-Fg1.5`；再 `grdgradient -A315 -Ne0.55`、
+  `grdimage -Clight.cpt -I... -nb -t62`（局部 72）。
+- `STYLE_VERSION=3`；`STUDY_BOX` 把区域图限制在研究区，不再跑到 100°E 以东。
