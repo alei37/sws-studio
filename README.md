@@ -440,6 +440,11 @@ v0.12 的 code review 留了三件事，这版做完：
 - 切回本会话已测过、且带 `fast` 波形的记录时，不再重复触发自动 EV。
 - 无 GMT 环境优先报「事件/台站坐标缺失」，而不是「找不到 GMT」。
 
+### 3.25 v0.22.4：两处三行小修（2026-12-09）
+
+- 切主题不再崩：`LinearRegionItem` 没有 `setPen`，改为遍历 `reg.lines` 改画笔。
+- `_history_built` 改为有界 LRU（64），`_cache_clear()` 一并清空，长时间连续浏览不涨内存。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -792,6 +797,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.22.3（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.22.4（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

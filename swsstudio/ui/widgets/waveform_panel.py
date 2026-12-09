@@ -198,7 +198,9 @@ class WaveformPanel(QWidget):
             line.setPen(pg.mkPen(T.ACCENT, width=1))
         for reg in getattr(self, "_mfast_pool", []):
             reg.setBrush(pg.mkBrush(*_rgb(T.WARN), 26))
-            reg.setPen(pg.mkPen(T.WARN, width=1, style=Qt.DotLine))
+            # LinearRegionItem 没有 setPen：逐条改它内部的线
+            for line in getattr(reg, "lines", []):
+                line.setPen(pg.mkPen(T.WARN, width=1, style=Qt.DotLine))
         for key, color in (("a", T.COLOR_FAST), ("b", T.COLOR_SLOW)):
             for line in self._anno_lines.get(key, []):
                 line.setPen(pg.mkPen(color, width=1.6))

@@ -407,3 +407,8 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 - 切记录更快：滤波系数缓存、预取预滤波、波形先定轴再灌数据、结果页按 Tab 懒渲染。
 - 历史 MFAST 目录/解析结果缓存，首次读某台站后不再反复扫盘。
 - 已测过且带波形的记录切回时不重复跑 EV。
+
+## 2.32 v0.22.4（2026-12-09）
+
+- 看过历史 MFAST 窗后切主题不再 `AttributeError` 崩溃。
+- 历史测量对象缓存有界（64 条），重扫即清。

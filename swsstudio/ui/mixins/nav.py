@@ -146,6 +146,9 @@ class NavMixin:
         cache = getattr(self, "_cache", None)
         if cache is not None:
             cache.clear()
+        built = getattr(self, "_history_built", None)
+        if built is not None:
+            built.clear()
         self._stop_prefetch()
         if getattr(self, "_nav_timer", None) is not None:
             self._nav_timer.stop()

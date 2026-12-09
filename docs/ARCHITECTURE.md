@@ -680,3 +680,8 @@ mfast_ab_measurements.tsv
   `find_rows` 先按台站列目录再按 event 前缀筛，不再 `glob`。
 - `ui/mixins/nav.py`：无历史时若 `saved` 已有 `artifacts["fast"]` 则跳过自动 EV。
 - `core/event_map.py`：`_event_info(rec)` 先于 `find_gmt()`。
+
+### 3.28 v0.22.4：小修
+
+- `WaveformPanel.restyle()`：`_mfast_pool` 的 `LinearRegionItem` 用 `reg.lines` 逐条 `setPen`。
+- `MeasureMixin._history_built` 改用 `_Lru(64)`；`NavMixin._cache_clear()` 同时 `clear()`。

@@ -635,3 +635,23 @@ def test_missing_coordinates_reported_without_gmt(monkeypatch):
                                     "evla": -12345, "evlo": -12345,
                                     "stla": 25.0, "stlo": 98.0}),
                          "/tmp/sws_map_test")
+
+
+def test_restyle_after_mfast_windows_does_not_raise(qtbot):
+    from swsstudio.ui.widgets.waveform_panel import WaveformPanel
+
+    p = WaveformPanel()
+    qtbot.addWidget(p)
+    p.set_mfast_windows([{"wbeg": 1.0, "wend": 2.0, "band_lo": 1.0, "band_hi": 8.0}])
+    p.restyle()          # 回归：LinearRegionItem 没有 setPen
+    assert p._mfast_pool
+
+
+def test_cache_clear_empties_history_built(win, qtbot):
+    from swsstudio.ui.record_cache import _Lru
+
+    built = _Lru(4)
+    built.put("x", ["m"])
+    win._history_built = built
+    win._cache_clear()
+    assert len(built) == 0
