@@ -695,3 +695,8 @@ mfast_ab_measurements.tsv
 - `ui/mixins/map.py`：`show_event_map` 直接建交互窗；`_event_map_follow`（切记录）与
   `_event_map_sync_visible`（筛选）由 `nav._run_post_select` / `records._apply_filter` 调用。
 - `core/event_map.py::render_event_map`（GMT）保留，仅测试/出版图使用。
+
+### 3.30 v0.24.1：事件图默认留白
+
+- `LiveEventMapDialog`：`terrain_check` 默认关；`_apply_terrain()` 按需增删 `imshow` 底图；
+  默认浅色网格 + 断层/台站/事件。打开不再等 GMT。

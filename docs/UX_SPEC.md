@@ -417,3 +417,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 
 - `G` 打开交互事件图：灰点看全局、红星看当前；切记录/改筛选实时跟随。
 - 打开约 0.6 s（底图缓存后），切事件约 50–80 ms；不再每次等 GMT。
+
+## 2.34 v0.24.1（2026-12-09）
+
+- 事件图默认无地形（更干净、打开更快）；需要时勾「显示地形」。

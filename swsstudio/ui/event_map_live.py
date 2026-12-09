@@ -27,8 +27,8 @@ LOG = logging.getLogger("swsstudio.ui.event_map_live")
 
 _NOTE = (
     "灰点=当前筛选内的事件　红星=当前事件　蓝色三角=当前台站　灰色三角=其他台站　"
-    "红色粗线=快波方向 φ（轴向）　红虚线框=右侧局部放大范围　"
-    "深灰线=活动断层　灰度底图=GMT 6.7 渲染的地形（缓存一次，切事件不再重画）。"
+    "红色粗线=快波方向 φ（轴向）　红虚线框=右侧局部放大范围　深灰线=活动断层。"
+    "底图默认留白；需要地形时勾选「显示地形」。"
 )
 
 
@@ -62,7 +62,7 @@ class LiveEventMapDialog(QDialog):
         self.ax_reg = self.fig.add_axes([0.05, 0.08, 0.55, 0.86])
         self.ax_loc = self.fig.add_axes([0.66, 0.08, 0.32, 0.86])
         for ax in (self.ax_reg, self.ax_loc):
-            ax.set_facecolor("#e9e9e9")
+            ax.set_facecolor("#f7f6f2")
             ax.tick_params(labelsize=8, colors="#555")
             for sp in ax.spines.values():
                 sp.set_color("#999")
@@ -83,6 +83,10 @@ class LiveEventMapDialog(QDialog):
         self.only_filtered.setChecked(True)
         self.only_filtered.toggled.connect(lambda _: self._refresh_events())
         row.addButton(self.only_filtered, QDialogButtonBox.ActionRole)
+        self.terrain_check = QCheckBox("显示地形")
+        self.terrain_check.setChecked(False)
+        self.terrain_check.toggled.connect(lambda _: self._apply_terrain())
+        row.addButton(self.terrain_check, QDialogButtonBox.ActionRole)
         self.save_btn = QPushButton("保存当前图…", self)
         self.save_btn.clicked.connect(self._save)
         row.addButton(self.save_btn, QDialogButtonBox.ActionRole)
@@ -95,24 +99,12 @@ class LiveEventMapDialog(QDialog):
     # ------------------------------------------------------------------
     def _build_base(self) -> None:
         x0, x1, y0, y1 = self._bounds
-        try:
-            p = terrain_png(Path(self._cache_root), self._bounds)
-            if p is not None:
-                self._bg_path = p
-                img = imread(str(p))
-                # 3543² 原图在 1240×760 画布上每次重采样要 1–2 s；先降采样到 ~1200 px
-                step = max(1, int(np.ceil(max(img.shape[:2]) / 1200)))
-                self._bg = img[::step, ::step]
-        except Exception:  # noqa: BLE001
-            LOG.exception("读取地图底图失败")
+        self._bg_artists: list = []
         for ax in (self.ax_reg, self.ax_loc):
-            if self._bg is not None:
-                ax.imshow(self._bg, extent=(x0, x1, y0, y1), origin="upper",
-                          cmap="gray", aspect="auto", interpolation="nearest",
-                          zorder=0)
             ax.set_xlim(x0, x1)
             ax.set_ylim(y0, y1)
             ax.set_aspect(1.0 / max(0.2, np.cos(np.deg2rad((y0 + y1) / 2.0))))
+            ax.grid(True, ls=":", color="#cfcac0", lw=0.5, zorder=1)
         self.ax_reg.set_xlabel("Longitude (°E)", fontsize=8)
         self.ax_reg.set_ylabel("Latitude (°N)", fontsize=8)
         self.ax_loc.set_xlabel("Longitude (°E)", fontsize=8)
@@ -150,6 +142,36 @@ class LiveEventMapDialog(QDialog):
         self._zoom = Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False,
                                ec="#d62728", ls="--", lw=1.0, zorder=5)
         self.ax_reg.add_patch(self._zoom)
+
+    # ------------------------------------------------------------------
+    def _apply_terrain(self) -> None:
+        """按勾选状态加/去灰度地形底图（默认关，避免 30″ 放大后糊）。"""
+        for art in getattr(self, "_bg_artists", []):
+            try:
+                art.remove()
+            except Exception:  # noqa: BLE001
+                pass
+        self._bg_artists = []
+        if not self.terrain_check.isChecked():
+            self.canvas.draw_idle()
+            return
+        try:
+            p = terrain_png(Path(self._cache_root), self._bounds)
+            if p is None:
+                self.terrain_check.setChecked(False)
+                return
+            self._bg_path = p
+            img = imread(str(p))
+            step = max(1, int(np.ceil(max(img.shape[:2]) / 1200)))
+            bg = img[::step, ::step]
+            x0, x1, y0, y1 = self._bounds
+            for ax in (self.ax_reg, self.ax_loc):
+                self._bg_artists.append(ax.imshow(
+                    bg, extent=(x0, x1, y0, y1), origin="upper", cmap="gray",
+                    aspect="auto", interpolation="bilinear", zorder=0))
+        except Exception:  # noqa: BLE001
+            LOG.exception("读取地图底图失败")
+        self.canvas.draw_idle()
 
     # ------------------------------------------------------------------
     def _refresh_events(self) -> None:

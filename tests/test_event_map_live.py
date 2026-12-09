@@ -51,3 +51,16 @@ def test_live_map_selected_star_moves(qtbot, demo_records, tmp_path):
     assert off[0][1] == pytest.approx(float(meta["evla"]))
     assert demo_records[1].event in dlg.windowTitle()
     dlg.close()
+
+
+def test_live_map_terrain_off_by_default(qtbot, demo_records, tmp_path):
+    from swsstudio.ui.event_map_live import LiveEventMapDialog
+
+    dlg = LiveEventMapDialog(None, records=demo_records,
+                             visible_ids=[r.id for r in demo_records],
+                             current=demo_records[0], stations=_stations(demo_records),
+                             cache_dir=str(tmp_path))
+    qtbot.addWidget(dlg)
+    assert dlg.terrain_check.isChecked() is False
+    assert dlg._bg_artists == []
+    dlg.close()
