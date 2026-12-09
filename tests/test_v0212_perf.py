@@ -275,3 +275,17 @@ def test_config_workplace_roundtrip(tmp_path):
     loaded = AppConfig.load(tmp_path / "config.json")
     assert loaded.splitter_sizes == [500, 900]
     assert loaded.last_record_id == "real|p1+2|BAS|x"
+
+
+def test_ctrl_z_undo_decision_gui(win, qtbot):
+    qtbot.waitUntil(lambda: win.current is not None and win.current_wf is not None,
+                    timeout=8000)
+    rid = win.current.id
+    win.set_decision("pass")
+    assert win.reviews.get(rid) is not None
+    win.table.setFocus()
+    ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Z,
+                   Qt.KeyboardModifier.ControlModifier)
+    assert win._handle_key_event(win, ev) is True
+    assert win.reviews.get(rid) is None
+    assert "撤销" in win.status_left.text()

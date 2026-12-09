@@ -458,6 +458,7 @@ class MeasureMixin:
             QMessageBox.warning(self, "保存失败", str(exc))
             return
         self.reviews[rec.id] = review
+        self._last_decision_id = rec.id
         drafts = getattr(self, "_comment_drafts", None)
         if drafts:
             drafts.pop(rec.id, None)     # 已随判定写库，草稿作废
@@ -491,6 +492,10 @@ class MeasureMixin:
         if rec is None:
             self.status_left.setText("先选择一条记录")
             return
+        # 判定后自动跳下一条时，Ctrl+Z 要撤销**刚才那条**，不是当前这条
+        last_id = getattr(self, "_last_decision_id", None)
+        if last_id and last_id != rec.id and self.reviews.get(last_id):
+            rec = self.rec_by_id.get(last_id) or rec
         try:
             prev = self.store.undo_review(rec.id)
         except Exception as exc:  # noqa: BLE001
@@ -512,6 +517,7 @@ class MeasureMixin:
         drafts = getattr(self, "_comment_drafts", None)
         if drafts:
             drafts.pop(rec.id, None)
+        self._last_decision_id = None
         self._update_row_decision(rec.id)
         self._refresh_stats()
         self.goto_record(rec.id)
