@@ -87,7 +87,10 @@ class NavMixin:
                 self._show_measurements(saved)
             else:
                 self.result_panel.clear()
-            self._schedule_auto_measure(delay_ms=0)
+            has_wave = any((m.artifacts or {}).get("fast") is not None
+                           for m in (saved or ()))
+            if not has_wave:
+                self._schedule_auto_measure(delay_ms=0)
         self._schedule_check()
         self._start_prefetch(rec)
 
@@ -114,8 +117,11 @@ class NavMixin:
         # 父对象挂 QApplication：预取线程可能在关窗瞬间还在读 SAC，
         # parent 是窗口时窗口析构会把运行中的 QThread 一起删掉
         app = QApplication.instance()
+        band = None
+        if getattr(self, "filtered_check", None) is not None                 and self.filtered_check.isChecked():
+            band = self._current_band()
         th = PrefetchThread(cache, targets, getattr(self.cfg, "mfast_root", None),
-                            parent=app)
+                            parent=app, band=band)
         th.setObjectName("PrefetchThread")
         th.finished.connect(th.deleteLater)
         self._prefetch_thread = th

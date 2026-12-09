@@ -580,10 +580,11 @@ def render_event_map(rec: Record, cache_dir: str | Path,
     给了 phi 就在**事件位置**画双端快波方位线（红色），并在局部图内标注；
     地图缓存键包含 phi/dt 与地形开关，改测量/换底图后不会复用旧图。
     """
+    # 先校验记录坐标：无 GMT 的机器上也应优先报「缺坐标」而不是「找不到 GMT」
+    info = _event_info(rec)
     gmt = find_gmt()
     if not gmt:
         raise MapError("找不到 GMT 可执行文件（可设 SWSSTUDIO_GMT）")
-    info = _event_info(rec)
     info["time_basis"] = "文件时基（2023+ 各期时基约定见项目文档，勿直接当真 UTC）"
     info["phi_deg"] = None if phi_deg is None else float(phi_deg)
     info["dt_s"] = None if dt_s is None else abs(float(dt_s))

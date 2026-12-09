@@ -427,6 +427,19 @@ v0.12 的 code review 留了三件事，这版做完：
 - 切到无内存测量的记录时，从 SQLite 恢复最近一次测量摘要（无 artifacts），
   自动 EV 预览与历史 MFAST `.res` 回放不受影响。
 
+### 3.24 v0.22.3：极限提速（2026-12-09）
+
+- Butterworth SOS 系数 `lru_cache(64)`（按 band/fs/order 取整），不再每条记录重复 `zpk2sos`。
+- 预取线程可带 `band`，顺手把滤波后波形写进 `RecordCache.filtered`；主线程切过去 0 ms 命中。
+- `WaveformPanel`：三幅图 `disableAutoRange()`、曲线 `antialias=False`、更新包在
+  `setUpdatesEnabled(False)` 里，且先 `setXRange` 再 `setData`，避免 `clipToView` 按旧轴白算。
+- `ResultPanel` 按 Tab 懒渲染：`_active_measurement` + `_dirty_tabs`，只画当前可见页；
+  失败/空测量仍立即清曲线。
+- 历史 MFAST：目录 `*.res` 列表按目录 mtime 缓存、解析结果按 (path,event,mtime,size) 缓存、
+  构建好的 Measurement 按记录缓存；`find_rows` 不再每次 `glob`。
+- 切回本会话已测过、且带 `fast` 波形的记录时，不再重复触发自动 EV。
+- 无 GMT 环境优先报「事件/台站坐标缺失」，而不是「找不到 GMT」。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -779,6 +792,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.22.2（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.22.3（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

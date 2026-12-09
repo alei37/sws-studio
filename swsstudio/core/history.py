@@ -23,7 +23,7 @@
 """
 from __future__ import annotations
 
-import glob
+import functools
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -51,6 +51,25 @@ def station_dir(mfast_root: str | Path, lineage: str | None, station: str) -> Pa
     return Path(mfast_root).expanduser() / lineage_dir_name(lineage) / station
 
 
+@functools.lru_cache(maxsize=256)
+def _listing(directory: str, mtime_ns: int) -> tuple[str, ...]:
+    """按目录 mtime 缓存的 ``*.res`` 列表（同一台站只扫一次盘）。"""
+    return tuple(sorted(str(p) for p in Path(directory).glob("*.res")))
+
+
+def _res_files(d: Path) -> list[Path]:
+    try:
+        mtime = d.stat().st_mtime_ns
+    except OSError:
+        return []
+    return [Path(p) for p in _listing(str(d), mtime)]
+
+
+@functools.lru_cache(maxsize=1024)
+def _parsed_cached(path: str, event: str, mtime_ns: int, size: int) -> tuple[dict, ...]:
+    return tuple(_parse_res_file(Path(path), event, Path(path).parent.parent.name))
+
+
 def find_rows(mfast_root: str | Path, lineage: str | None, station: str,
               event: str) -> list[dict]:
     """找该记录的 MFAST ``.res`` 并解析（只读盘上结果，不重跑）。
@@ -70,12 +89,17 @@ def find_rows(mfast_root: str | Path, lineage: str | None, station: str,
     for d in roots:
         if not d.is_dir():
             continue
-        files = sorted(glob.glob(str(d / f"{event}*.res")))
+        files = [p for p in _res_files(d) if p.name.startswith(event)]
         if not files:
             continue
         rows = []
         for path in files:
-            rows.extend(_parse_res_file(Path(path), event, d.parent.name))
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            rows.extend(dict(r) for r in _parsed_cached(
+                str(path), event, st.st_mtime_ns, st.st_size))
         if rows:
             return rows
     return []

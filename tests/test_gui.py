@@ -42,7 +42,8 @@ def test_auto_ev_measurement_populates_panel(win, qtbot):
     rows = win._latest_by_record.get(win.current.id, [])
     assert rows and rows[0].engine == "ev_fast"
     assert 0 <= rows[0].phi_deg < 180
-    # 面板曲线有数据（快慢波）
+    # 面板曲线有数据（快慢波）：v0.22.3 起按 Tab 懒渲染，先切到该页
+    win.result_panel.tabs.setCurrentIndex(win.result_panel._fs_tab_index)
     data = win.result_panel.fast_curve.getData()[1]
     assert data is not None and len(data) > 10
 
@@ -218,7 +219,8 @@ def test_switch_record_during_measurement_still_measures_new_record(win, qtbot, 
     rows = win._latest_by_record[target_id]
     assert rows
     assert any(m.is_ok for m in rows)
-    # 快慢波曲线必须有数据（右侧「快慢波」页签）
+    # 快慢波曲线必须有数据（右侧「快慢波」页签；懒渲染需先切页）
+    win.result_panel.tabs.setCurrentIndex(win.result_panel._fs_tab_index)
     data = win.result_panel.fast_curve.getData()[1]
     assert data is not None and len(data) > 10
 

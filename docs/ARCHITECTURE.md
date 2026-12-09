@@ -665,3 +665,18 @@ mfast_ab_measurements.tsv
 - `ui/mixins/measure.py::_restore_measurements`：从 `ReviewStore.latest_measurements`
   还原摘要 `Measurement`（artifacts 为空），`nav._run_post_select` 在无历史时先内存、
   再 SQLite、最后空态，并照常排队自动 EV。
+
+### 3.27 v0.22.3：极限提速
+
+- `core/preprocess.py`：`_butter_sos(f_lo,f_hi,fs,order)` `lru_cache(64)`；`butter_bandpass`
+  用 `round(fmin,4), round(fmax,4), round(fs,2)` 作键。
+- `ui/prefetch.py`：`PrefetchThread(..., band=)`，取到 wf 后补 `cache.put_filtered((id,band,True))`。
+- `ui/widgets/waveform_panel.py`：`disableAutoRange`、`antialias=False`、
+  `setUpdatesEnabled(False)` 包裹、先 `setXRange` 再 `setData`；MFAST 窗用
+  `_mfast_pool` 复用 `LinearRegionItem`。
+- `ui/widgets/result_panel.py`：`_active_measurement` / `_dirty_tabs` / `_render_tab`，
+  当前 Tab 立即渲染，其余切页再算。
+- `core/history.py`：`_listing(dir,mtime)` + `_parsed_cached(path,event,mtime,size)`；
+  `find_rows` 先按台站列目录再按 event 前缀筛，不再 `glob`。
+- `ui/mixins/nav.py`：无历史时若 `saved` 已有 `artifacts["fast"]` 则跳过自动 EV。
+- `core/event_map.py`：`_event_info(rec)` 先于 `find_gmt()`。

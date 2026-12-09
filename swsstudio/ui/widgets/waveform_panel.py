@@ -65,6 +65,7 @@ class WaveformPanel(QWidget):
         colors = {"e": T.COLOR_E, "n": T.COLOR_N, "z": T.COLOR_Z}
         for i, comp in enumerate(("e", "n", "z")):
             p = self.glw.addPlot(row=i, col=0)
+            p.disableAutoRange()          # 每次都显式 setXRange/setYRange，省掉包围盒重算
             p.showGrid(x=True, y=True, alpha=0.12)
             p.setMenuEnabled(False)
             p.setLabel("bottom", "time (s)", **({"color": T.FG_DIM} if i == 2 else {}))
@@ -79,7 +80,7 @@ class WaveformPanel(QWidget):
             self.plots[comp] = p
             self.curves[comp] = p.plot(
                 [], [], pen=pg.mkPen(colors[comp], width=1.0),
-                clipToView=True, autoDownsample=True)
+                clipToView=True, autoDownsample=True, antialias=False)
             self.curves[comp].setClipToView(True)
             self.curves[comp].setDownsampling(auto=True, method="peak")
             s_line = pg.InfiniteLine(angle=90, movable=False,
@@ -128,6 +129,7 @@ class WaveformPanel(QWidget):
 
         # MFAST 自选窗（每个滤波带一条半透明带）：用来核对 MFAST 到底测了哪一段
         self._mfast_windows: list = []
+        self._mfast_pool: list = []
 
         # 双击设窗：左键双击 = 把窗起点/终点挪到点击处（离得近的那个边）；
         #            Shift+双击 = 强制设窗终点；Ctrl+双击 = 强制设窗起点。
@@ -141,7 +143,10 @@ class WaveformPanel(QWidget):
     # ------------------------------------------------------------------
     def set_mfast_windows(self, windows) -> None:
         """画 MFAST 自己选的窗（``[{wbeg, wend, band_lo, band_hi, phi, dt_s}]``）。"""
-        self.clear_mfast_windows()
+        # 复用 LinearRegionItem 池：切记录时只改 values/显隐，不反复 add/remove
+        for reg in self._mfast_windows:
+            reg.hide()
+        self._mfast_windows.clear()
         for w in windows or []:
             try:
                 beg, end = float(w["wbeg"]), float(w["wend"])
@@ -149,21 +154,24 @@ class WaveformPanel(QWidget):
                 continue
             if not (end > beg):
                 continue
-            reg = pg.LinearRegionItem(values=(beg, end), movable=False,
-                                      brush=pg.mkBrush(*_rgb(T.WARN), 26),
-                                      pen=pg.mkPen(T.WARN, width=1, style=Qt.DotLine))
-            reg.setZValue(4)
-            self.plots["e"].addItem(reg)
+            if len(self._mfast_windows) < len(self._mfast_pool):
+                reg = self._mfast_pool[len(self._mfast_windows)]
+            else:
+                reg = pg.LinearRegionItem(values=(beg, end), movable=False,
+                                          brush=pg.mkBrush(*_rgb(T.WARN), 26),
+                                          pen=pg.mkPen(T.WARN, width=1, style=Qt.DotLine))
+                reg.setZValue(4)
+                self.plots["e"].addItem(reg)
+                self._mfast_pool.append(reg)
+            reg.setRegion((beg, end))
+            reg.show()
             self._mfast_windows.append(reg)
         if self._mfast_windows:
             self.plots["e"].setLabel("top", "橙色虚线带 = MFAST 自选窗", color=T.WARN, size="9pt")
 
     def clear_mfast_windows(self) -> None:
         for reg in self._mfast_windows:
-            try:
-                self.plots["e"].removeItem(reg)
-            except Exception:  # noqa: BLE001
-                pass
+            reg.hide()
         self._mfast_windows.clear()
         self.plots["e"].setLabel("top", "")
 
@@ -188,6 +196,9 @@ class WaveformPanel(QWidget):
             line.setPen(pg.mkPen(T.GRID, width=1, style=Qt.DotLine))
         for line in getattr(self.region, "lines", []):
             line.setPen(pg.mkPen(T.ACCENT, width=1))
+        for reg in getattr(self, "_mfast_pool", []):
+            reg.setBrush(pg.mkBrush(*_rgb(T.WARN), 26))
+            reg.setPen(pg.mkPen(T.WARN, width=1, style=Qt.DotLine))
         for key, color in (("a", T.COLOR_FAST), ("b", T.COLOR_SLOW)):
             for line in self._anno_lines.get(key, []):
                 line.setPen(pg.mkPen(color, width=1.6))
@@ -288,25 +299,31 @@ class WaveformPanel(QWidget):
         self._wf = wf
         self._s_pick = s_pick
         t = wf.t
-        for comp, arr in (("e", wf.e), ("n", wf.n), ("z", wf.z)):
-            p = self.plots[comp]
-            self.curves[comp].setData(t, arr)
-            p.setYRange(float(np.min(arr)), float(np.max(arr)), padding=0.06)
-        # 时间范围：S 前后取合适窗口
+        # 时间范围先定：clipToView/autoDownsample 按旧时间轴算一遍再改范围等于白算
         dur = float(t[-1]) if len(t) else 0.0
         s = s_pick if (s_pick is not None and 0 <= s_pick <= dur) else dur * 0.2
         x0 = max(0.0, s - 5.0)
         x1 = min(dur, s + 9.0)
-        self.plots["e"].setXRange(x0, x1, padding=0)
-        for line in self.s_lines:
-            line.setPos(s if s_pick is not None else 0.0)
-            line.setVisible(s_pick is not None)
-        for line in self.t0_lines:
-            line.setPos(float(wf.t0))
-        if window is None:
-            # 兜底默认窗与 config 一致：S−0.5 … S+0.9（1.4 s）
-            window = (max(0.0, s - 0.5), min(dur, s + 0.9))
-        self.set_window(*window)
+        self.glw.setUpdatesEnabled(False)
+        try:
+            self.plots["e"].setXRange(x0, x1, padding=0, update=False)
+            for comp, arr in (("e", wf.e), ("n", wf.n), ("z", wf.z)):
+                p = self.plots[comp]
+                self.curves[comp].setData(t, arr)
+                p.setYRange(float(np.min(arr)), float(np.max(arr)),
+                            padding=0.06, update=False)
+            for line in self.s_lines:
+                line.setPos(s if s_pick is not None else 0.0)
+                line.setVisible(s_pick is not None)
+            for line in self.t0_lines:
+                line.setPos(float(wf.t0))
+            if window is None:
+                # 兜底默认窗与 config 一致：S−0.5 … S+0.9（1.4 s）
+                window = (max(0.0, s - 0.5), min(dur, s + 0.9))
+            self.set_window(*window)
+            self.glw.update()          # 三幅图合并成一次重算/重绘
+        finally:
+            self.glw.setUpdatesEnabled(True)
 
     def set_window(self, start: float, end: float) -> None:
         if self._wf is None:

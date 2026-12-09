@@ -102,7 +102,13 @@ class MeasureMixin:
                     cache.put_history(key, rows)
             if not rows:
                 return 0
-            hist = build_history(wf, rows, prod_row=self.best_mfast(rec))
+            built = getattr(self, "_history_built", None)
+            if built is None:
+                built = self._history_built = {}
+            hist = built.get(rec.id)
+            if hist is None:
+                hist = build_history(wf, rows, prod_row=self.best_mfast(rec))
+                built[rec.id] = hist
         except Exception:  # noqa: BLE001 — 历史结果读失败不该挡住看图
             LOG.exception("读取历史 MFAST 结果失败：%s", rec.event)
             return 0

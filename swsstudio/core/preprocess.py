@@ -1,6 +1,8 @@
 """预处理：去趋势、带通、锥化、信噪比与线性度。"""
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
@@ -19,6 +21,13 @@ def taper(n: int, frac: float = 0.05) -> np.ndarray:
     return w
 
 
+@functools.lru_cache(maxsize=64)
+def _butter_sos(f_lo: float, f_hi: float, fs: float, order: int):
+    """缓存 Butterworth SOS 系数（同一 band/fs 不重复 zpk2sos）。"""
+    nyq = 0.5 * fs
+    return butter(order, [f_lo / nyq, f_hi / nyq], btype="bandpass", output="sos")
+
+
 def butter_bandpass(data: np.ndarray, fs: float, fmin: float, fmax: float,
                     order: int = 4) -> np.ndarray:
     nyq = 0.5 * fs
@@ -26,7 +35,7 @@ def butter_bandpass(data: np.ndarray, fs: float, fmin: float, fmax: float,
     fmax = min(float(fmax), 0.98 * nyq)
     if not (0 < fmin < fmax):
         raise ValueError(f"非法频带 {fmin}-{fmax} Hz（fs={fs}）")
-    sos = butter(order, [fmin / nyq, fmax / nyq], btype="bandpass", output="sos")
+    sos = _butter_sos(round(fmin, 4), round(fmax, 4), round(fs, 2), int(order))
     x = np.asarray(data, dtype=float)
     x = x - np.mean(x)
     # ⚠ sosfiltfilt 的默认 padlen = 3×(2×阶数+1) = 27（4 阶）⇒ 数据太短会 ValueError。

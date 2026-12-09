@@ -125,6 +125,7 @@ class ResultPanel(QWidget):
         self.motion_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
         lay.addWidget(self.motion_hint)
         self.tabs.addTab(page_motion, "质点运动")
+        self._motion_tab_index = self.tabs.indexOf(page_motion)
 
         # ---------------- 快慢波
         page_fs = QWidget()
@@ -144,6 +145,7 @@ class ResultPanel(QWidget):
         self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
         lay.addWidget(self.fs_hint)
         self.tabs.addTab(page_fs, "快慢波")
+        self._fs_tab_index = self.tabs.indexOf(page_fs)
 
         # ---------------- 目标函数
         page_surf = QWidget()
@@ -204,6 +206,10 @@ class ResultPanel(QWidget):
         except Exception:  # pragma: no cover - 老 Qt 没有 setTabVisible
             pass
         self._check_surface: dict | None = None
+        # 按 Tab 懒渲染（v0.22.3）：只画当前可见页，其余标 dirty
+        self._active_measurement: Measurement | None = None
+        self._dirty_tabs: set[int] = set()
+        self.tabs.currentChanged.connect(self._render_tab)
         # 按当前主题上色（见 WaveformPanel 同名注释）
         self.restyle()
 
@@ -241,6 +247,8 @@ class ResultPanel(QWidget):
     # ------------------------------------------------------------------
     def clear_plots(self) -> None:
         """只清空图形（不动测量表）——set_active 使用。"""
+        self._active_measurement = None
+        self._dirty_tabs.clear()
         self.motion_raw.set_motion(None, None)
         self.motion_corr.set_motion(None, None)
         for c in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
@@ -422,36 +430,54 @@ class ResultPanel(QWidget):
                 self.table.selectRow(idx)
         except Exception:  # noqa: BLE001
             pass
-        # v0.21.2：不再先 clear_plots 再重画（切换测量时避免闪一下白）；
-        # 各子图按新数据覆写，没有数据的才清空。
+        self._active_measurement = m
         self.source_label.setText(self._describe(m) if m is not None else "")
         if m is None:
             self.clear_plots()
             return
         art = m.artifacts or {}
-        self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
-        self.motion_corr.set_motion(art.get("e_rec"), art.get("n_rec"))
         has_fs = art.get("fast") is not None and art.get("slow") is not None
         self.fs_hint.setText(FS_HINT if has_fs else FS_HINT_NODATA)
         self.motion_hint.setText(MOTION_HINT if art.get("e_raw") is not None else MOTION_HINT_EMPTY)
-        t = art.get("t")
-        if t is None:
+        if art.get("t") is None:
+            # 空/失败测量：三条曲线立即清空（很便宜，测试也依赖这一行为）
             for curve in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
                 curve.setData([], [])
-        else:
-            t = np.asarray(t)
-            self.fast_curve.setData(t, art["fast"]) if art.get("fast") is not None \
-                else self.fast_curve.setData([], [])
-            self.slow_curve.setData(t, art["slow"]) if art.get("slow") is not None \
-                else self.slow_curve.setData([], [])
-            self.slow_aligned_curve.setData(t, art["slow_aligned"]) \
-                if art.get("slow_aligned") is not None else self.slow_aligned_curve.setData([], [])
-            if art.get("slow") is not None and len(t) == len(art["slow"]):
-                self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+        self._dirty_tabs = {self._motion_tab_index, self._fs_tab_index,
+                            self._surface_tab_index}
+        self._render_tab(self.tabs.currentIndex())
+
+    def _render_tab(self, idx: int) -> None:
+        """只渲染当前 Tab；切页时补画 dirty 的页。"""
+        m = self._active_measurement
+        if m is None or idx not in self._dirty_tabs:
+            return
+        art = m.artifacts or {}
+        if idx == self._motion_tab_index:
+            self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
+            self.motion_corr.set_motion(art.get("e_rec"), art.get("n_rec"))
+        elif idx == self._fs_tab_index:
+            t = art.get("t")
+            if t is not None:
+                t = np.asarray(t)
+                self.fast_curve.setData(t, art["fast"]) if art.get("fast") is not None \
+                    else self.fast_curve.setData([], [])
+                self.slow_curve.setData(t, art["slow"]) if art.get("slow") is not None \
+                    else self.slow_curve.setData([], [])
+                self.slow_aligned_curve.setData(t, art["slow_aligned"]) \
+                    if art.get("slow_aligned") is not None else self.slow_aligned_curve.setData([], [])
+                if art.get("slow") is not None and len(t) == len(art["slow"]):
+                    self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+        elif idx == self._surface_tab_index:
+            if self._check_surface is None:
+                self._render_surface(art, m)
+        self._dirty_tabs.discard(idx)
+
+    def _render_surface(self, art: dict, m: Measurement) -> None:
         surf = art.get("surface")
         phis = art.get("phis")
         lag = art.get("lag_s")
-        if surf is not None and phis is not None and lag is not None and self._check_surface is None:
+        if surf is not None and phis is not None and lag is not None:
             surf = np.asarray(surf, dtype=float)
             vmin = float(np.nanmin(surf)) if surf.size else 0.0
             vmax = float(np.nanmax(surf)) if surf.size else 1.0
@@ -465,7 +491,6 @@ class ResultPanel(QWidget):
             if m.phi_deg is not None and m.dt_s is not None:
                 self.surf_marker.setData([m.dt_s], [m.phi_deg])
         else:
-            if self._check_surface is None:
-                self.surf_img.clear()
-                self.surf_marker.setData([], [])
-                self.prod_marker.setData([], [])
+            self.surf_img.clear()
+            self.surf_marker.setData([], [])
+            self.prod_marker.setData([], [])

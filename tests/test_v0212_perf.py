@@ -574,3 +574,64 @@ def test_collect_settings_saves_sort(win, qtbot):
     win._collect_settings()
     assert win.cfg.sort_column == RecordTableModel.COL_PHI
     assert win.cfg.sort_ascending is False
+
+
+# ------------------------------------------------- v0.22.3 极限提速回归
+def test_butter_sos_cache_reused_and_output_identical():
+    import numpy as np
+
+    from swsstudio.core.preprocess import _butter_sos, butter_bandpass
+
+    _butter_sos.cache_clear()
+    x = np.random.default_rng(0).normal(size=600)
+    y1 = butter_bandpass(x, 100.0, 1.0, 8.0)
+    y2 = butter_bandpass(x, 100.0, 1.0, 8.0)
+    assert np.array_equal(y1, y2)
+    info = _butter_sos.cache_info()
+    assert info.misses == 1 and info.hits >= 1
+
+
+def test_prefetch_band_fills_filtered_cache(qtbot):
+    from swsstudio.core.models import Record
+    from swsstudio.core.sacio import load_record
+    from swsstudio.ui.prefetch import PrefetchThread
+    from swsstudio.ui.record_cache import RecordCache
+
+    recs, _ = __import__("swsstudio.core.catalog", fromlist=["scan_workspace"]).scan_workspace(
+        [str(DEMO_DATA_DIR)])
+    rec = recs[0]
+    cache = RecordCache(8)
+    th = PrefetchThread(cache, [rec], None, band=(1.0, 8.0))
+    th.run()
+    key = (rec.id, (1.0, 8.0), True)
+    assert cache.get_wf(rec.id) is not None
+    assert cache.get_filtered(key) is not None
+
+
+def test_existing_waveform_measurement_skips_auto_ev(win, qtbot, monkeypatch):
+    qtbot.waitUntil(lambda: win.current is not None and win.current_wf is not None,
+                    timeout=8000)
+    rec = win.current
+    from swsstudio.core.models import Measurement
+    win._latest_by_record[rec.id] = [Measurement(
+        engine="ev_fast", variant="x", mode="manual", phi_deg=10.0, dt_s=0.05,
+        window=(1, 2), band=(1, 8), quality={}, runtime_s=0.1,
+        created_at="2026-12-09", artifacts={"fast": np.ones(10)})]
+    auto = {"n": 0}
+    monkeypatch.setattr(win, "_schedule_auto_measure",
+                        lambda *a, **k: auto.__setitem__("n", auto["n"] + 1))
+    win._run_post_select(rec, win.current_wf, win.current_s_pick, win._current_win)
+    assert auto["n"] == 0
+
+
+def test_missing_coordinates_reported_without_gmt(monkeypatch):
+    from swsstudio.core import event_map
+    from swsstudio.core.event_map import MapError, render_event_map
+
+    monkeypatch.setattr(event_map, "find_gmt", lambda: None)
+    with pytest.raises(MapError, match="事件坐标"):
+        render_event_map(Record(id="x", station="X", basename="x", paths={},
+                                event="2023.334.16.24.X", meta={
+                                    "evla": -12345, "evlo": -12345,
+                                    "stla": 25.0, "stlo": 98.0}),
+                         "/tmp/sws_map_test")

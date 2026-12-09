@@ -108,3 +108,8 @@
 ## v0.22.2（2026-12-09，已做）
 
 - run_measure 校验顺序与只打断 EV；GMT 临时文件；清理导入；排序持久化；测量摘要懒加载。
+
+## v0.22.3（2026-12-09，已做）
+
+- Butterworth SOS 缓存、预取预滤波、WaveformPanel 渲染顺序、ResultPanel 懒 Tab、
+  history 目录/解析缓存、跳过冗余 EV、无 GMT 坐标报错优先。
