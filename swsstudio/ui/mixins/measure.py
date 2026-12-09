@@ -184,16 +184,24 @@ class MeasureMixin:
         self.run_measure(engine_id="ev_fast")
 
     def run_measure(self, engine_id: str | None = None) -> None:
-        if self._measure_thread is not None and self._measure_thread.isRunning():
-            self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
-            self._auto_pending = True      # 别把这次请求丢掉 —— 结束后补测
-            return
+        engine_id = engine_id or self._current_engine_id()
+        th_old = self._measure_thread
+        if th_old is not None and th_old.isRunning():
+            cur = getattr(getattr(th_old, "engine", None), "id", "")
+            if engine_id == "ev_fast" or cur == "ev_fast":
+                # EV 是秒级纯计算：直接打断旧线程，立刻按新记录/新窗重算
+                from ..threads import orphan_thread
+                orphan_thread(self, th_old)
+                self._measure_thread = None
+            else:
+                self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
+                self._auto_pending = True      # 别把这次请求丢掉 —— 结束后补测
+                return
         rec = self.current
         wf = self.current_wf
         if rec is None or wf is None:
             self.status_left.setText("先选择一条记录")
             return
-        engine_id = engine_id or self._current_engine_id()
         try:
             engine = get_engine(engine_id, config=self.cfg)
         except Exception as exc:  # noqa: BLE001
@@ -227,6 +235,8 @@ class MeasureMixin:
         th.start()
 
     def _on_measure_finished(self) -> None:
+        if self.sender() is not None and self.sender() is not self._measure_thread:
+            return
         self._measure_thread = None
         self.measure_btn.setEnabled(True)
         self.measure_btn.setText("测量")
@@ -250,6 +260,8 @@ class MeasureMixin:
         QTimer.singleShot(0, self._auto_measure)
 
     def _on_measure_failed(self, record_id: str, msg: str) -> None:
+        if self.sender() is not None and self.sender() is not self._measure_thread:
+            return
         self.status_left.setText(f"测量失败：{msg.splitlines()[0]}")
         self.measure_hint.setText(f"测量失败：{msg.splitlines()[0]}")
 
@@ -301,6 +313,8 @@ class MeasureMixin:
         return True
 
     def _on_measure_ok(self, record_id: str, rows: list) -> None:
+        if self.sender() is not None and self.sender() is not self._measure_thread:
+            return
         rec = self.rec_by_id.get(record_id)
         try:
             self.store.add_measurements(record_id, rows)
@@ -428,6 +442,8 @@ class MeasureMixin:
 
         旧实现换记录直接改用库里的 comment ⇒ 正在输入的草稿被静默清空。
         """
+        if getattr(self, "_suppress_comment_draft", False):
+            return                          # 撤销判定切回记录时：不把下一条的备注存成草稿
         old = getattr(self, "current", None)
         if old is None or not hasattr(self, "comment_edit"):
             return
@@ -458,7 +474,12 @@ class MeasureMixin:
             QMessageBox.warning(self, "保存失败", str(exc))
             return
         self.reviews[rec.id] = review
-        self._last_decision_id = rec.id
+        stack = getattr(self, "_decision_undo_stack", None)
+        if stack is None:
+            stack = self._decision_undo_stack = []
+        stack.append(rec.id)
+        del stack[:-50]                     # 有界：只留最近 50 条
+
         drafts = getattr(self, "_comment_drafts", None)
         if drafts:
             drafts.pop(rec.id, None)     # 已随判定写库，草稿作废
@@ -492,12 +513,25 @@ class MeasureMixin:
         if rec is None:
             self.status_left.setText("先选择一条记录")
             return
-        # 判定后自动跳下一条时，Ctrl+Z 要撤销**刚才那条**，不是当前这条
-        last_id = getattr(self, "_last_decision_id", None)
-        if last_id and last_id != rec.id and self.reviews.get(last_id):
-            rec = self.rec_by_id.get(last_id) or rec
+        # 撤销栈：优先弹最近判定过、且仍有判定的记录（支持连续 Ctrl+Z）
+        stack = getattr(self, "_decision_undo_stack", None)
+        if stack is None:
+            stack = self._decision_undo_stack = []
+        target = None
+        while stack:
+            rid = stack.pop()
+            if self.reviews.get(rid):
+                target = rid
+                break
+        if target is None:
+            if self.reviews.get(rec.id):
+                target = rec.id
+            else:
+                self.status_left.setText("没有可撤销的判定（当前记录尚未判定）")
+                return
+        rec = self.rec_by_id.get(target) or rec
         try:
-            prev = self.store.undo_review(rec.id)
+            prev = self.store.undo_review(target)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "撤销失败", str(exc))
             return
@@ -505,22 +539,29 @@ class MeasureMixin:
             self.status_left.setText("没有可撤销的判定（当前记录尚未判定）")
             return
         if prev.decision == "pending":
-            self.reviews.pop(rec.id, None)
+            self.reviews.pop(target, None)
+        else:
+            self.reviews[target] = prev
+        drafts = getattr(self, "_comment_drafts", None)
+        if drafts:
+            drafts.pop(target, None)
+        self._update_row_decision(target)
+        self._refresh_stats()
+        # ⚠ 先切回被撤销记录，再改备注框：否则会被 _save_comment_draft()
+        #   存成「下一条记录」的草稿
+        self._suppress_comment_draft = True
+        try:
+            self.goto_record(target)
+        finally:
+            self._suppress_comment_draft = False
+        if prev.decision == "pending":
             self.comment_edit.clear()
             self.status_left.setText(f"{rec.station} {rec.event} → 已撤销判定（回到未判）")
         else:
-            self.reviews[rec.id] = prev
             self.comment_edit.setText(prev.comment)
             self.status_left.setText(
                 f"{rec.station} {rec.event} → 已撤销到 "
                 f"{DECISION_LABELS.get(prev.decision, prev.decision)}")
-        drafts = getattr(self, "_comment_drafts", None)
-        if drafts:
-            drafts.pop(rec.id, None)
-        self._last_decision_id = None
-        self._update_row_decision(rec.id)
-        self._refresh_stats()
-        self.goto_record(rec.id)
 
     def _update_row_decision(self, record_id: str) -> None:
         """判定变化 ⇒ 只更新那一行（模型局部更新，不重建整表）。"""

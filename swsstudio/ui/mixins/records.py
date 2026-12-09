@@ -121,6 +121,8 @@ class RecordsMixin:
             self.susp_btn.setEnabled(False)
             self.next_susp_btn.setEnabled(False)
             self.health_label.setText("体检：等待后台…")
+        if hasattr(self, "_decision_undo_stack"):
+            self._decision_undo_stack.clear()
         self.records = sorted(records, key=lambda r: (r.station, r.event, r.period or ""))
         self.rec_by_id = {r.id: r for r in self.records}
         try:
@@ -401,12 +403,6 @@ class RecordsMixin:
         if row is not None:
             self.table.selectRow(row)
 
-    def _on_selection(self) -> None:
-        rec = self._selected_record()
-        if rec is None or rec is self.current:
-            return
-        self.select_record(rec)
-
     def select_record(self, rec: Record) -> None:
         self._save_comment_draft()
         self.current = rec
@@ -449,8 +445,6 @@ class RecordsMixin:
         self._current_win = default_win
         # 键盘连续快速切换：波形重绘与历史/自动测量一起延后 45 ms，只画最后一条
         defer = getattr(self, "_nav_from_table", False) and self._is_nav_burst()
-        if not defer:
-            self._redraw_waveforms(wf, s_pick, default_win)
         if s_pick is None:
             # 无 S 拾取：不允许硬凑窗，提示标注「无有效 S（排除）」
             self.measure_hint.setText(

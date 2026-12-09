@@ -200,7 +200,8 @@ class CheckMixin:
 
         from ..workers import CheckThread
         from ..threads import running_orphans
-        # 旧检查线程还在跑时给它一份独立 service：不共用 self._health 的可变缓存
+        # 先停旧线程（运行中的会进孤儿表），再判断是否需要独立 service
+        self._stop_check_thread()
         if running_orphans(self, CheckThread):
             service = self._health_service(fresh=True)
         else:
@@ -312,7 +313,6 @@ class CheckMixin:
                 "cross": {"phi": cross[0], "dt": cross[1]},
             }
 
-        self._stop_check_thread()
         th = CheckThread(record_id, work, parent=self)
         th.ok.connect(self._on_check_ok)
         th.failed.connect(self._on_check_failed)

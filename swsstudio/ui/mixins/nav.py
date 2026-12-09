@@ -75,9 +75,17 @@ class NavMixin:
     def _run_post_select(self, rec, wf, s_pick=None, win=None) -> None:
         if rec is not self.current:
             return
-        if win is not None or s_pick is not None:
-            self._redraw_waveforms(wf, s_pick, win)
-        self._show_history_mfast(rec, wf)
+        # 唯一一次波形重绘（正常切换不再在 select_record 里先画一遍）
+        self._redraw_waveforms(wf, s_pick, win)
+        n_hist = self._show_history_mfast(rec, wf)
+        if not n_hist:
+            # 没有历史 MFAST：优先显示已有测量，否则才走自动 EV（避免顶掉历史结果）
+            saved = self._latest_by_record.get(rec.id)
+            if saved:
+                self._show_measurements(saved)
+            else:
+                self.result_panel.clear()
+                self._schedule_auto_measure(delay_ms=0)
         self._schedule_check()
         self._start_prefetch(rec)
 

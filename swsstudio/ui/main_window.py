@@ -73,6 +73,7 @@ from .workers import (
 
 from .mixins import (CTRL_MOD, MODE_ANNOTATE, MODE_CHECK, MODE_EV,
                      MODE_MEASURE, SHIFT_MOD, _ANNO_COALESCE_TAGS)
+from .mixins.lifecycle import LifecycleMixin
 from .mixins.nav import NavMixin
 from .mixins.render import RenderMixin
 from .mixins.records import RecordsMixin
@@ -128,7 +129,7 @@ def _compact(combo, chars: int = 10, min_w: int = 100) -> None:
     combo.setMinimumWidth(min_w)
 
 
-class MainWindow(NavMixin, RenderMixin, RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
+class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
                QueueMixin, SettingsMixin, KeysMixin, QcMixin, MapMixin, QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
@@ -180,6 +181,7 @@ class MainWindow(NavMixin, RenderMixin, RecordsMixin, MeasureMixin, AnnotateMixi
         self._qc_summary: dict = {}
         self._qc_dialog = None
         self._qc_thread: QcThread | None = None
+        self._decision_undo_stack: list[str] = []
         self._init_nav()
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — 剪切波分裂人眼筛查")
@@ -390,6 +392,11 @@ class MainWindow(NavMixin, RenderMixin, RecordsMixin, MeasureMixin, AnnotateMixi
         self._filter_timer.timeout.connect(self._apply_filter)
         self.filter_edit.textChanged.connect(lambda _t: self._filter_timer.start())
         top.addWidget(self.filter_edit, 1)
+        self.filter_reset_btn = QPushButton("重置")
+        self.filter_reset_btn.setFixedWidth(46)
+        self.filter_reset_btn.setToolTip("清空文本/评级/无评级/体检/判定/队列筛选")
+        self.filter_reset_btn.clicked.connect(lambda: self._reset_filters())
+        top.addWidget(self.filter_reset_btn)
         lay.addLayout(top)
 
         # 去重 / 优先级过滤（三个定位血缘切的是同一事件的三个样本 ⇒ 默认只留一条）
@@ -823,43 +830,6 @@ class MainWindow(NavMixin, RenderMixin, RecordsMixin, MeasureMixin, AnnotateMixi
     def show_about(self) -> None:
         from .help_dialog import show_about_dialog
         show_about_dialog(self)
-
-    def _stop_threads(self, timeout_ms: int = 3000) -> None:
-        """关窗前把后台线程停干净。
-
-        QThread 还活着而窗口被析构 ⇒ `QThread: Destroyed while thread is still running`
-        ⇒ 进程直接 abort（退出码 134）。所以必须先 requestInterruption + wait。
-        """
-        # 批量体检线程挂在对话框上；先关对话框（其 closeEvent 会中断并等待）
-        if getattr(self, "_qc_dialog", None) is not None:
-            try:
-                self._qc_dialog.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self._stop_qc_thread()
-        for th in list(getattr(self, "_orphan_threads", []) or []):
-            try:
-                th.requestInterruption()
-                if th.isRunning():
-                    th.wait(timeout_ms)
-            except Exception:  # noqa: BLE001
-                pass
-        self._orphan_threads = []
-        for name in ("_scan_thread", "_measure_thread", "_check_thread",
-                     "_prefetch_thread", "_map_thread"):
-            th = getattr(self, name, None)
-            if th is None:
-                continue
-            try:
-                th.requestInterruption()
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                if th.isRunning():
-                    th.wait(timeout_ms)
-            except Exception:  # noqa: BLE001
-                pass
-            setattr(self, name, None)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         # ⚠ 先停线程：线程还活着而窗口被析构 ⇒ 直接 abort（退出码 134）

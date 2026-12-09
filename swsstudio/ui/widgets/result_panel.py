@@ -435,7 +435,10 @@ class ResultPanel(QWidget):
         self.fs_hint.setText(FS_HINT if has_fs else FS_HINT_NODATA)
         self.motion_hint.setText(MOTION_HINT if art.get("e_raw") is not None else MOTION_HINT_EMPTY)
         t = art.get("t")
-        if t is not None:
+        if t is None:
+            for curve in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
+                curve.setData([], [])
+        else:
             t = np.asarray(t)
             self.fast_curve.setData(t, art["fast"]) if art.get("fast") is not None \
                 else self.fast_curve.setData([], [])

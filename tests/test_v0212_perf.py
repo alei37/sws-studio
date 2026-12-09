@@ -289,3 +289,164 @@ def test_ctrl_z_undo_decision_gui(win, qtbot):
     assert win._handle_key_event(win, ev) is True
     assert win.reviews.get(rid) is None
     assert "撤销" in win.status_left.text()
+
+
+# ------------------------------------------------- v0.22.1 精准修复回归
+def test_stop_qc_thread_running_moves_to_orphans(win, qtbot):
+    """运行中的体检线程被停下时不抛 ModuleNotFoundError，且进孤儿表。"""
+    from PySide6.QtCore import QThread
+
+    class _Slow(QThread):
+        def run(self):
+            self.msleep(300)
+
+    th = _Slow()
+    th.start()
+    qtbot.waitUntil(th.isRunning, timeout=1000)
+    win._qc_thread = th
+    win._stop_qc_thread()          # 不应抛异常
+    assert th in win._orphan_threads
+    th.requestInterruption()
+    th.wait(2000)
+    qtbot.waitUntil(lambda: th not in win._orphan_threads, timeout=3000)
+
+
+def test_select_record_redraws_once(win, qtbot, monkeypatch):
+    qtbot.waitUntil(lambda: len(win.records) > 2, timeout=8000)
+    calls = {"n": 0}
+    orig = win._redraw_waveforms
+
+    def _count(*a, **k):
+        calls["n"] += 1
+        return orig(*a, **k)
+
+    monkeypatch.setattr(win, "_redraw_waveforms", _count)
+    win.select_record(win.records[1])
+    assert calls["n"] == 1
+
+
+def test_deferred_post_select_with_history_skips_auto_ev(win, qtbot, monkeypatch):
+    qtbot.waitUntil(lambda: len(win.records) > 2, timeout=8000)
+    rec = win.records[1]
+    win.select_record(rec)
+    auto = {"n": 0}
+    monkeypatch.setattr(win, "_show_history_mfast", lambda r, w: 1)
+    monkeypatch.setattr(win, "_schedule_auto_measure",
+                        lambda *a, **k: auto.__setitem__("n", auto["n"] + 1))
+    win._post_select(rec, win.current_wf, defer=True,
+                     s_pick=win.current_s_pick, win=win._current_win)
+    win._apply_pending_selection()
+    assert auto["n"] == 0
+
+
+def test_result_panel_failed_measurement_clears_curves(win, qtbot):
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
+    from swsstudio.core.models import Measurement
+
+    panel = win.result_panel
+    panel.fast_curve.setData([0, 1], [1, 2])
+    panel.slow_curve.setData([0, 1], [1, 2])
+    panel.slow_aligned_curve.setData([0, 1], [1, 2])
+    panel.set_active(Measurement(engine="mfast", variant="x", mode="manual",
+                                 phi_deg=None, dt_s=None, window=(1, 2),
+                                 band=(1, 8), quality={}, runtime_s=0.1,
+                                 status="failed", note="boom",
+                                 created_at="2026-12-09"))
+    for c in (panel.fast_curve, panel.slow_curve, panel.slow_aligned_curve):
+        xs, _ = c.getData()
+        assert xs is None or len(xs) == 0
+
+
+def test_undo_stack_multi_step_and_no_draft_pollution(win, qtbot):
+    qtbot.waitUntil(lambda: len(win.records) > 3, timeout=8000)
+    a, b = win.records[0], win.records[1]
+    win.select_record(a)
+    win.set_decision("pass")            # 自动跳下一条
+    win.select_record(b)
+    win.set_decision("fail")            # 自动跳下一条
+    next_rec = win.current
+    win.comment_edit.setText("这是下一条的草稿")
+    assert win._handle_key_event(win, QKeyEvent(
+        QEvent.Type.KeyPress, Qt.Key.Key_Z,
+        Qt.KeyboardModifier.ControlModifier)) is True
+    # 第一次撤销 b（而不是下一条），且不把下一条的备注存成草稿
+    assert win.reviews.get(b.id) is None
+    assert win.reviews.get(a.id) is not None
+    assert win._comment_drafts.get(next_rec.id) is None
+    assert win._handle_key_event(win, QKeyEvent(
+        QEvent.Type.KeyPress, Qt.Key.Key_Z,
+        Qt.KeyboardModifier.ControlModifier)) is True
+    assert win.reviews.get(a.id) is None
+
+
+def test_sort_dt_desc_empty_bottom_and_station_event_order(qtbot):
+    rows = [
+        TableRow(record_id="x3", cells=["BAS", "evt-3", "p1+2", "real", "1", "A", "1", "", "pending", "—", ""]),
+        TableRow(record_id="x1", cells=["BAS", "evt-1", "p1+2", "real", "1", "A", "1", "50", "pending", "—", ""]),
+        TableRow(record_id="x2", cells=["BAS", "evt-2", "p1+2", "real", "1", "A", "1", "20", "pending", "—", ""]),
+    ]
+    m = RecordTableModel()
+    m.set_rows(rows)
+    m.sort(RecordTableModel.COL_DT, Qt.DescendingOrder)
+    assert [r.record_id for r in m.rows()] == ["x1", "x2", "x3"]
+    m.sort(RecordTableModel.COL_STATION, Qt.AscendingOrder)
+    assert [r.cells[1] for r in m.rows()] == ["evt-1", "evt-2", "evt-3"]
+
+
+def test_ev_scan_cancellation_callback():
+    import numpy as np
+
+    from swsstudio.core.engines.ev_fast import _scan_phi_lag
+
+    fast = np.ones((2, 50))
+    slow = np.ones((2, 50))
+    calls = {"n": 0}
+
+    def cancel():
+        calls["n"] += 1
+        return calls["n"] >= 2
+
+    surf = _scan_phi_lag(fast, slow, 40, is_cancelled=cancel)
+    assert calls["n"] >= 2
+    # 取消后剩余列填 1.0
+    assert np.all(surf[:, 10:] == 1.0)
+
+
+def test_ev_thread_interrupt_orphans_old(win, qtbot, monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+
+    class _Old(QObject):
+        ok = Signal(str, list)
+        failed = Signal(str, str)
+        finished = Signal()
+
+        class _E:
+            id = "ev_fast"
+
+        engine = _E()
+
+        def isRunning(self):
+            return True
+
+        def requestInterruption(self):
+            pass
+
+    old = _Old()
+    win._measure_thread = old
+    import swsstudio.ui.mixins.measure as mmod
+    monkeypatch.setattr(mmod, "get_engine", lambda *a, **k: (_ for _ in ()).throw(ValueError("stop")))
+    win.run_measure("ev_fast")
+    assert old in win._orphan_threads
+    assert win._measure_thread is None
+
+
+def test_reset_filters_button_clears_all(win, qtbot):
+    qtbot.waitUntil(lambda: len(win.records) > 2, timeout=8000)
+    win.filter_edit.setText("BAS")
+    win.decision_combo.setCurrentIndex(
+        win.decision_combo.findData("pass"))
+    win.health_combo.setCurrentIndex(win.health_combo.findData("susp"))
+    win._reset_filters()
+    assert win.filter_edit.text() == ""
+    assert win.decision_combo.currentData() in (None, "all")
+    assert win.health_combo.currentData() in (None, "all")

@@ -105,11 +105,12 @@ _DECISION_ORDER = {"pass": 0, "fail": 1, "flag": 2, "pending": 3, "": 4}
 _HEALTH_ORDER = {"ok": 0, "warn": 1, "bad": 2, "no_data": 3, "no_prod": 4, "": 5}
 
 
-def _as_float(text) -> float:
+def _num_or_none(text):
+    """数值列解析：空/“—”/非数值 → None（排序时统一沉底）。"""
     try:
         return float(str(text).replace("±", " ").split()[0])
     except (TypeError, ValueError, IndexError):
-        return float("inf")
+        return None
 
 
 class RecordTableModel(QAbstractTableModel):
@@ -160,30 +161,45 @@ class RecordTableModel(QAbstractTableModel):
         return self._rows
 
     # ------------------------------------------------------------------ 排序
+    @staticmethod
+    def _secondary_key(tr: TableRow):
+        """并列时保持「台站 → 事件 → 期」的原顺序，最后才用 record_id 稳定。"""
+        c = tr.cells
+        return (c[0] if len(c) > 0 else "", c[1] if len(c) > 1 else "",
+                c[2] if len(c) > 2 else "", tr.record_id)
+
     def _sort_key(self, tr: TableRow, col: int):
         cells = tr.cells
         text = cells[col] if col < len(cells) else ""
-        if col == self.COL_S:
-            return (_as_float(text), tr.record_id)
-        if col in (self.COL_PHI, self.COL_DT):
-            return (_as_float(text), tr.record_id)
+        if col in (self.COL_S, self.COL_PHI, self.COL_DT):
+            return _num_or_none(text)
         if col == self.COL_MFAST:
             grade = tr.nograde_code or text
-            return (_GRADE_ORDER.get(grade, 9), grade, tr.record_id)
+            return (_GRADE_ORDER.get(grade, 9), grade)
         if col == self.COL_DECISION:
-            dec = tr.decision or "pending"
-            return (_DECISION_ORDER.get(dec, 5), tr.record_id)
+            return _DECISION_ORDER.get(tr.decision or "pending", 5)
         if col == self.COL_ANNOTATION:
-            return (0 if tr.has_annotation else 1, tr.record_id)
+            return 0 if tr.has_annotation else 1
         if col == self.COL_HEALTH:
-            return (_HEALTH_ORDER.get(tr.health_level, 6), text, tr.record_id)
-        return (text, tr.record_id)
+            return (_HEALTH_ORDER.get(tr.health_level, 6), text)
+        return text
 
     def _apply_sort(self) -> None:
         if self._sort_col < 0:
             return
         rev = self._sort_order == Qt.DescendingOrder
-        self._rows.sort(key=lambda tr: self._sort_key(tr, self._sort_col), reverse=rev)
+        # 先按次级键稳定排序（事件时间顺序），再按主键排；数值空值永远沉底
+        self._rows.sort(key=self._secondary_key)
+        if self._sort_col in (self.COL_S, self.COL_PHI, self.COL_DT):
+            filled = [tr for tr in self._rows
+                      if self._sort_key(tr, self._sort_col) is not None]
+            empty = [tr for tr in self._rows
+                     if self._sort_key(tr, self._sort_col) is None]
+            filled.sort(key=lambda tr: self._sort_key(tr, self._sort_col), reverse=rev)
+            self._rows = filled + empty
+        else:
+            self._rows.sort(key=lambda tr: self._sort_key(tr, self._sort_col),
+                            reverse=rev)
 
     def sort(self, column: int, order=Qt.AscendingOrder) -> None:  # noqa: N802
         """表头点击排序：数值列按数值、评级/判定/体检按语义序。"""
@@ -215,16 +231,6 @@ class RecordTableModel(QAbstractTableModel):
         return ""
 
     # ------------------------------------------------------------------ 局部更新
-    def selectRow(self, row: int) -> None:  # noqa: N802
-        """选中一行并滚入视野（v0.21.2：高频翻页时当前行始终可见）。"""
-        super().selectRow(row)
-        try:
-            idx = self._record_model.index(row, 0)
-            if idx.isValid():
-                self.scrollTo(idx, QAbstractItemView.PositionAtCenter)
-        except Exception:  # noqa: BLE001
-            pass
-
     def update_row(self, row: int, **changes) -> None:
         """改一行（``decision`` / ``has_annotation`` / ``cells`` …）并发 ``dataChanged``。
 

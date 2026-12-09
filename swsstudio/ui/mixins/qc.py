@@ -25,28 +25,8 @@ class QcMixin:
                 out.append((rec, row))
         return out
 
-    def goto_record(self, record_id: str) -> bool:
-        """选中一条记录；被去重/过滤藏起来时尽量找可见代表，再不行清过滤。"""
-        rec = self.rec_by_id.get(record_id)
-        if rec is None:
-            self.status_left.setText(f"记录不在当前数据集中：{record_id}")
-            return False
-        if record_id in self._row_index:
-            self.table.selectRow(self._row_index[record_id])
-            self.table.setFocus()
-            return True
-        # 1) 同一组（台站×期×事件）在去重后还有一个代表可见
-        key = self._group_key(rec)
-        for rid in self._row_ids:
-            rep = self.rec_by_id.get(rid)
-            if rep is not None and self._group_key(rep) == key:
-                self.table.selectRow(self._row_index[rid])
-                self.table.setFocus()
-                self.status_left.setText(
-                    f"同组已按血缘去重，已跳到 {rep.lineage} 行（{rid}）")
-                return True
-        # 2) 清掉过滤，让它重新出现
-        # v0.21.2：6 个控件统一屏蔽信号后再改，避免每改一个就 _apply_filter 一次
+    def _reset_filters(self, apply: bool = True) -> None:
+        """一键重置左侧 6 个筛选控件（屏蔽信号，最多只触发一次 _apply_filter）。"""
         widgets = [self.filter_edit,
                    getattr(self, "grade_combo", None),
                    getattr(self, "nograde_combo", None),
@@ -75,6 +55,31 @@ class QcMixin:
         finally:
             for w in widgets:
                 w.blockSignals(False)
+        if apply:
+            self._apply_filter()
+
+    def goto_record(self, record_id: str) -> bool:
+        """选中一条记录；被去重/过滤藏起来时尽量找可见代表，再不行清过滤。"""
+        rec = self.rec_by_id.get(record_id)
+        if rec is None:
+            self.status_left.setText(f"记录不在当前数据集中：{record_id}")
+            return False
+        if record_id in self._row_index:
+            self.table.selectRow(self._row_index[record_id])
+            self.table.setFocus()
+            return True
+        # 1) 同一组（台站×期×事件）在去重后还有一个代表可见
+        key = self._group_key(rec)
+        for rid in self._row_ids:
+            rep = self.rec_by_id.get(rid)
+            if rep is not None and self._group_key(rep) == key:
+                self.table.selectRow(self._row_index[rid])
+                self.table.setFocus()
+                self.status_left.setText(
+                    f"同组已按血缘去重，已跳到 {rep.lineage} 行（{rid}）")
+                return True
+        # 2) 清掉过滤，让它重新出现
+        self._reset_filters(apply=False)
         self._apply_filter()
         if record_id in self._row_index:
             self.table.selectRow(self._row_index[record_id])
@@ -99,7 +104,7 @@ class QcMixin:
         except Exception:  # noqa: BLE001
             running = False
         if running:
-            from .threads import orphan_thread
+            from ..threads import orphan_thread
             orphan_thread(self, th, request=False)
         self._qc_thread = None
 

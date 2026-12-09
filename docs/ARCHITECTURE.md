@@ -639,3 +639,17 @@ mfast_ab_measurements.tsv
 - `ui/workers.py::MapThread`；`ui/event_map.py` 占位窗 + `set_result/set_error`。
 - `ui/record_table.py`：`sort()`（数值/语义序）、`orderChanged`、`selectRow()` 自动 `scrollTo`。
 - 配置新增 `project_root` / `last_record_id` / `splitter_sizes`。
+
+### 3.25 v0.22.1：修复与收口
+
+- `ui/mixins/lifecycle.py`：`_stop_threads` 从 main_window 拆出（控制主窗口行数）。
+- `ui/mixins/nav.py`：`_run_post_select` 是**唯一**波形重绘点；历史 MFAST 返回 >0 时不触发自动 EV。
+- `ui/mixins/check.py`：`_stop_check_thread()` 先于 `running_orphans()`，旧线程进孤儿表后新检查用
+  `_health_service(fresh=True)`，不共享可变缓存。
+- `ui/mixins/measure.py`：`_decision_undo_stack`（≤50）支持连续 Ctrl+Z；撤销时先 `goto_record`
+  再写备注框，并用 `_suppress_comment_draft` 阻止把下一条备注存成草稿。
+- `ui/record_table.py`：数值列空值恒沉底（升降序都一样）；并列按 `(station,event,period,id)`；
+  删除模型里误粘贴的 `selectRow`。
+- `core/engines/ev_fast.py`：`_scan_phi_lag(..., is_cancelled=)` 每 10 lag 查一次，取消即返回。
+- `ui/mixins/measure.py::run_measure`：旧线程是 EV 时直接 orphan + 重开；三个回调加 sender 守卫。
+- `ui/mixins/qc.py`：`_reset_filters(apply=True)` 统一重置 6 个筛选控件；左侧新增「重置」按钮。

@@ -31,8 +31,13 @@ from .base import Engine, MeasureRequest, cancelled_measurement, error_measureme
 ENGINE_ID = "ev_fast"
 
 
-def _scan_phi_lag(fast: np.ndarray, slow: np.ndarray, maxlag: int) -> np.ndarray:
-    """返回归一化 λ2 面，shape (n_phi, maxlag+1)（越小越接近线偏振）。"""
+def _scan_phi_lag(fast: np.ndarray, slow: np.ndarray, maxlag: int,
+                  is_cancelled=None) -> np.ndarray:
+    """返回归一化 λ2 面，shape (n_phi, maxlag+1)（越小越接近线偏振）。
+
+    ``is_cancelled``：可选回调，每 10 个 lag 查一次；取消时剩余列填 1.0
+    并提前返回（调用方随后会丢弃结果）。
+    """
     n_phi, nw = fast.shape
     # ⚠ 防越界：lag 必须 < 窗长，否则 cs_s[:, lag] 越界（子窗比 maxlag 短时必炸）。
     maxlag = max(0, min(int(maxlag), nw - 1))
@@ -40,6 +45,9 @@ def _scan_phi_lag(fast: np.ndarray, slow: np.ndarray, maxlag: int) -> np.ndarray
     cs_s = np.concatenate([np.zeros((n_phi, 1)), np.cumsum(slow * slow, axis=1)], axis=1)
     surf = np.empty((n_phi, maxlag + 1), dtype=float)
     for lag in range(maxlag + 1):
+        if is_cancelled is not None and lag % 10 == 0 and is_cancelled():
+            surf[:, lag:] = 1.0
+            break
         m = nw - lag
         a = cs_f[:, m] - cs_f[:, 0]                       # Σ fast[0:m]²
         c = cs_s[:, nw] - cs_s[:, lag]                    # Σ slow[lag:nw]²
@@ -60,13 +68,13 @@ def _parabolic(y0: float, y1: float, y2: float) -> float:
 
 
 def _measure_core(ew: np.ndarray, nw: np.ndarray, fs: float, phi_step: float,
-                  maxlag: int) -> dict:
+                  maxlag: int, is_cancelled=None) -> dict:
     phis = np.arange(0.0, 180.0, phi_step)
     sinp = np.sin(np.deg2rad(phis))[:, None]
     cosp = np.cos(np.deg2rad(phis))[:, None]
     fast = ew[None, :] * sinp + nw[None, :] * cosp
     slow = ew[None, :] * cosp - nw[None, :] * sinp
-    surf = _scan_phi_lag(fast, slow, maxlag)
+    surf = _scan_phi_lag(fast, slow, maxlag, is_cancelled=is_cancelled)
     flat = int(np.argmin(surf))
     pi, li = np.unravel_index(flat, surf.shape)
     # 抛物线细化 φ（轴向循环）与 lag
@@ -138,7 +146,8 @@ class FastEVEngine(Engine):
         underdetermined = maxlag < maxlag_req
         phi_step = float(req.options.get("phi_step", 1.0))
         req.report(0.2, "扫描 φ–δ 面")
-        core = _measure_core(ew, nw, wf.fs, phi_step, maxlag)
+        core = _measure_core(ew, nw, wf.fs, phi_step, maxlag,
+                             is_cancelled=req.is_cancelled)
         if req.is_cancelled():
             return [cancelled_measurement(self.id, req, self.version)]
         req.report(0.65, "细化与质量评估")
