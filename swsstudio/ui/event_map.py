@@ -66,10 +66,11 @@ class EventMapDialog(QDialog):
         label.setWordWrap(True)
         lay.addWidget(label)
         note = QLabel(
-            "红星=事件　红色粗线=快波方向 φ（轴向，穿过事件）　蓝色三角=当前台站　"
-            "灰色三角=当前数据里的台站　灰色细线=活动断层（DYJF 大盈江 / TCF 腾冲 / "
-            "NJF 怒江 / LRF 龙陵—瑞丽 / WDF 畹町—安定 / LCF 龙川江）　"
-            "红虚线=事件—台站连线。地图由 GMT 6.7 生成。")
+            "红星=事件　红色粗线=快波方向 φ（轴向，穿过事件）　红色虚线框=右侧局部放大范围　"
+            "蓝色三角=当前台站　灰色三角=当前数据里的台站　"
+            "深灰实线=活动断层（DYJF 大盈江 / TCF 腾冲 / NJF 怒江 / LRF 龙陵—瑞丽 / "
+            "WDF 畹町—安定 / LCF 龙川江）　浅灰虚线=国界　淡蓝细线=河流　"
+            "浅灰底纹=灰度晕渲地形　红虚线=事件—台站连线。地图由 GMT 6.7 生成。")
         note.setStyleSheet("color:#888; font-size:11px;")
         note.setWordWrap(True)
         lay.addWidget(note)

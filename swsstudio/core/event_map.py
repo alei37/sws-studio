@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,10 +25,24 @@ from .models import Record
 
 PROJ = "-JM10c"
 
+#: 出图样式版本（改配色/字体/图层后 bump，旧缓存自然失效）
+STYLE_VERSION = "2"
+
 #: 打包的断层数据（CN-faults 裁剪到滇西）；可用 SWSSTUDIO_FAULTS 覆盖
 _DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 DEFAULT_FAULTS = _DATA_DIR / "faults_yn.gmt"
 DEFAULT_FAULT_LABELS = _DATA_DIR / "fault_labels_yn.txt"
+
+#: 打包的 30″ 地形（SRTM/ETOPO 缓存，覆盖 97.4–99.4E / 23.9–26.1N）
+DEFAULT_TERRAIN = _DATA_DIR / "terrain_yn.nc"
+
+#: 低对比灰度地形 CPT（0–3000 m 从白到浅灰，供 -C 使用）
+LIGHT_CPT = """-500 255 255 255 0 255 255 255
+0 252 252 252 500 245 245 245
+500 245 245 245 1500 233 233 233
+1500 233 233 233 2500 217 217 217
+2500 217 217 217 5000 197 197 197
+"""
 
 
 class MapError(RuntimeError):
@@ -179,6 +194,79 @@ def _fault_labels() -> list[tuple[float, float, str]]:
     return out
 
 
+def terrain_path() -> Path | None:
+    """灰度地形网格：``SWSSTUDIO_TERRAIN`` 优先，其次仓内 30″ 缓存。"""
+    v = os.environ.get("SWSSTUDIO_TERRAIN")
+    if v and v.strip().lower() in ("off", "none", "0"):
+        return None
+    if v and Path(v).is_file():
+        return Path(v)
+    return DEFAULT_TERRAIN if DEFAULT_TERRAIN.is_file() else None
+
+
+@lru_cache(maxsize=4)
+def _grid_box(path: str) -> tuple[float, float, float, float] | None:
+    """读网格覆盖范围（xmin, xmax, ymin, ymax）；失败返回 None。"""
+    gmt = find_gmt()
+    if not gmt or not Path(path).is_file():
+        return None
+    try:
+        p = subprocess.run([gmt, "grdinfo", "-C", path], capture_output=True,
+                           text=True, timeout=20, env=_gmt_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    parts = (p.stdout or "").split()
+    if len(parts) < 6:
+        return None
+    try:
+        # GMT 6.7 -C 输出：<file> xmin xmax ymin ymax zmin zmax dx dy nx ny ...
+        return (float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]))
+    except ValueError:
+        return None
+
+
+def _fit_region(box, limit, *, keep_size: bool = True):
+    """把地图范围收进数据覆盖范围；能扩就扩到原宽度，扩不了就平移窗口。"""
+    x0, x1, y0, y1 = box
+    lx0, lx1, ly0, ly1 = limit
+    if x1 <= lx0 or x0 >= lx1 or y1 <= ly0 or y0 >= ly1:
+        return None
+    nx0, nx1 = max(x0, lx0), min(x1, lx1)
+    ny0, ny1 = max(y0, ly0), min(y1, ly1)
+    if keep_size:
+        w, h = min(x1 - x0, lx1 - lx0), min(y1 - y0, ly1 - ly0)
+        if nx1 - nx0 < w - 1e-9:
+            if nx1 >= lx1 - 1e-9:
+                nx0 = max(lx0, nx1 - w)
+            else:
+                nx1 = min(lx1, nx0 + w)
+        if ny1 - ny0 < h - 1e-9:
+            if ny1 >= ly1 - 1e-9:
+                ny0 = max(ly0, ny1 - h)
+            else:
+                ny1 = min(ly1, ny0 + h)
+    return (nx0, nx1, ny0, ny1)
+
+
+def _draw_terrain(gmt: str, cwd: Path, env: dict, r: str, src: Path,
+                  transp: int = 62) -> None:
+    """极简灰度晕渲：双三次加密 → 平滑 → NW 光照 → 浅灰 CPT + 60 % 透明。
+
+    30″ 网格直接晕渲会在局部图里露出一个个方块；先 grdsample 到 0.002°
+    （约 200 m）再高斯平滑，才能真正“柔和”。
+    """
+    dst = cwd / "dem.nc"
+    shutil.copy2(src, dst)
+    (cwd / "light.cpt").write_text(LIGHT_CPT, encoding="ascii")
+    _run(gmt, ["grdsample", "dem.nc", "-I0.002", "-r", "-Gdem_f.nc"], cwd, env)
+    _run(gmt, ["grdfilter", "dem_f.nc", "-Fg1.5", "-D2", "-Gdem_s.nc"], cwd, env)
+    _run(gmt, ["grdgradient", "dem_s.nc", "-A315", "-Ne0.55", "-Gdem_i.nc"], cwd, env)
+    _run(gmt, ["grdimage", "dem_s.nc", f"-R{r}", PROJ, "-Clight.cpt",
+               f"-Idem_i.nc", f"-t{transp}"], cwd, env)
+
+
 def _fast_bar(lon: float, lat: float, phi: float, half_km: float) -> str:
     """事件处快波方位（轴向）双端线段；φ 自正北顺时针，长度 ±half_km。
 
@@ -195,7 +283,7 @@ def _fast_bar(lon: float, lat: float, phi: float, half_km: float) -> str:
 
 
 def _draw_faults(gmt: str, cwd: Path, env: dict, r: str, box,
-                 labels: bool, width: str = "0.7p,#4a4a4a") -> bool:
+                 labels: bool, width: str = "0.55p,#3f3f3f") -> bool:
     path = faults_path()
     if path is None:
         return False
@@ -209,37 +297,72 @@ def _draw_faults(gmt: str, cwd: Path, env: dict, r: str, box,
                 for lo, la, txt in _fault_labels()
                 if lon0 <= lo <= lon1 and lat0 <= la <= lat1]
         if rows:
+            data = "\n".join(rows)
+            # 白色描边（比正文大 2p）→ 深灰正文；不用纯白矩形底
             _run(gmt, ["text", f"-R{r}", PROJ,
-                       "-F+f9.5p,Helvetica-Bold,#333333+jCM", "-Gwhite@25"],
-                 cwd, env, data="\n".join(rows))
+                       "-F+f11.5p,Helvetica-Bold,white+jCM"], cwd, env, data=data)
+            _run(gmt, ["text", f"-R{r}", PROJ,
+                       "-F+f9.5p,Helvetica-Bold,#383838+jCM"], cwd, env, data=data)
     return True
 
 
 def _info_box(gmt: str, cwd: Path, env: dict, r: str, rows: list[str],
               corner: tuple[float, float] = (0.0, 0.0)) -> None:
-    """图内信息框（单框，ASCII —— GMT 默认 ISO-8859-1，别放中文/φ）。"""
+    """局部图左上信息框：半透明浅白底、窄边距（ASCII，GMT 默认 ISO-8859-1）。"""
     if not rows:
         return
     spec = cwd / "legend_info.txt"
-    # 行尾补空格：legend 自动宽度按字体度量算，右边缘偶尔会切掉最后一个字符
-    lines = ["G 0.08c"] + [f"L 8.5p,Helvetica,black L {row}   " for row in rows]
+    lines = ["G 0.05c"] + [f"L 8p,Helvetica,black L {row}   " for row in rows]
     spec.write_text("\n".join(lines) + "\n", encoding="ascii", errors="replace")
-    _run(gmt, ["legend", f"-R{r}", PROJ, "-DjTL+o0.15c/0.15c",
-               "-F+gwhite@88+p0.5p,#8a8a8a", str(spec)], cwd, env)
+    _run(gmt, ["legend", f"-R{r}", PROJ, "-DjTL+o0.12c/0.12c",
+               "-F+gwhite@35+p0.4p,#b8b8b8+c0.05c", str(spec)], cwd, env)
 
 
-def _base(gmt: str, cwd: Path, env: dict, prefix: str, box, title: str) -> str:
+def _halo_text(gmt: str, cwd: Path, env: dict, r: str, data: str, *,
+               color: str = "black", size: str = "9p",
+               justify: str = "CB", dx: str = "0", dy: str = "0.12c") -> None:
+    """带白色描边的文字（前景标注在灰度地形上更容易读）。"""
+    _run(gmt, ["text", f"-R{r}", PROJ,
+               f"-F+f{float(size[:-1]) + 1.6:.1f}p,Helvetica-Bold,white+j{justify}",
+               f"-D{dx}/{dy}"], cwd, env, data=data)
+    _run(gmt, ["text", f"-R{r}", PROJ,
+               f"-F+f{size},Helvetica-Bold,{color}+j{justify}",
+               f"-D{dx}/{dy}"], cwd, env, data=data)
+
+
+def _coast_lines(gmt: str, cwd: Path, env: dict, r: str) -> None:
+    """海岸线/国界/河流（弱化：细灰虚线 + 淡蓝细河）。"""
+    _run(gmt, ["coast", f"-R{r}", PROJ,
+               "-W0.22p,gray45",              # 海岸线
+               "-N1/0.30p,gray55,4_2",        # 国界：浅灰虚线
+               "-I1/0.14p,#7fa8c4@55"],       # 河流：细、淡、半透明
+         cwd, env)
+
+
+def _coast_fill(gmt: str, cwd: Path, env: dict, r: str) -> None:
+    _run(gmt, ["coast", f"-R{r}", PROJ, "-G#f6f4ee", "-S#dbe9f3",
+               "-W0.22p,gray45", "-N1/0.30p,gray55,4_2",
+               "-I1/0.14p,#7fa8c4@55"], cwd, env)
+
+
+def _base(gmt: str, cwd: Path, env: dict, prefix: str, box, title: str,
+          terrain: Path | None, terrain_transp: int = 62) -> str:
     lon0, lon1, lat0, lat1 = box
     r = f"{lon0:.5f}/{lon1:.5f}/{lat0:.5f}/{lat1:.5f}"
     _run(gmt, ["begin", prefix, "png"], cwd, env)
-    _run(gmt, ["set", "FONT_ANNOT_PRIMARY", "9p,Helvetica,black",
-               "FONT_LABEL", "9p,Helvetica,black",
-               "FONT_TITLE", "11p,Helvetica-Bold,black",
+    _run(gmt, ["set", "FONT_ANNOT_PRIMARY", "8.5p,Helvetica,black",
+               "FONT_LABEL", "8.5p,Helvetica,black",
+               "FONT_TITLE", "10.5p,Helvetica-Bold,black",
                "FORMAT_GEO_MAP", "ddd.x", "MAP_FRAME_TYPE", "plain",
-               "MAP_TITLE_OFFSET", "0.22c"], cwd, env)
+               "MAP_FRAME_PEN", "0.6p,black", "MAP_GRID_PEN_PRIMARY", "0.1p,gray85",
+               "MAP_TITLE_OFFSET", "0.18c"], cwd, env)
+    if terrain is not None:
+        _draw_terrain(gmt, cwd, env, r, terrain, terrain_transp)
+    else:
+        _coast_fill(gmt, cwd, env, r)
+    _coast_lines(gmt, cwd, env, r)
+    # 图框/刻度/网格/标题放在底图之后、前景符号之前
     _run(gmt, ["basemap", f"-R{r}", PROJ, "-Bafg", f"-BWSne+t{title}"], cwd, env)
-    _run(gmt, ["coast", f"-R{r}", PROJ, "-G#f2f0e6", "-S#d6ebf5",
-               "-W0.35p", "-N1/0.55p", "-I1/0.35p,blue"], cwd, env)
     return r
 
 
@@ -247,19 +370,49 @@ def _plot(gmt: str, cwd: Path, env: dict, r: str, spec: list[str], data: str) ->
     _run(gmt, ["plot", f"-R{r}", PROJ] + spec, cwd, env, data=data)
 
 
-def _scale(gmt: str, cwd: Path, env: dict, box, km: int) -> None:
+def _rect(x0: float, y0: float, x1: float, y1: float) -> str:
+    return (f"{x0:.6f} {y0:.6f}\n{x1:.6f} {y0:.6f}\n"
+            f"{x1:.6f} {y1:.6f}\n{x0:.6f} {y1:.6f}\n{x0:.6f} {y0:.6f}")
+
+
+def _zoom_box(gmt: str, cwd: Path, env: dict, r: str, box) -> None:
+    """区域图上标出局部图范围：白描边 + 深红虚线。"""
     lon0, lon1, lat0, lat1 = box
-    lon, lat = (lon0 + lon1) / 2.0, lat0 + (lat1 - lat0) * 0.10
-    _run(gmt, ["basemap", f"-R{lon0:.5f}/{lon1:.5f}/{lat0:.5f}/{lat1:.5f}",
-               PROJ, f"-Lg{lon:.5f}/{lat:.5f}+c{(lon0 + lon1) / 2:.5f}/"
-               f"{(lat0 + lat1) / 2:.5f}+w{km}k+f+l{km}km"], cwd, env)
+    poly = _rect(lon0, lat0, lon1, lat1)
+    _plot(gmt, cwd, env, r, ["-W2.2p,white"], poly)
+    _plot(gmt, cwd, env, r, ["-W0.9p,#8c2f2f,3_2"], poly)
 
 
-def _text(gmt: str, cwd: Path, env: dict, r: str, color: str, data: str,
-          dy: str = "0.12c", justify: str = "CB", dx: str = "0") -> None:
-    _run(gmt, ["text", f"-R{r}", PROJ,
-               f"-F+f10p,Helvetica-Bold,{color}+j{justify}",
-               f"-D{dx}/{dy}"], cwd, env, data=data)
+def _scale(gmt: str, cwd: Path, env: dict, r: str, box, km: int,
+           where: str = "BC") -> None:
+    """自绘比例尺：半透明白底 + 黑白双段 + 0/km 标签（比 basemap -L 可控）。
+
+    ``where``：``BC`` 底部居中（局部图），``TL`` 左上角（区域图，那里没有参数框）。
+    """
+    lon0, lon1, lat0, lat1 = box
+    span_lat = lat1 - lat0
+    span_lon = lon1 - lon0
+    if where == "TL":
+        lat = lat1 - 0.16 * span_lat
+        lon = lon0 + 0.22 * span_lon
+    else:
+        lat = lat0 + 0.085 * span_lat
+        lon = (lon0 + lon1) / 2.0
+    dx = km / (111.32 * max(1e-6, math.cos(math.radians(lat))))
+    h = 0.028 * span_lat
+    x0, x1 = lon - dx / 2.0, lon + dx / 2.0
+    y0, y1 = lat - h / 2.0, lat + h / 2.0
+    # 底衬（比条略大，盖住底下断层/边界）
+    _plot(gmt, cwd, env, r, ["-Gwhite@45", "-W0.1p,#dcdcdc"],
+          _rect(x0 - 0.16 * dx, y0 - 1.15 * h, x1 + 0.16 * dx, y1 + 0.5 * h))
+    _plot(gmt, cwd, env, r, ["-Gblack", "-W0.2p,black"],
+          _rect(x0, y0, (x0 + x1) / 2.0, y1))
+    _plot(gmt, cwd, env, r, ["-Gwhite", "-W0.2p,black"],
+          _rect((x0 + x1) / 2.0, y0, x1, y1))
+    for x, txt, just in ((x0, "0", "TC"), (x1, f"{km} km", "TC")):
+        _run(gmt, ["text", f"-R{r}", PROJ,
+                   f"-F+f7p,Helvetica,#3c3c3c+j{just}",
+                   f"-D0/-0.05c"], cwd, env, data=f"{x:.6f} {y0:.6f} {txt}")
 
 
 def _north_arrow(gmt: str, cwd: Path, env: dict, r: str, box,
@@ -267,20 +420,20 @@ def _north_arrow(gmt: str, cwd: Path, env: dict, r: str, box,
     """右上角指北针（不用 -Sv：该版本会把矢量画成一条短线）。"""
     lon0, lon1, lat0, lat1 = box
     span = max(lon1 - lon0, lat1 - lat0)
-    size = size_deg or 0.055 * span
-    lon = lon1 - 0.055 * (lon1 - lon0)
-    lat = lat1 - 0.085 * (lat1 - lat0)
+    size = size_deg or 0.050 * span
+    lon = lon1 - 0.052 * (lon1 - lon0)
+    lat = lat1 - 0.080 * (lat1 - lat0)
     top = lat + size
-    _run(gmt, ["plot", f"-R{r}", PROJ, "-W1.2p,black"],
+    _run(gmt, ["plot", f"-R{r}", PROJ, "-W0.8p,#333333"],
          cwd, env, data=f"{lon:.6f} {lat:.6f}\n{lon:.6f} {top:.6f}")
-    w = size * 0.28
-    tri = (f"{lon - w:.6f} {top - size * 0.42:.6f}\n"
+    w = size * 0.22
+    tri = (f"{lon - w:.6f} {top - size * 0.36:.6f}\n"
            f"{lon:.6f} {top:.6f}\n"
-           f"{lon + w:.6f} {top - size * 0.42:.6f}\n"
-           f"{lon - w:.6f} {top - size * 0.42:.6f}")
-    _run(gmt, ["plot", f"-R{r}", PROJ, "-Gblack", "-W0.2p,black"], cwd, env, data=tri)
-    _run(gmt, ["text", f"-R{r}", PROJ, "-F+f8p,Helvetica-Bold,black+jCB",
-               f"-D0/0.10c"], cwd, env,
+           f"{lon + w:.6f} {top - size * 0.36:.6f}\n"
+           f"{lon - w:.6f} {top - size * 0.36:.6f}")
+    _run(gmt, ["plot", f"-R{r}", PROJ, "-G#333333", "-W0.1p,#333333"], cwd, env, data=tri)
+    _run(gmt, ["text", f"-R{r}", PROJ, "-F+f7.5p,Helvetica-Bold,#333333+jCB",
+               f"-D0/0.09c"], cwd, env,
          data=f"{lon:.6f} {top:.6f} N")
 
 
@@ -296,6 +449,7 @@ def _station_points(rec: Record, all_stations) -> list[tuple[float, float, str]]
             continue
         if not (-90 <= la2 <= 90 and -180 <= lo2 <= 180):
             continue
+        # 用**最新**一条事件的坐标（TNC1/TNC2 按日有坐标变化，不能取最早一条）
         pts.append((lo2, la2, str(st)))
     if not any(p[2] == rec.station for p in pts):
         info = _event_info(rec)
@@ -309,8 +463,8 @@ def render_event_map(rec: Record, cache_dir: str | Path,
     """生成/复用当前事件的区域图 + 局部图；失败抛 :class:`MapError`。
 
     ``phi_deg``/``dt_s``：当前生产测量的快波方位与延迟时间（可选）。
-    给了 phi 就在**事件位置**画双端快波方位线（红色），并在图内标注；
-    地图缓存键包含 phi/dt，改测量后不会复用旧图。
+    给了 phi 就在**事件位置**画双端快波方位线（红色），并在局部图内标注；
+    地图缓存键包含 phi/dt 与地形开关，改测量/换底图后不会复用旧图。
     """
     gmt = find_gmt()
     if not gmt:
@@ -321,6 +475,22 @@ def render_event_map(rec: Record, cache_dir: str | Path,
     info["dt_s"] = None if dt_s is None else abs(float(dt_s))
     info["faults"] = faults_path() is not None
     rlon0, rlon1, rlat0, rlat1, llon0, llon1, llat0, llat1 = _bounds(info)
+
+    terrain = terrain_path()
+    tbox = _grid_box(str(terrain)) if terrain is not None else None
+    info["terrain"] = False
+    if tbox is not None:
+        reg = _fit_region((rlon0, rlon1, rlat0, rlat1), tbox)
+        loc = _fit_region((llon0, llon1, llat0, llat1), tbox, keep_size=False)
+        if reg is not None and loc is not None:
+            rlon0, rlon1, rlat0, rlat1 = reg
+            llon0, llon1, llat0, llat1 = loc
+            info["terrain"] = True
+        else:
+            terrain = None
+    else:
+        terrain = None
+
     out_dir = Path(cache_dir).expanduser() / "maps"
     out_dir.mkdir(parents=True, exist_ok=True)
     key = "|".join(f"{v:.6f}" for v in (info["evla"], info["evlo"],
@@ -336,7 +506,8 @@ def render_event_map(rec: Record, cache_dir: str | Path,
     meas_key = (f"{info['phi_deg']:.3f}" if info["phi_deg"] is not None else "-") \
         + "|" + (f"{info['dt_s']:.4f}" if info["dt_s"] is not None else "-")
     tag = hashlib.sha1(
-        f"{rec.station}|{key}|{stations_key}|{meas_key}".encode()).hexdigest()[:12]
+        f"{rec.station}|{key}|{stations_key}|{meas_key}|t{int(info['terrain'])}|s{STYLE_VERSION}"
+        .encode()).hexdigest()[:12]
     regional = out_dir / f"{rec.station}_{tag}_regional.png"
     local = out_dir / f"{rec.station}_{tag}_local.png"
     if (regional.is_file() and local.is_file()
@@ -344,77 +515,83 @@ def render_event_map(rec: Record, cache_dir: str | Path,
         return MapResult(regional, local, info)
 
     phi = info["phi_deg"]
-    facts: list[str] = []
+    local_facts: list[str] = []
     if phi is not None:
-        facts.append(f"phi = {phi:+.1f} deg")
-        facts.append("fast axis (0 = N)")
+        local_facts.append(f"phi = {phi:+.1f} deg (axis)")
     if info["dt_s"] is not None:
-        facts.append(f"dt = {info['dt_s'] * 1000:.0f} ms")
-    if info.get("mag") is not None:
-        facts.append(f"M {info['mag']:.1f}")
-    if info.get("evdp") is not None:
-        facts.append(f"depth {info['evdp']:.0f} km")
-    facts.append(f"dist {info['dist_km']:.1f} km")
+        local_facts.append(f"dt = {info['dt_s'] * 1000:.0f} ms")
 
     tmp = Path(tempfile.mkdtemp(prefix="sws_map_"))
     env = _gmt_env()
     try:
         # ---------------- 区域图
-        r = _base(gmt, tmp, env, "regional",
-                  (rlon0, rlon1, rlat0, rlat1), "Regional")
-        _draw_faults(gmt, tmp, env, r, (rlon0, rlon1, rlat0, rlat1), labels=True)
+        rbox = (rlon0, rlon1, rlat0, rlat1)
+        r = _base(gmt, tmp, env, "regional", rbox, "Regional", terrain)
+        _draw_faults(gmt, tmp, env, r, rbox, labels=True, width="0.55p,#3f3f3f")
+        _zoom_box(gmt, tmp, env, r, (llon0, llon1, llat0, llat1))
         pts = _station_points(rec, all_stations)
         if pts:
-            _plot(gmt, tmp, env, r, ["-St0.12c", "-G#9aa0a6", "-W0.2p,#555555"],
+            _plot(gmt, tmp, env, r, ["-St0.13c", "-G#a8adb2", "-W0.3p,#3a3a3a"],
                   "\n".join(f"{lo:.6f} {la:.6f}" for lo, la, _ in pts))
-        _plot(gmt, tmp, env, r, ["-W1.0p,#e74c3c,4_2"],
+        _plot(gmt, tmp, env, r, ["-W0.9p,#c0392b,3_2"],
               f"{info['stlo']:.6f} {info['stla']:.6f}\n"
               f"{info['evlo']:.6f} {info['evla']:.6f}")
         if phi is not None:
-            _plot(gmt, tmp, env, r, ["-W2.6p,#d62728"],
-                  _fast_bar(info["evlo"], info["evla"], phi, 15.0))
-        _plot(gmt, tmp, env, r, ["-Sa0.40c", "-G#d62728", "-W0.3p,black"],
+            bar = _fast_bar(info["evlo"], info["evla"], phi, 15.0)
+            _plot(gmt, tmp, env, r, ["-W4.4p,white"], bar)
+            _plot(gmt, tmp, env, r, ["-W2.6p,#d62728"], bar)
+        _plot(gmt, tmp, env, r, ["-Sa0.42c", "-G#d62728", "-W0.35p,black"],
               f"{info['evlo']:.6f} {info['evla']:.6f}")
-        _plot(gmt, tmp, env, r, ["-St0.30c", "-G#2e86de", "-W0.3p,black"],
+        _plot(gmt, tmp, env, r, ["-St0.32c", "-G#2e86de", "-W0.4p,black"],
               f"{info['stlo']:.6f} {info['stla']:.6f}")
-        _text(gmt, tmp, env, r, "black",
-              f"{info['evlo']:.6f} {info['evla']:.6f} EVENT", "-0.10c",
-              justify="ML", dx="0.30c")
-        _text(gmt, tmp, env, r, "blue",
-              f"{info['stlo']:.6f} {info['stla']:.6f} {info['station']}", "0.26c")
-        _info_box(gmt, tmp, env, r, facts, (rlon0, rlat1))
-        _north_arrow(gmt, tmp, env, r, (rlon0, rlon1, rlat0, rlat1))
-        _scale(gmt, tmp, env, (rlon0, rlon1, rlat0, rlat1), 50)
+        _halo_text(gmt, tmp, env, r,
+                   f"{info['evlo']:.6f} {info['evla']:.6f} EVENT",
+                   color="black", size="9p", justify="MR",
+                   dx="-0.42c", dy="-0.12c")
+        _halo_text(gmt, tmp, env, r,
+                   f"{info['stlo']:.6f} {info['stla']:.6f} {info['station']}",
+                   color="#1b5fa8", size="9p", justify="CB", dy="0.30c")
+        _north_arrow(gmt, tmp, env, r, rbox)
+        _scale(gmt, tmp, env, r, rbox, 50, where="TL")
         _run(gmt, ["end"], tmp, env)
         shutil.copy2(tmp / "regional.png", regional)
 
         # ---------------- 局部图
-        r = _base(gmt, tmp, env, "local",
-                  (llon0, llon1, llat0, llat1), "Local")
-        _draw_faults(gmt, tmp, env, r, (llon0, llon1, llat0, llat1),
-                     labels=False, width="0.8p,#4a4a4a")
-        _plot(gmt, tmp, env, r, ["-W1.2p,#e74c3c,4_2"],
+        lbox = (llon0, llon1, llat0, llat1)
+        r = _base(gmt, tmp, env, "local", lbox, "Local", terrain, 70)
+        _draw_faults(gmt, tmp, env, r, lbox, labels=False, width="0.7p,#3f3f3f")
+        _plot(gmt, tmp, env, r, ["-W1.0p,#c0392b,3_2"],
               f"{info['stlo']:.6f} {info['stla']:.6f}\n"
               f"{info['evlo']:.6f} {info['evla']:.6f}")
         if phi is not None:
-            _plot(gmt, tmp, env, r, ["-W2.8p,#d62728"],
-                  _fast_bar(info["evlo"], info["evla"], phi, 1.6))
-        _plot(gmt, tmp, env, r, ["-Sa0.52c", "-G#d62728", "-W0.35p,black"],
+            bar = _fast_bar(info["evlo"], info["evla"], phi, 1.6)
+            _plot(gmt, tmp, env, r, ["-W4.6p,white"], bar)
+            _plot(gmt, tmp, env, r, ["-W2.8p,#d62728"], bar)
+        _plot(gmt, tmp, env, r, ["-Sa0.54c", "-G#d62728", "-W0.4p,black"],
               f"{info['evlo']:.6f} {info['evla']:.6f}")
-        _plot(gmt, tmp, env, r, ["-St0.38c", "-G#2e86de", "-W0.35p,black"],
+        _plot(gmt, tmp, env, r, ["-St0.40c", "-G#2e86de", "-W0.4p,black"],
               f"{info['stlo']:.6f} {info['stla']:.6f}")
-        _text(gmt, tmp, env, r, "black",
-              f"{info['evlo']:.6f} {info['evla']:.6f} EVENT", "-0.08c",
-              justify="ML", dx="0.34c")
-        _text(gmt, tmp, env, r, "blue",
-              f"{info['stlo']:.6f} {info['stla']:.6f} {info['station']}", "0.34c")
-        _text(gmt, tmp, env, r, "#c0392b",
-              f"{(info['evlo'] + info['stlo']) / 2:.6f} "
-              f"{(info['evla'] + info['stla']) / 2:.6f} "
-              f"{info['dist_km']:.1f} km", "0.18c")
-        _info_box(gmt, tmp, env, r, facts, (llon0, llat1))
-        _north_arrow(gmt, tmp, env, r, (llon0, llon1, llat0, llat1))
-        _scale(gmt, tmp, env, (llon0, llon1, llat0, llat1), 5)
+        _halo_text(gmt, tmp, env, r, f"{info['evlo']:.6f} {info['evla']:.6f} EVENT",
+                   color="black", size="9p", justify="ML", dx="0.36c", dy="-0.06c")
+        _halo_text(gmt, tmp, env, r,
+                   f"{info['stlo']:.6f} {info['stla']:.6f} {info['station']}",
+                   color="#1b5fa8", size="9p", justify="CB", dy="0.32c")
+        # 距离标签：沿垂直于测线的方向偏一点，避免压住红色虚线
+        mx = (info["evlo"] + info["stlo"]) / 2.0
+        my = (info["evla"] + info["stla"]) / 2.0
+        ddx = info["stlo"] - info["evlo"]
+        ddy = info["stla"] - info["evla"]
+        norm = max(1e-9, math.hypot(ddx, ddy))
+        off = 0.05
+        mx += (-ddy / norm) * off * (llon1 - llon0)
+        my += (ddx / norm) * off * (llat1 - llat0)
+        _run(gmt, ["text", f"-R{r}", PROJ, "-F+f7.5p,Helvetica,#a93226+jCM",
+                   "-Gwhite@40"],
+             cwd=tmp, env=env,
+             data=f"{mx:.6f} {my:.6f} {info['dist_km']:.1f} km")
+        _info_box(gmt, tmp, env, r, local_facts, (llon0, llat1))
+        _north_arrow(gmt, tmp, env, r, lbox)
+        _scale(gmt, tmp, env, r, lbox, 5)
         _run(gmt, ["end"], tmp, env)
         shutil.copy2(tmp / "local.png", local)
     finally:
@@ -423,4 +600,4 @@ def render_event_map(rec: Record, cache_dir: str | Path,
 
 
 __all__ = ["MapError", "MapResult", "find_gmt", "event_time", "faults_path",
-           "render_event_map"]
+           "terrain_path", "render_event_map"]

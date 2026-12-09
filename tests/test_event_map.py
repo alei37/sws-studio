@@ -62,3 +62,32 @@ def test_render_with_fast_direction(tmp_path):
     other = render_event_map(_rec(), tmp_path, all_stations=[("BAS", 25.118, 99.1466)],
                              phi_deg=80.0, dt_s=0.055)
     assert other.regional.name != res.regional.name
+
+
+def test_fit_region_clips_to_grid():
+    from swsstudio.core.event_map import _fit_region
+    box = (97.0, 100.5, 23.5, 26.5)          # 比网格大
+    limit = (97.4, 99.4, 23.9, 26.1)          # 30″ 地形覆盖
+    out = _fit_region(box, limit)
+    assert out is not None
+    x0, x1, y0, y1 = out
+    assert limit[0] <= x0 < x1 <= limit[1] + 1e-9
+    assert limit[2] <= y0 < y1 <= limit[3] + 1e-9
+    # 完全不相交 ⇒ None（调用方退回无地形底图）
+    assert _fit_region((80.0, 81.0, 10.0, 11.0), limit) is None
+
+
+@pytest.mark.skipif(find_gmt() is None, reason="本机没有 GMT")
+def test_terrain_flag_and_fallback(tmp_path, monkeypatch):
+    from swsstudio.core.event_map import terrain_path
+    res = render_event_map(_rec(), tmp_path / "a",
+                           all_stations=[("BAS", 25.118, 99.1466)])
+    assert isinstance(res.info.get("terrain"), bool)
+    if terrain_path() is not None:
+        assert res.info["terrain"] is True
+        # 地形缓存键：关掉地形后会重新出图（不同 tag）
+        monkeypatch.setenv("SWSSTUDIO_TERRAIN", "off")
+        res2 = render_event_map(_rec(), tmp_path / "b",
+                                all_stations=[("BAS", 25.118, 99.1466)])
+        assert res2.info["terrain"] is False
+        assert res2.regional.name != res.regional.name

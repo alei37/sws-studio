@@ -593,3 +593,20 @@ mfast_ab_measurements.tsv
 - 指北针 `_north_arrow()` 用线段 + 三角面绘制（不用 `-Sv`）。
 - 缓存键 = 坐标 + 台站集合 + φ/δt；换测量后重新出图。
 - `ui/mixins/map.py`：从 `best_mfast(rec)` 取 **生产表行**的 φ/δt 传入；状态栏同时显示 φ。
+
+### 3.22 v0.21：事件地图视觉重构
+
+- `core/event_map.py` 新增 `terrain_path()` / `STYLE_VERSION` / `DEFAULT_TERRAIN`
+  （`swsstudio/data/terrain_yn.nc`，30″ 网格，97.4–99.4/23.9–26.1）；`SWSSTUDIO_TERRAIN`
+  可换格子，`off/none/0` 关闭地形。
+- `_grid_box()`（`gmt grdinfo -C`，列序 `<file> xmin xmax ymin ymax ...`）→ `_fit_region()`
+  把地图范围收进格子覆盖；完全不相交时无地形底图。
+- `_draw_terrain()`：`grdsample -I0.002` → `grdfilter -Fg1.5 -D2` → `grdgradient -A315 -Ne0.55`
+  → `grdimage -Clight.cpt -I... -t62`（局部图 70）。
+- `_base()` 拆成「地形/底色 → 海岸线层 → 图框/网格/标题」，图框画在底图之后、符号之前。
+- `_coast_lines()`：海岸 0.22p 灰、国界 0.30p 灰虚线、河流 0.14p 淡蓝@55。
+- `_zoom_box()`：Regional 上白描边 2.2p + 深红 0.9p 虚线框。
+- `_scale()` 改为自绘（半透明白底 + 黑白双段 + 0/km），区域图放左上（`where="TL"`）、局部图底部居中。
+- `_halo_text()`：先画大 1.6p 的白字再画正文（事件/台站/断层名）；`_draw_faults` 标签也用 halo。
+- `_info_box()` 只在局部图用：`-F+gwhite@35+p0.4p,#b8b8b8+c0.05c`，两行 `phi`/`dt`。
+- 缓存键加 `s{STYLE_VERSION}`，改样式不用手删缓存。

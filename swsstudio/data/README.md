@@ -12,3 +12,13 @@
 - 替换：设置环境变量 `SWSSTUDIO_FAULTS` 指向新的 `.gmt`（`>` 分段格式）即可，不必改代码。
 
 ⚠ 断层数据属项目内部资料，随仓库内部使用；对外发表前按主项目口径引用 CN-faults 来源。
+
+## `terrain_yn.nc`
+
+- 内容：30 弧秒地形网格（241×265），覆盖 97.4–99.4°E / 23.9–26.1°N（滇西）。
+- 来源：主项目 `dsh_workflow/results/mfast_snr2/figs/_cache/relief.nc`
+  （由早期的 `@earth_relief_30s` 缓存裁剪而来；2026-12-09 复制，**不改内容**）。
+- 用途：事件地图的极简灰度晕渲底图（`core/event_map.py::_draw_terrain`，
+  先 grdsample 到 0.002° 再高斯平滑，避免 30″ 网格在局部图里露出方块）。
+- 替换：设置 `SWSSTUDIO_TERRAIN` 指向任意可被 `gmt grdinfo/grdimage` 读取的网格；
+  区域超出网格时自动退回无地形底图。
