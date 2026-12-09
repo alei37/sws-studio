@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import threading
+import time
 import os
 import shutil
 import subprocess
@@ -169,15 +171,56 @@ def _gmt_env() -> dict:
     return env
 
 
+#: 渲染线程的取消回调（thread-local：并发的旧地图线程互不影响）
+_CANCEL = threading.local()
+
+
+def set_cancel(fn) -> None:
+    _CANCEL.fn = fn
+
+
+def _cancelled() -> bool:
+    fn = getattr(_CANCEL, "fn", None)
+    try:
+        return bool(fn and fn())
+    except RuntimeError:
+        return True
+
+
 def _run(gmt: str, args: list[str], cwd: Path, env: dict,
          data: str | None = None) -> None:
+    """跑一条 GMT 命令；支持 50 ms 粒度取消（关窗/换记录时杀掉子进程）。"""
+    if _cancelled():
+        raise MapError("地图渲染已取消")
     try:
-        p = subprocess.run([gmt] + args, cwd=str(cwd), env=env, input=data,
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        p = subprocess.Popen([gmt] + args, cwd=str(cwd), env=env,
+                             stdin=subprocess.PIPE if data else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True)
+    except OSError as exc:
         raise MapError(f"GMT 调用失败：{exc}") from exc
+    try:
+        if data:
+            p.stdin.write(data)
+            p.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    deadline = time.monotonic() + 30.0
+    while p.poll() is None:
+        if _cancelled() or time.monotonic() > deadline:
+            p.kill()
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            if _cancelled():
+                raise MapError("地图渲染已取消")
+            raise MapError("GMT 调用超时（30 s）")
+        time.sleep(0.05)
+    out = p.stdout.read() if p.stdout else ""
+    err = p.stderr.read() if p.stderr else ""
     if p.returncode != 0:
-        lines = (p.stderr or p.stdout or "").strip().splitlines()
+        lines = (err or out or "").strip().splitlines()
         raise MapError("GMT 出图失败：" + (lines[-1] if lines else f"退出码 {p.returncode}"))
 
 

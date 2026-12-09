@@ -218,7 +218,8 @@ class MapThread(QThread):
         self.setObjectName("MapThread")
 
     def run(self) -> None:  # noqa: D401
-        from ..core.event_map import render_event_map
+        from ..core.event_map import render_event_map, set_cancel
+        set_cancel(self.isInterruptionRequested)
         try:
             res = render_event_map(self.rec, self.cache_dir,
                                    all_stations=self.stations,
@@ -227,5 +228,7 @@ class MapThread(QThread):
             if not self.isInterruptionRequested():
                 self.failed.emit(str(exc))
             return
+        finally:
+            set_cancel(None)
         if not self.isInterruptionRequested():
             self.done.emit(res)
