@@ -741,4 +741,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.21.1（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用）
+**版本**：v0.21.1（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+
+数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。
