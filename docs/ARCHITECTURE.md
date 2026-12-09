@@ -685,3 +685,13 @@ mfast_ab_measurements.tsv
 
 - `WaveformPanel.restyle()`：`_mfast_pool` 的 `LinearRegionItem` 用 `reg.lines` 逐条 `setPen`。
 - `MeasureMixin._history_built` 改用 `_Lru(64)`；`NavMixin._cache_clear()` 同时 `clear()`。
+
+### 3.29 v0.24.0：交互式事件图
+
+- `core/event_map_live.py`：`map_bounds` / `local_bounds` / `terrain_png`（30″ NetCDF 底图，
+  按 源mtime+范围+宽度 缓存）/ `fault_segments` / `event_points`。
+- `ui/event_map_live.py`：`LiveEventMapDialog`；matplotlib FigureCanvas + 两个 axes；
+  `set_current()` 只改 `_sel_*`/连线/局部 xlim/信息，`set_visible_ids()` 只改灰点。
+- `ui/mixins/map.py`：`show_event_map` 直接建交互窗；`_event_map_follow`（切记录）与
+  `_event_map_sync_visible`（筛选）由 `nav._run_post_select` / `records._apply_filter` 调用。
+- `core/event_map.py::render_event_map`（GMT）保留，仅测试/出版图使用。

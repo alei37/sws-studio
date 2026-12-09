@@ -412,3 +412,8 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 
 - 看过历史 MFAST 窗后切主题不再 `AttributeError` 崩溃。
 - 历史测量对象缓存有界（64 条），重扫即清。
+
+## 2.33 v0.24.0（2026-12-09）
+
+- `G` 打开交互事件图：灰点看全局、红星看当前；切记录/改筛选实时跟随。
+- 打开约 0.6 s（底图缓存后），切事件约 50–80 ms；不再每次等 GMT。

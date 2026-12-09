@@ -93,6 +93,7 @@ class NavMixin:
                 self._schedule_auto_measure(delay_ms=0)
         self._schedule_check()
         self._start_prefetch(rec)
+        self._event_map_follow(rec)
 
     # ------------------------------------------------------------------
     # 预取

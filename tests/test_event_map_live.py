@@ -1,0 +1,53 @@
+"""交互式事件地图：灰点集合、选中星标、筛选联动。"""
+from __future__ import annotations
+
+import pytest
+
+from swsstudio.config import DEMO_DATA_DIR
+from swsstudio.core.catalog import scan_workspace
+
+
+@pytest.fixture()
+def demo_records():
+    recs, _ = scan_workspace([str(DEMO_DATA_DIR)])
+    assert recs
+    return recs
+
+
+def _stations(recs):
+    return [(r.station, r.meta.get("stla"), r.meta.get("stlo")) for r in recs]
+
+
+def test_live_map_gray_points_follow_filter(qtbot, demo_records, tmp_path):
+    from swsstudio.ui.event_map_live import LiveEventMapDialog
+
+    dlg = LiveEventMapDialog(None, records=demo_records,
+                             visible_ids=[r.id for r in demo_records[:3]],
+                             current=demo_records[0], stations=_stations(demo_records),
+                             cache_dir=str(tmp_path))
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert len(dlg._events_reg.get_offsets()) == 3
+    dlg.set_visible_ids([r.id for r in demo_records])
+    assert len(dlg._events_reg.get_offsets()) == len(demo_records)
+    dlg.only_filtered.setChecked(False)      # 全部事件
+    assert len(dlg._events_reg.get_offsets()) == len(demo_records)
+    dlg.close()
+
+
+def test_live_map_selected_star_moves(qtbot, demo_records, tmp_path):
+    from swsstudio.ui.event_map_live import LiveEventMapDialog
+
+    dlg = LiveEventMapDialog(None, records=demo_records,
+                             visible_ids=[r.id for r in demo_records],
+                             current=demo_records[0], stations=_stations(demo_records),
+                             cache_dir=str(tmp_path))
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.set_current(demo_records[1])
+    off = dlg._sel_reg.get_offsets()
+    meta = demo_records[1].meta
+    assert off[0][0] == pytest.approx(float(meta["evlo"]))
+    assert off[0][1] == pytest.approx(float(meta["evla"]))
+    assert demo_records[1].event in dlg.windowTitle()
+    dlg.close()

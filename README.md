@@ -445,6 +445,15 @@ v0.12 的 code review 留了三件事，这版做完：
 - 切主题不再崩：`LinearRegionItem` 没有 `setPen`，改为遍历 `reg.lines` 改画笔。
 - `_history_built` 改为有界 LRU（64），`_cache_clear()` 一并清空，长时间连续浏览不涨内存。
 
+### 3.26 v0.24.0：交互式事件位置图（2026-12-09）
+
+- 事件地图改为 **matplotlib 客户端绘制**：底图（30″ 灰度地形）由 GMT 只渲染一次并缓存，
+  断层/台站/事件/快波方向都是 artist。
+- 灰点 = 当前筛选内所有事件；红星 = 当前事件；蓝三角 = 当前台站；红虚线框 = 局部放大范围。
+- 切记录时只更新红星、连线、局部范围和文字，**不再起 GMT 子进程**；筛选变化只更新灰点。
+- 对话框可勾选「只显示当前筛选结果」或看全部事件；可保存当前图。
+- 旧的 GMT 单张出图（`render_event_map`）保留给测试/出版图，GUI 不再调用。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -797,6 +806,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.22.4（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.24.0（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

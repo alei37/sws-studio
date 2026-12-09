@@ -655,3 +655,21 @@ def test_cache_clear_empties_history_built(win, qtbot):
     win._history_built = built
     win._cache_clear()
     assert len(built) == 0
+
+
+def test_live_map_follows_filter_and_selection(win, qtbot):
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
+    win.show_event_map()
+    qtbot.waitUntil(lambda: getattr(win, "_event_map_dialog", None) is not None,
+                    timeout=8000)
+    dlg = win._event_map_dialog
+    win.filter_edit.setText("BAS")
+    win._apply_filter()
+    qtbot.wait(50)
+    assert len(dlg._events_reg.get_offsets()) == len(win._row_ids)
+    if len(win._row_ids) > 1:
+        win.table.selectRow(1)
+        qtbot.wait(50)
+        off = dlg._sel_reg.get_offsets()
+        assert len(off) == 1
+    dlg.close()

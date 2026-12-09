@@ -348,6 +348,7 @@ class RecordsMixin:
         self._row_index = {r.record_id: i for i, r in enumerate(rows)}
         self._ensure_current_visible()
         self._refresh_stats(shown=len(rows))      # 显示条数会随过滤/去重变化
+        self._event_map_sync_visible()
 
     def _clear_current(self, hint: str = "") -> None:
         """清掉当前记录（右栏、标注、测量结果都复位）。"""
