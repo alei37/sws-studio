@@ -105,7 +105,7 @@ class MeasureMixin:
         self._latest_by_record[rec.id] = hist + base
         self._history_record_id = rec.id
         self._show_measurements(self._latest_by_record[rec.id])
-        self.status_left.setText(summarize_history(rows))
+        self.status_left.setText(summarize_history(rows, prod_row=self.best_mfast(rec)))
         self.measure_hint.setText(
             "已显示历史 MFAST 结果（生产表口径，读自盘上结果、未重跑）："
             "橙色虚线带 = MFAST 自选窗；Ctrl+M 可用当前窗重算一次作对照。")
@@ -417,10 +417,32 @@ class MeasureMixin:
                 f"（φ={w.get('phi', float('nan')):.1f}° δt={w.get('dt_s', 0) * 1000:.0f} ms）"
                 f"；共 {len(wins)} 个滤波带（默认显示生产表那一行）")
 
+    def _save_comment_draft(self) -> None:
+        """切换记录前把没保存的备注按 record_id 存起来（v0.18）。
+
+        旧实现换记录直接改用库里的 comment ⇒ 正在输入的草稿被静默清空。
+        """
+        old = getattr(self, "current", None)
+        if old is None or not hasattr(self, "comment_edit"):
+            return
+        review = self.reviews.get(old.id)
+        stored = (review.comment if review else "") or ""
+        text = self.comment_edit.text()
+        drafts = getattr(self, "_comment_drafts", None)
+        if drafts is None:
+            drafts = self._comment_drafts = {}
+        if text.strip() and text != stored:
+            drafts[old.id] = text
+        elif old.id in drafts and text == "":
+            drafts.pop(old.id, None)
+
     def set_decision(self, decision: str) -> None:
         rec = self.current
         if rec is None:
             self.status_left.setText("先选择一条记录")
+            return
+        if self.current_wf is None:
+            self.status_left.setText("当前记录没有可读波形，不能判定")
             return
         try:
             review = self.store.set_review(rec.id, decision,
@@ -430,13 +452,28 @@ class MeasureMixin:
             QMessageBox.warning(self, "保存失败", str(exc))
             return
         self.reviews[rec.id] = review
+        drafts = getattr(self, "_comment_drafts", None)
+        if drafts:
+            drafts.pop(rec.id, None)     # 已随判定写库，草稿作废
         self._update_row_decision(rec.id)
         self._refresh_stats()
-        if (hasattr(self, "decision_combo")
-                and self.decision_combo.currentData() not in (None, "all")):
-            self._apply_filter()          # 判定筛选生效时，刚判的那条应立刻移出列表
+        filter_active = (hasattr(self, "decision_combo")
+                         and self.decision_combo.currentData() not in (None, "all"))
+        next_id = None
+        if filter_active:
+            rows = list(self._row_ids)
+            if rows:
+                pos = rows.index(rec.id) if rec.id in rows else -1
+                next_id = rows[(pos + 1) % len(rows)]
+            self._apply_filter()          # 刚判的那条移出列表
+            # _ensure_current_visible 会退回第一条；这里显式选原来的“下一条”
+            if next_id in getattr(self, "_row_index", {}):
+                self.table.selectRow(self._row_index[next_id])
         self.status_left.setText(f"{rec.station} {rec.event} → {DECISION_LABELS.get(decision, decision)}")
-        if self.auto_next_check.isChecked() and decision in (DECISION_PASS, DECISION_FAIL):
+        # ⚠ 筛选刚重建过模型时不能再 move_record，否则会越过已经选中的下一条
+        #（v0.18 修：正式审阅时每判一条漏看一条）。
+        if (not filter_active and self.auto_next_check.isChecked()
+                and decision in (DECISION_PASS, DECISION_FAIL)):
             self.move_record(1, next_pending=True)
 
     def _update_row_decision(self, record_id: str) -> None:

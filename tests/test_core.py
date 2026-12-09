@@ -222,3 +222,16 @@ def test_scan_speed_demo():
     dt = time.perf_counter() - t0
     assert len(recs) >= 18
     assert dt < 5.0, f"demo 扫描过慢: {dt:.2f}s"
+
+
+def test_component_consistency_rejects_mixed_components():
+    """2023.334 XDJ 那类 .e 比 .n/.z 晚 26 s 的记录必须报错，不能拼成一条。"""
+    base = dict(nzyear=2023, nzjday=334, nzhour=16, nzmin=24, nzsec=0,
+                b=0.0, evla=24.969, evlo=99.2046, evdp=22.0,
+                stla=25.118, stlo=99.1466)
+    n = dict(base, nzsec=26, evla=25.4761, evlo=98.6403, evdp=16.66)
+    rec = Record(id="x", station="XDJ", basename="x", paths={},
+                 event="2023.334.01.36.XDJ", lineage="nlloc", period="p1+2")
+    with pytest.raises(ValueError, match="三分量不是同一事件"):
+        sacio._check_component_consistency({"e": base, "n": n, "z": base}, rec, 100.0)
+    sacio._check_component_consistency({"e": base, "n": base, "z": base}, rec, 100.0)

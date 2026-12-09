@@ -33,9 +33,11 @@ from .history import LINEAGE_DIRS, _parse_res_file, lineage_dir_name
 _PHI_TOL = 0.01
 #: δt 的匹配容差（秒）；两边都是 6 位小数
 _DT_TOL = 1e-4
+#: λmax 的匹配容差（生产表 8 位小数；测试/旧表可能只给 2 位）
+_LAMBDA_TOL = 1e-2
 
 #: 缓存版本（映射逻辑变了就 +1）
-MAP_VERSION = 1
+MAP_VERSION = 2
 
 
 @dataclass
@@ -105,6 +107,15 @@ def _row_matches(row: dict, table_row: dict) -> bool:
                 return False
     except (TypeError, ValueError):
         pass
+    # λmax 是区分「同 φ/δt 不同滤波带」的关键列（2024.050 BLJ 等 129 行）
+    try:
+        lam = table_row.get("lambdamax")
+        if lam not in (None, "") and row.get("lambdamax") is not None:
+            a, b = float(row["lambdamax"]), float(lam)
+            if abs(a - b) > max(_LAMBDA_TOL, abs(b) * 1e-6):
+                return False
+    except (TypeError, ValueError):
+        pass
     return True
 
 
@@ -126,7 +137,6 @@ class ProductionMap:
     def __init__(self, cfg):
         self.cfg = cfg
         self._master: dict[tuple[str, str, str], dict] | None = None
-        self._res_index: dict[tuple[str, str, str], list[Path]] | None = None
         self._entries: dict[tuple[str, str, str], ProductionEntry] = {}
         self._cache: dict[str, dict] = {}
         self._cache_loaded = False
@@ -141,11 +151,16 @@ class ProductionMap:
 
     def _make_cache_path(self) -> Path:
         table = self._table_path()
-        try:
-            st = table.stat()
-            fingerprint = f"{st.st_size:x}-{st.st_mtime_ns:x}"
-        except OSError:
-            fingerprint = "missing"
+        parts = []
+        for p in (table, Path(str(getattr(self.cfg, "production_index_tsv", "") or "")),
+                  Path(str(getattr(self.cfg, "mfast_root", "") or "")),
+                  Path(str(getattr(self.cfg, "mfast_clustxy_root", "") or ""))):
+            try:
+                st = p.stat()
+                parts.append(f"{st.st_size:x}-{st.st_mtime_ns:x}")
+            except OSError:
+                parts.append("missing")
+        fingerprint = "_".join(parts)
         cache_dir = Path(getattr(self.cfg, "cache_dir", "") or ".")
         return cache_dir / f"production_map_v{MAP_VERSION}_{fingerprint}.json"
 
@@ -179,40 +194,32 @@ class ProductionMap:
         except OSError:
             self._master = {}
 
-    # ------------------------------------------------------------------ .res 索引
-    def _load_res_index(self) -> None:
-        if self._res_index is not None:
-            return
-        idx: dict[tuple[str, str, str], list[Path]] = defaultdict(list)
-        root = Path(self.cfg.mfast_root).expanduser()
-        for lin in LINEAGE_DIRS:
-            lin_dir = root / lin
-            if not lin_dir.is_dir():
-                continue
-            for sta_dir in lin_dir.iterdir():
-                if not sta_dir.is_dir():
-                    continue
-                try:
-                    with os.scandir(sta_dir) as it:
-                        for entry in it:
-                            name = entry.name
-                            if not name.endswith(".res"):
-                                continue
-                            event = ".".join(name.split(".")[:5])
-                            if event:
-                                idx[(lin, sta_dir.name, event)].append(Path(entry.path))
-                except OSError:
-                    continue
-        self._res_index = idx
-
+    # ------------------------------------------------------------------ .res 路径
     def _res_paths(self, key: tuple[str, str, str], record: str | None = None) -> list[Path]:
-        self._load_res_index()
-        paths = list((self._res_index or {}).get(key, []))
+        """只扫该站目录的 ``<event>.*.res``（不再建全库索引，冷调用 ~ms）。
+
+        ⚠ v0.18 修：旧实现首次 resolve 会全库扫 .res，实测 3.66 s 冻结 GUI；
+        而且创建失败会拖慢检查线程的取消。
+        """
+        lin, sta, event = key
+        station_dir = Path(self.cfg.mfast_root).expanduser() / self._lineage_dir(lin) / str(sta)
+        try:
+            paths = [p for p in station_dir.glob(f"{event}.*.res") if p.is_file()]
+        except OSError:
+            return []
         if record:
             paths = [p for p in paths if p.name.startswith(record + ".")]
         return sorted(paths)
 
     # ------------------------------------------------------------------ 解析
+    def _find_res_row(self, key, record: str, table_row: dict):
+        """在指定 record 的 `.res` 里找与生产表行逐列一致的那一行。"""
+        for path in self._res_paths(key, record):
+            for row in _parse_res_file(path, key[2], key[0]):
+                if _row_matches(row, table_row):
+                    return row, path
+        return None
+
     def _entry_from_master(self, key, table_row, with_window: bool) -> ProductionEntry | None:
         assert self._master is not None
         master = self._master.get(key)
@@ -224,43 +231,31 @@ class ProductionMap:
         grid = self._clustxy_path(key[0], key[1], record)
         if not grid.is_file():
             return None
+        # ⚠ master_index.record 不是生产频带（上游按 φ/δt 近似挑的），必须用
+        # `.res` 的 Dφ/Dδt/λmax 校验；校验失败就返回 None，让 resolve 走 .res 全扫回退。
+        found = self._find_res_row(key, record, table_row)
+        if found is None:
+            return None
+        row, res_path = found
+        if not with_window and row.get("wbeg") is None:
+            return None
         entry = ProductionEntry(
-            lineage=key[0], station=key[1], event=key[2], record=record,
-            phi=float(table_row.get("phi_deg") or master.get("phi_deg") or 0.0),
-            dt=abs(float(table_row.get("dt_s") or master.get("dt_s") or 0.0)),
-            grade=str(table_row.get("grade", "") or ""),
-            snr=float(table_row.get("snr") or 0.0),
-            phi_err=(float(table_row["phi_err_deg"])
-                     if table_row.get("phi_err_deg") not in (None, "") else None),
-            dt_err=(float(table_row["dt_err_s"])
-                    if table_row.get("dt_err_s") not in (None, "") else None),
-            lambdamax=(float(table_row["lambdamax"])
-                       if table_row.get("lambdamax") not in (None, "") else None),
-            clustxy_path=str(grid),
-            source="master_index",
+            lineage=key[0], station=key[1], event=key[2],
+            record=str(row.get("record") or record),
+            phi=float(row["phi"]), dt=abs(float(row["tlag"])),
+            grade=str(row.get("grade", "") or ""),
+            snr=float(row.get("snr") or 0.0),
+            phi_err=row.get("dphi"), dt_err=row.get("ddt"),
+            lambdamax=row.get("lambdamax"),
+            band_lo=row.get("band_lo"), band_hi=row.get("band_hi"),
+            wbeg=float(row["wbeg"]), wend=float(row["wend"]),
+            clustxy_path=str(self._clustxy_path(key[0], key[1],
+                                                str(row.get("record") or record))),
+            res_path=str(res_path), source="master_index",
         )
-        if with_window:
-            self._fill_window(entry, table_row)
         return entry
 
-    def _fill_window(self, entry: ProductionEntry, table_row: dict) -> None:
-        """从该 record 的 `.res` 里取生产窗/频带（只读一个文件）。"""
-        key = (entry.lineage, entry.station, entry.event)
-        for path in self._res_paths(key, entry.record):
-            for row in _parse_res_file(path, entry.event, entry.lineage):
-                if not _row_matches(row, table_row):
-                    continue
-                entry.record = row.get("record") or entry.record
-                entry.wbeg = float(row["wbeg"])
-                entry.wend = float(row["wend"])
-                entry.band_lo = float(row["band_lo"])
-                entry.band_hi = float(row["band_hi"])
-                entry.res_path = str(path)
-                entry.source = entry.source or "res"
-                return
-
     def _entry_from_res(self, key, table_row) -> ProductionEntry | None:
-        self._load_res_index()
         best = None
         for path in self._res_paths(key):
             for row in _parse_res_file(path, key[2], key[0]):
@@ -281,7 +276,9 @@ class ProductionMap:
                     clustxy_path=str(self._clustxy_path(key[0], key[1], record)),
                     res_path=str(path), source="res",
                 )
-                if best is None or entry.snr > best.snr:
+                # 多行仍相同时，生产表按 λmax 最大（A/B 已由表过滤）；网格存在优先。
+                score = (entry.has_grid, entry.lambdamax or 0.0, entry.snr)
+                if best is None or score > (best.has_grid, best.lambdamax or 0.0, best.snr):
                     best = entry
         return best
 

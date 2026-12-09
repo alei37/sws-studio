@@ -29,6 +29,9 @@ class SettingsMixin:
         try:
             self._collect_settings()
             path = self.cfg.save()
+        except RuntimeError:
+            # 窗口/控件已析构（延迟保存的 timer 晚到）⇒ 静默放弃，别打错误日志
+            return None
         except Exception as exc:  # noqa: BLE001
             LOG.exception("保存配置失败")
             if not silent:
@@ -39,8 +42,15 @@ class SettingsMixin:
         return path
 
     def _schedule_config_save(self, delay_ms: int = 1500) -> None:
-        """改设置后延迟保存（连续拖动不会写很多次）。"""
-        QTimer.singleShot(delay_ms, lambda: self._save_config(silent=True))
+        """改设置后延迟保存（连续拖动不会写很多次，重复调用只保留最后一次）。"""
+        timer = getattr(self, "_cfg_save_timer", None)
+        if timer is None:
+            from PySide6.QtCore import QTimer
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._save_config(silent=True))
+            self._cfg_save_timer = timer
+        timer.start(max(0, int(delay_ms)))
 
     def set_theme(self, mode: str) -> None:
         """切换主题：写配置 + 立即应用到所有控件与 pyqtgraph 画布。"""

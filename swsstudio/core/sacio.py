@@ -9,6 +9,7 @@ import math
 import os
 import struct
 from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Optional
 
 import numpy as np
@@ -231,6 +232,66 @@ def guess_s_pick(hdr: dict) -> Optional[float]:
     return None
 
 
+def _component_start(hdr: dict) -> datetime | None:
+    """SAC 头段 nz* → 绝对起点；缺字段/占位值返回 None。"""
+    try:
+        y, d, hh, mm, ss = (int(hdr[k]) for k in
+                            ("nzyear", "nzjday", "nzhour", "nzmin", "nzsec"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if y < 1900 or not (1 <= d <= 366):
+        return None
+    try:
+        return datetime(y, 1, 1) + timedelta(days=d - 1, hours=hh, minutes=mm, seconds=ss)
+    except ValueError:
+        return None
+
+
+def _check_component_consistency(hdrs: dict[str, dict], record: Record, fs: float) -> None:
+    """三分量必须是同一事件、同一时间起点（v0.18 修）。
+
+    2023+ cut 目录实测有记录 `.e` 比 `.n/.z` 晚 26 s、事件坐标也不同（同名文件覆盖坑）；
+    旧实现按数组头部截断，会静默把两个事件拼成一条。这里显式报错，不给半个波形。
+    """
+    ref = hdrs.get("e") or {}
+    ref_t = _component_start(ref)
+    ref_b = ref.get("b")
+    ref_ev = (ref.get("evla"), ref.get("evlo"), ref.get("evdp"))
+    ref_st = (ref.get("stla"), ref.get("stlo"))
+    bad = []
+    for comp in ("n", "z"):
+        h = hdrs.get(comp) or {}
+        t = _component_start(h)
+        if ref_t is not None and t is not None:
+            dt = abs((t - ref_t).total_seconds())
+            if dt > max(1.0, 2.0 / max(fs, 1e-9)):
+                bad.append(f"{comp} 起点晚/早 {dt:.3f} s")
+        try:
+            if (ref_b is not None and h.get("b") is not None
+                    and abs(float(h["b"]) - float(ref_b)) > max(0.02, 2.0 / max(fs, 1e-9))):
+                bad.append(f"{comp} b={h['b']} ≠ e b={ref_b}")
+        except (TypeError, ValueError):
+            pass
+        for label, a, b, tol in (
+            ("EVLA", ref_ev[0], h.get("evla"), 1e-3),
+            ("EVLO", ref_ev[1], h.get("evlo"), 1e-3),
+            ("EVDP", ref_ev[2], h.get("evdp"), 0.1),
+            ("STLA", ref_st[0], h.get("stla"), 1e-3),
+            ("STLO", ref_st[1], h.get("stlo"), 1e-3),
+        ):
+            try:
+                if a is None or b is None or abs(float(a)) >= 999 or abs(float(b)) >= 999:
+                    continue
+                if abs(float(a) - float(b)) > tol:
+                    bad.append(f"{comp} {label}={float(b):.6g} ≠ e {float(a):.6g}")
+            except (TypeError, ValueError):
+                continue
+    if bad:
+        raise ValueError(
+            f"三分量不是同一事件/同一时间起点：{record.station} {record.event}；"
+            + "；".join(bad[:4]) + "（疑似 cut 同名覆盖，先隔离/重切，不能直接测）")
+
+
 def load_record(record: Record) -> Waveform:
     """加载一条记录的三分量；缺分量/采样率不一致时报错。
 
@@ -267,6 +328,7 @@ def load_record(record: Record) -> Waveform:
     if max(fs_list) / min(fs_list) > 1.001:
         raise ValueError(f"三分量采样率不一致: {fs_list}")
     fs = float(np.median(fs_list))
+    _check_component_consistency(hdrs, record, fs)
     npts = min(len(v) for v in arrays.values())
     meta = dict(hdrs["e"])
     meta.update(_compute_geometry(hdrs["e"]))

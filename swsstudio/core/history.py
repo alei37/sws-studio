@@ -126,14 +126,32 @@ def _align(ew: np.ndarray, nw: np.ndarray, phi: float, dt: float, fs: float):
 
 
 def _is_prod_row(r: dict, prod: dict | None) -> bool:
-    """这一条 .res 行是不是生产表里的那一行（φ/δt 双匹配；表是四舍五入后的值）。"""
+    """这一条 .res 行是不是生产表里的那一行。
+
+    ⚠ 只比 φ/δt 会把同 φ/δt 的不同滤波带全标成生产（实测 561 行）；
+    必须把 Dφ/Dδt/λmax 一起比（表是四舍五入后的值）。
+    """
     if not prod:
         return False
     try:
-        return (abs(float(r.get("phi")) - float(prod.get("phi_deg"))) < 0.01
-                and abs(abs(float(r.get("tlag"))) - float(prod.get("dt_s"))) < 1e-4)
+        if (abs(float(r.get("phi")) - float(prod.get("phi_deg"))) >= 0.01
+                or abs(abs(float(r.get("tlag"))) - float(prod.get("dt_s"))) >= 1e-4):
+            return False
     except (TypeError, ValueError, KeyError):
         return False
+    for key, pkey, tol in (("dphi", "phi_err_deg", 0.01),
+                           ("ddt", "dt_err_s", 1e-4),
+                           ("lambdamax", "lambdamax", 1e-6)):
+        try:
+            want = prod.get(pkey)
+            got = r.get(key)
+            if want in (None, "") or got is None:
+                continue
+            if abs(float(got) - float(want)) > max(tol, abs(float(want)) * 1e-6):
+                return False
+        except (TypeError, ValueError):
+            continue
+    return True
 
 
 def build_measurements(wf: Waveform, rows: Iterable[dict],
@@ -195,14 +213,18 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
     return out
 
 
-def summarize(rows: Iterable[dict]) -> str:
-    """一行摘要：带数 + 最好评级的 φ/δt。"""
+def summarize(rows: Iterable[dict], prod_row: dict | None = None) -> str:
+    """一行摘要：带数 + 生产行（没有生产行时最好评级）的 φ/δt。"""
     rows = list(rows)
     if not rows:
         return ""
     order = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
-    best = sorted(rows, key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
-                                       -float(r.get("snr") or 0.0)))[0]
+    prod_hits = [r for r in rows if _is_prod_row(r, prod_row)]
+    if prod_hits:
+        best = prod_hits[0]
+    else:
+        best = sorted(rows, key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
+                                           -float(r.get("snr") or 0.0)))[0]
     return (f"历史 MFAST〔生产表口径〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
             f"φ={float(best.get('phi') or 0):.1f}° δt={abs(float(best.get('tlag') or 0)) * 1000:.0f} ms "
             f"（{best.get('band_lo')}–{best.get('band_hi')} Hz，窗 {float(best.get('wbeg') or 0):.2f}–"

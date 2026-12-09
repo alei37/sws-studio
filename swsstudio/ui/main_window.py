@@ -81,6 +81,7 @@ from .mixins.queue import QueueMixin
 from .mixins.qc import QcMixin
 from .mixins.settings import SettingsMixin
 from .mixins.keys import KeysMixin
+from .mixins.map import MapMixin
 
 LOG = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ def _compact(combo, chars: int = 10, min_w: int = 100) -> None:
 
 
 class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
-               QueueMixin, SettingsMixin, KeysMixin, QcMixin, QMainWindow):
+               QueueMixin, SettingsMixin, KeysMixin, QcMixin, MapMixin, QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None, dataset: str | None = None):
         super().__init__(parent)
         if config is None:
@@ -504,6 +505,10 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self.truth_label.setObjectName("dim")
         self.truth_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         header.addWidget(self.truth_label, 0)
+        self.map_btn = QPushButton("地图")
+        self.map_btn.setToolTip("当前事件在哪里（区域图 + 局部放大，快捷键 G）")
+        self.map_btn.clicked.connect(self.show_event_map)
+        header.addWidget(self.map_btn, 0)
         lay.addLayout(header)
 
         v_split = QSplitter(Qt.Vertical)
@@ -595,6 +600,10 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         act_focus = QAction("聚焦测量窗", self)
         act_focus.triggered.connect(lambda: self.wave_panel.focus_window())
         m_view.addAction(act_focus)
+        act_map = QAction("当前事件地图 (G)", self)
+        act_map.setToolTip("显示当前记录的事件位置、台站位置与震中距")
+        act_map.triggered.connect(self.show_event_map)
+        m_view.addAction(act_map)
 
         # 主题：浅色（默认，白底）/ 深色 —— 立即生效并写进配置
         m_theme = m_view.addMenu("主题")
@@ -617,7 +626,12 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         m_view.addAction(act_mfast)
 
         m_help = menubar.addMenu("帮助")
-        act_about = QAction("关于 / 快捷键", self)
+        act_help = QAction("快捷键与工作流… (?)", self)
+        act_help.setShortcut("F1")
+        act_help.triggered.connect(self.show_help_dialog)
+        m_help.addAction(act_help)
+        m_help.addSeparator()
+        act_about = QAction("关于", self)
         act_about.triggered.connect(self.show_about)
         m_help.addAction(act_about)
 
@@ -642,15 +656,21 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         self._qc_dialog.activateWindow()
 
     def set_qc_results(self, results: dict, summary: dict) -> None:
-        """接收批量体检结果：更新主表体检列/筛选，当前记录在结果里就刷新检查页。"""
-        self._qc_results = dict(results or {})
+        """接收批量体检结果：更新主表体检列/筛选，当前记录在结果里就刷新检查页。
+
+        ⚠ 分范围体检只更新传入的那部分，不能把主表已有全量体检清空（v0.18 修）。
+        """
+        merged = dict(self._qc_results or {})
+        merged.update(results or {})
+        self._qc_results = merged
         self._qc_summary = dict(summary or {})
-        counts = (summary or {}).get("counts") or {}
-        if counts:
-            self.health_label.setText(
-                f"体检：可疑 {counts.get('suspicious', 0)}/{counts.get('total', len(results))}")
-        elif self._qc_results:
-            self.health_label.setText(f"体检：{len(self._qc_results)} 条")
+        # 以合并后的逐条 level 重新计数，避免局部 summary 把总数写小
+        levels = [str((v or {}).get("level", "")) for v in merged.values()]
+        suspicious = sum(1 for x in levels if x in ("bad", "warn", "no_data"))
+        if merged:
+            self.health_label.setText(f"体检：可疑 {suspicious}/{len(merged)}")
+        else:
+            self.health_label.setText("体检：无结果")
         if hasattr(self, "health_combo"):
             self.health_combo.setEnabled(bool(self._qc_results))
         if hasattr(self, "susp_btn"):
@@ -730,15 +750,8 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
                 f"后台体检完成：{c.get('total', len(results))} 条 · 不可信 {c.get('bad', 0)} · "
                 f"可疑 {c.get('warn', 0)} · 无网格 {c.get('no_data', 0)} · 稳 {c.get('ok', 0)}"
                 f"（可疑合计 {c.get('suspicious', 0)}）")
-        if (getattr(self.cfg, "auto_health_focus", True)
-                and self._check_mode()
-                and c.get("suspicious", 0)
-                and self.health_combo.currentData() == "all"):
-            idx = self.health_combo.findData("susp")
-            if idx >= 0:
-                self.health_combo.setCurrentIndex(idx)
-                self._apply_filter()
-                self.next_suspicious()
+        # ⚠ 不自动切筛选/抢当前记录（v0.18 修）：后台体检完成时用户可能正在
+        # 手动筛选/输备注；只更新「体检」列和状态文字，跳转交给「只看可疑」。
 
     def _on_health_failed(self, message: str) -> None:
         if self.sender() is not self._qc_thread:
@@ -765,15 +778,28 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         return roots, str(self.cfg.mfast_root), "real"
 
     def browse_dataset(self) -> None:
+        prev = self.dataset_combo.currentIndex()
         path = QFileDialog.getExistingDirectory(self, "选择数据目录（含三分量 SAC）", str(Path.home()))
         if not path:
+            # 取消 ⇒ 回到原来的数据源，别把下拉框停在 demo（reload 会扫 demo）
             self.dataset_combo.blockSignals(True)
-            self.dataset_combo.setCurrentIndex(0)
+            self.dataset_combo.setCurrentIndex(prev if prev >= 0 else 0)
             self.dataset_combo.blockSignals(False)
             return
+        # 成功：扫描该目录，并把下拉框停在「选择目录…」但不重复触发
+        self.dataset_combo.blockSignals(True)
+        idx = self.dataset_combo.findData("browse")
+        if idx >= 0:
+            self.dataset_combo.setCurrentIndex(idx)
+        self.dataset_combo.blockSignals(False)
         self._scan_roots([path], None, "目录: " + Path(path).name)
 
     def reload_dataset(self) -> None:
+        """重新扫描**上一次实际扫的那份**（不是下拉框当前项）。"""
+        spec = getattr(self, "_active_scan", None)
+        if spec:
+            self._scan_roots(*spec)
+            return
         self.load_dataset(self.dataset_combo.currentData())
 
     PROJECT_ROOT = "/home/ljl/dsh/dsh_workflow"
@@ -783,28 +809,8 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
         show_help_dialog(self)
 
     def show_about(self) -> None:
-        QMessageBox.information(
-            self, "关于 / 快捷键",
-            f"{APP_NAME} {APP_VERSION}\n\n"
-            "快捷键（测量模式）：\n"
-            "  Space   测量\n"
-            "  1 / P   合格\n"
-            "  2       不合格\n"
-            "  3 / U   待复核\n"
-            "  ← →     上一条 / 下一条\n"
-            "  W       聚焦测量窗\n"
-            "  R       重置缩放\n"
-            "  Ctrl+M  用 MFAST 重测当前记录\n\n"
-            "快捷键（标注模式）：\n"
-            "  ← →     微调当前标注点 ±0.01 s（Shift ±0.1 s）\n"
-            "  Ctrl+←→ 仍然切记录\n"
-            "  F       切换待标点（A 快波起跳 / B 慢波起跳）\n"
-            "  Space   不触发测量\n"
-            "  Ctrl+Z  撤销上一步标注操作\n"
-            "  （鼠标：左键单击设点，Shift+单击强制 B，Ctrl+单击强制 A）\n\n"
-            "内核：MFAST 2.2（生产链）+ 快速 EV（Silver & Chan）；"
-            "可通过 ~/.config/swsstudio/engines/ 放置外部内核（ENGINES=[...]）。")
-        QTimer.singleShot(0, lambda: None)
+        from .help_dialog import show_about_dialog
+        show_about_dialog(self)
 
     def _stop_threads(self, timeout_ms: int = 3000) -> None:
         """关窗前把后台线程停干净。
@@ -819,6 +825,14 @@ class MainWindow(RecordsMixin, MeasureMixin, AnnotateMixin, CheckMixin,
             except Exception:  # noqa: BLE001
                 pass
         self._stop_qc_thread()
+        for th in list(getattr(self, "_orphan_threads", []) or []):
+            try:
+                th.requestInterruption()
+                if th.isRunning():
+                    th.wait(timeout_ms)
+            except Exception:  # noqa: BLE001
+                pass
+        self._orphan_threads = []
         for name in ("_scan_thread", "_measure_thread", "_check_thread"):
             th = getattr(self, name, None)
             if th is None:

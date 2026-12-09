@@ -289,7 +289,8 @@ def _none_if_nan(x: float | None):
 def summarize_windows(rows: list[dict], prod_phi: float | None = None,
                       prod_dt: float | None = None,
                       prod_window: tuple[float, float] | None = None,
-                      prod_band: tuple[float, float] | None = None) -> dict:
+                      prod_band: tuple[float, float] | None = None,
+                      grid_band: tuple[float, float] | None = None) -> dict:
     """稳定性统计（对一份 ``.clustxy`` 逐窗网格做汇总）。
 
     返回键：
@@ -313,7 +314,8 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
     ``frac_phi_off30`` 偏离生产 φ >30° 的窗占比
     ``frac_phi_ortho`` 偏离生产 φ >60°（正交歧义）的窗占比
     ``frac_ddt_unc``   Dδt >0.1 s 的窗占比
-    ``grid_has_prod``  网格里是否找得到生产 φ/δt（±0.01° / ±0.1 ms）
+    ``grid_has_prod``  网格里是否找得到生产 φ/δt（±0.01° / ±0.1 ms）且频带一致
+    ``band_ok``        生产频带与网格频带是否一致（未知时 None）
     ``prod_wbeg/prod_wend`` 生产窗（回显入参）
     ``prod_band``      生产频带（回显入参）
     ================== =========================================================
@@ -358,6 +360,13 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
 
     # 以生产解为参照的「换窗偏离」占比（体检阈值用；没有生产 φ 时为 None）
     frac_off15 = frac_off30 = frac_ortho = frac_ddt_unc = None
+    band_ok = None
+    if prod_band and grid_band:
+        try:
+            band_ok = (abs(float(prod_band[0]) - float(grid_band[0])) < 1e-6
+                       and abs(float(prod_band[1]) - float(grid_band[1])) < 1e-6)
+        except (TypeError, ValueError, IndexError):
+            band_ok = None
     grid_has_prod = None
     if prod_phi is not None and phis:
         p = float(prod_phi)
@@ -376,6 +385,8 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
                 and abs(float(r["dt"]) - float(prod_dt)) <= 1e-4
                 for r in valid
                 if r.get("phi") is not None and r.get("dt") is not None)
+            if band_ok is False:
+                grid_has_prod = False
         except (TypeError, ValueError):
             grid_has_prod = None
 
@@ -399,6 +410,7 @@ def summarize_windows(rows: list[dict], prod_phi: float | None = None,
         "frac_phi_ortho": frac_ortho,
         "frac_ddt_unc": frac_ddt_unc,
         "grid_has_prod": grid_has_prod,
+        "band_ok": band_ok,
         "prod_wbeg": None if prod_window is None else float(prod_window[0]),
         "prod_wend": None if prod_window is None else float(prod_window[1]),
         "prod_band": None if prod_band is None else [float(prod_band[0]), float(prod_band[1])],

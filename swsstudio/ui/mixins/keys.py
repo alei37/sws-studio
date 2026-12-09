@@ -153,6 +153,8 @@ class KeysMixin:
             return self.next_unjudged
         if key == Qt.Key.Key_Question:
             return self.show_help_dialog
+        if key == Qt.Key.Key_G:
+            return self.show_event_map
         if key == Qt.Key.Key_F:
             return self._on_f_key
         if key == Qt.Key.Key_W:

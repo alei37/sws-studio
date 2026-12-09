@@ -39,17 +39,14 @@ class HealthService:
             rows = [r for r in (getattr(rec, "mfast", None) or [])
                     if r.get("source") == "prod_ab"]
             row = rows[0] if rows else None
-        ent = entry if entry is not None else self.resolve(rec, row, with_window=False)
+        ent = entry if entry is not None else self.resolve(rec, row, with_window=True)
         if use_cache and self.cache is not None and ent is not None:
-            cached = self.cache.get(rec.id, ent.clustxy_path)
+            cached = self.cache.get(rec.id, ent.clustxy_path, cross=cross)
             if cached is not None:
-                if cross is not None:
-                    cached.cross_phi, cached.cross_dt = cross
-                    cached.cross_n = 2 if (cross[0] is not None or cross[1] is not None) else 1
                 return cached
         res = analyze_target(rec, row, ent, cross=cross, grid_rows=grid_rows)
         if self.cache is not None and ent is not None:
-            self.cache.put(res, ent.clustxy_path)
+            self.cache.put(res, ent.clustxy_path, cross=cross)
         return res
 
     def cross_group(self, rec, groups: dict) -> tuple[float | None, float | None]:
@@ -68,18 +65,18 @@ class HealthService:
         for i, (rec, row) in enumerate(targets, 1):
             if cancel is not None and cancel():
                 break
-            entry = self.resolve(rec, row, with_window=False)
+            entry = self.resolve(rec, row, with_window=True)
             xp, xd = self.cross_group(rec, groups)
-            cached = (self.cache.get(rec.id, entry.clustxy_path)
+            cached = (self.cache.get(rec.id, entry.clustxy_path, cross=(xp, xd))
                       if self.cache is not None and entry is not None else None)
             if cached is not None:
-                cached.cross_phi, cached.cross_dt = xp, xd
-                cached.cross_n = 2 if (xp is not None or xd is not None) else 1
                 res = cached
                 hits += 1
             else:
                 res = self.analyze(rec, row, entry=entry, cross=(xp, xd),
                                    use_cache=False)
+                if self.cache is not None and entry is not None:
+                    self.cache.put(res, entry.clustxy_path, cross=(xp, xd))
             results[rec.id] = res.to_dict()
             if progress is not None and (i % 25 == 0 or i == total):
                 progress(i, total, f"体检 {i}/{total}（缓存命中 {hits}）")

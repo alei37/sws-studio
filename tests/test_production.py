@@ -169,3 +169,48 @@ def test_old_caliber_fields_are_ignored(tmp_path):
     cfg = AppConfig.load(p)
     assert not hasattr(cfg, "caliber")
     assert not hasattr(cfg, "mfast_resel_root")
+
+
+def _res_variant(record: str, **kw) -> str:
+    parts = _res_line(record).split(",")
+    idx = dict(phi=22, dphi=23, dt=20, ddt=21, lam=36)
+    for k, v in kw.items():
+        parts[idx[k]] = str(v)
+    return ",".join(parts)
+
+
+def test_master_wrong_band_is_rejected_and_res_fallback_wins(tmp_path):
+    """master_index.record 同 φ/δt 但错了滤波带：必须按 λmax 落到正确 .res。"""
+    root, table, master = _make_tree(tmp_path)
+    sta = root / "real" / "BAS"
+    wrong = "2023.334.16.24.BAS.0.5-5.fb1"
+    (sta / f"{wrong}.11月.res").write_text(
+        _res_variant(wrong, dphi=99.0, ddt=0.2, lam=99.0) + "\n", encoding="utf-8")
+    (sta / f"{wrong}.clustxy").write_text(
+        "0 7.995 9.478636 19.0 99.0 0.055 0.2\n", encoding="utf-8")
+    master.write_text(
+        "lineage\tstation\tevent\trecord\tphi_deg\tdt_s\n"
+        f"real\tBAS\t2023.334.16.24.BAS\t{wrong}\t19.0\t0.055\n", encoding="utf-8")
+    e = ProductionMap(_cfg(tmp_path, root, table, master)).resolve(
+        _rec(), _row(), with_window=True)
+    assert e is not None
+    assert e.record.endswith(".2-3.fb1")
+    assert e.source == "res"
+    assert e.band == (2.0, 3.0)
+
+
+def test_master_change_invalidates_mapping_cache(tmp_path):
+    root, table, master = _make_tree(tmp_path)
+    cfg = _cfg(tmp_path, root, table, master)
+    pm = ProductionMap(cfg)
+    e1 = pm.resolve(_rec(), _row(), with_window=True)
+    pm.save_cache()
+    assert e1 is not None
+    # 同一个 cache_dir，但 master_index 换成另一条记录（不存在的 grid）
+    master.write_text(
+        "lineage\tstation\tevent\trecord\tphi_deg\tdt_s\n"
+        "real\tBAS\t2023.334.16.24.BAS\t2023.334.16.24.BAS.9-9.fb1\t19.0\t0.055\n",
+        encoding="utf-8")
+    pm2 = ProductionMap(cfg)
+    e2 = pm2.resolve(_rec(), _row(), with_window=True)
+    assert e2 is not None and e2.record.endswith(".2-3.fb1")

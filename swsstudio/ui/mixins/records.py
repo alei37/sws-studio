@@ -71,6 +71,9 @@ class RecordsMixin:
             self._pending_scans.append((roots, mfast_root, label, table_tsv))
             self.status_left.setText(f"已排队扫描：{label}（等待当前扫描结束）")
             return
+        # 记住这次实际扫描的 spec：重新扫描必须扫同一份（v0.18 修：
+        # 取消/浏览目录后 reload 会扫错数据源）
+        self._active_scan = (list(roots), mfast_root, label, table_tsv)
         self.status_left.setText(f"扫描中：{label} …")
         self.reload_btn.setEnabled(False)
         th = ScanThread(roots, mfast_root, self,
@@ -104,6 +107,7 @@ class RecordsMixin:
         # 新扫描 = 旧体检结果/线程作废；先停掉旧线程（晚到的 finished 会被 sender 守卫丢掉）
         if hasattr(self, "_stop_qc_thread"):
             self._stop_qc_thread()
+        self._station_coords_cache = None
         # 重新扫描/换口径：生产映射、体检缓存、跨血缘分组全部作废
         if hasattr(self, "_invalidate_check_context"):
             self._invalidate_check_context()
@@ -340,6 +344,7 @@ class RecordsMixin:
 
     def _clear_current(self, hint: str = "") -> None:
         """清掉当前记录（右栏、标注、测量结果都复位）。"""
+        self._save_comment_draft()
         self.current = None
         self.current_wf = None
         self.current_s_pick = None
@@ -416,19 +421,31 @@ class RecordsMixin:
         self._sync_window_spins(win)
 
     def select_record(self, rec: Record) -> None:
+        self._save_comment_draft()
         self.current = rec
         try:
             wf = load_record(rec)
         except Exception as exc:  # noqa: BLE001
             self.current_wf = None
+            self.current_s_pick = None
+            self._current_win = None
+            self._history_record_id = None
             self.wave_panel.clear()
             self.result_panel.clear()
             self.annotate_panel.set_context(None, None)
             self.annotate_panel.load_annotation(None)
             self.header_label.setText(f"{rec.station} {rec.event} — 读取失败")
+            self.truth_label.setText("")
+            self.comment_edit.clear()
             self.measure_hint.setText(f"读取波形失败：{exc}")
+            self.measure_btn.setEnabled(False)
+            for b in (self.pass_btn, self.fail_btn, self.flag_btn):
+                b.setEnabled(False)
             return
         self.current_wf = wf
+        self.measure_btn.setEnabled(True)
+        for b in (self.pass_btn, self.fail_btn, self.flag_btn):
+            b.setEnabled(True)
         s_pick = rec.s_pick if rec.s_pick is not None else self._fallback_s_pick(wf)
         self.current_s_pick = s_pick
         dur = float(wf.t[-1])
@@ -483,9 +500,11 @@ class RecordsMixin:
             else:
                 self.truth_label.setText("历史 MFAST: 无")
 
-        # 备注回填
+        # 备注回填：优先未保存草稿，其次库里的判定备注
         review = self.reviews.get(rec.id)
-        self.comment_edit.setText(review.comment if review else "")
+        draft = getattr(self, "_comment_drafts", {}).get(rec.id)
+        self.comment_edit.setText(draft if draft is not None
+                                  else (review.comment if review else ""))
         # 已有测量优先显示
         saved = self._latest_by_record.get(rec.id)
         if saved:

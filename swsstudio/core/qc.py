@@ -24,7 +24,7 @@ from typing import Iterable
 from .stability import _ang_diff, read_clustxy, summarize_windows
 
 #: 体检算法/字段版本（改字段就 +1，旧缓存自动作废）
-QC_VERSION = 1
+QC_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,12 @@ class QcThresholds:
     cross_phi_warn: float = 20.0       # °（跨血缘）
     cross_dt_warn: float = 0.15        # s
     min_win_warn: int = 30
+    min_valid_warn: int = 10
+    null_frac_warn: float = 0.10
+    null_frac_bad: float = 0.30
+    #: 按 3638 条实测分布标定：p98≈0.90、p99≈0.95（median 0.21）
+    frac_ddt_unc_warn: float = 0.90
+    frac_ddt_unc_bad: float = 0.97
 
     @property
     def tag(self) -> str:
@@ -101,6 +107,7 @@ class QcResult:
     frac_phi_ortho: float | None = None
     frac_ddt_unc: float | None = None
     grid_has_prod: bool | None = None
+    band_ok: bool | None = None
     window_ok: bool | None = None
     # 跨血缘
     cross_phi: float | None = None
@@ -160,6 +167,9 @@ def classify(summary: dict, cross_phi: float | None = None,
     if grid_ok is False:
         reasons.append("网格里找不到生产 φ/δt")
         bad = True
+    if summary.get("band_ok") is False:
+        reasons.append("网格频带与生产频带不一致")
+        bad = True
     if window_ok is False:
         reasons.append("生产窗与网格不一致")
         bad = True
@@ -168,6 +178,18 @@ def classify(summary: dict, cross_phi: float | None = None,
     if n and n < th.min_win_warn:
         reasons.append(f"窗数 {int(n)}<{th.min_win_warn}")
         warn = True
+    n_valid = summary.get("n_valid")
+    if n_valid is not None and n and n_valid < th.min_valid_warn:
+        reasons.append(f"有效窗 {int(n_valid)}<{th.min_valid_warn}")
+        bad = True
+    null_frac = _num(summary.get("null_frac"))
+    if null_frac is not None:
+        if null_frac > th.null_frac_bad:
+            reasons.append(f"null 窗 {null_frac:.0%}>{th.null_frac_bad:.0%}")
+            bad = True
+        elif null_frac > th.null_frac_warn:
+            reasons.append(f"null 窗 {null_frac:.0%}>{th.null_frac_warn:.0%}")
+            warn = True
 
     ps = _num(summary.get("phi_spread"))
     if ps is not None:
@@ -197,12 +219,13 @@ def classify(summary: dict, cross_phi: float | None = None,
             warn = True
 
     dd = _num(summary.get("prod_dt_dev"))
-    if dd is not None:
-        if dd > th.prod_dt_dev_bad:
-            reasons.append(f"生产δt偏离 {dd * 1000:.0f}ms>{th.prod_dt_dev_bad * 1000:g}ms")
+    dd_abs = abs(dd) if dd is not None else None
+    if dd_abs is not None:
+        if dd_abs > th.prod_dt_dev_bad:
+            reasons.append(f"生产δt偏离 {dd * 1000:+.0f}ms>{th.prod_dt_dev_bad * 1000:g}ms")
             bad = True
-        elif dd > th.prod_dt_dev_warn:
-            reasons.append(f"生产δt偏离 {dd * 1000:.0f}ms>{th.prod_dt_dev_warn * 1000:g}ms")
+        elif dd_abs > th.prod_dt_dev_warn:
+            reasons.append(f"生产δt偏离 {dd * 1000:+.0f}ms>{th.prod_dt_dev_warn * 1000:g}ms")
             warn = True
 
     off30 = _num(summary.get("frac_phi_off30"))
@@ -218,6 +241,14 @@ def classify(summary: dict, cross_phi: float | None = None,
     if ortho is not None and ortho > th.frac_ortho_warn:
         reasons.append(f"正交窗 {ortho:.0%}>{th.frac_ortho_warn:.0%}")
         warn = True
+    unc = _num(summary.get("frac_ddt_unc"))
+    if unc is not None:
+        if unc > th.frac_ddt_unc_bad:
+            reasons.append(f"Dδt 不可用窗 {unc:.0%}>{th.frac_ddt_unc_bad:.0%}")
+            bad = True
+        elif unc > th.frac_ddt_unc_warn:
+            reasons.append(f"Dδt 不可用窗 {unc:.0%}>{th.frac_ddt_unc_warn:.0%}")
+            warn = True
 
     xp = _num(cross_phi)
     if xp is not None and xp > th.cross_phi_warn:
@@ -233,9 +264,11 @@ def classify(summary: dict, cross_phi: float | None = None,
         (ps or 0.0) / th.phi_spread_bad,
         (pd or 0.0) / th.prod_phi_dev_bad,
         (ds or 0.0) / th.dt_spread_bad,
-        (dd or 0.0) / th.prod_dt_dev_bad,
+        (dd_abs or 0.0) / th.prod_dt_dev_bad,
         (off30 or 0.0) / th.frac_off30_bad,
         (ortho or 0.0) / th.frac_ortho_warn,
+        (null_frac or 0.0) / th.null_frac_bad,
+        (unc or 0.0) / th.frac_ddt_unc_bad,
         (xp or 0.0) / th.cross_phi_warn,
         (xd or 0.0) / th.cross_dt_warn,
     ]
@@ -249,6 +282,18 @@ def classify(summary: dict, cross_phi: float | None = None,
 
 
 # --------------------------------------------------------------------- 单条
+def band_from_record(record: str | None) -> tuple[float, float] | None:
+    """从 ``...0.2-3.fb3`` 解析滤波带；解析不了返回 None。"""
+    import re
+    m = re.search(r"\.(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\.", record or "")
+    if not m:
+        return None
+    try:
+        return (float(m.group(1)), float(m.group(2)))
+    except ValueError:
+        return None
+
+
 def _window_ok(rows: list[dict], wbeg: float | None, wend: float | None,
                phi: float | None, dt: float | None) -> bool | None:
     """生产窗是否在网格里、且同窗 φ/δt 与生产表一致。"""
@@ -316,10 +361,16 @@ def analyze_target(rec, table_row: dict | None, entry,
                                 prod_window=((entry.wbeg, entry.wend)
                                              if entry.wbeg is not None and entry.wend is not None
                                              else None),
-                                prod_band=entry.band)
+                                prod_band=entry.band,
+                                grid_band=band_from_record(entry.record))
     win_ok = _window_ok(rows, entry.wbeg, entry.wend, phi, dt)
     xp, xd = (None, None) if cross is None else cross
     level, reasons, score = classify(summary, xp, xd, win_ok, thresholds)
+    if entry.wbeg is None or entry.wend is None or entry.band is None:
+        # 没有生产窗/频带 ⇒ 不能把当前窗冒充生产窗；这是映射/数据问题，不能判稳
+        level = "bad"
+        reasons = ["缺生产窗/频带（不能对比目标函数面）"] + reasons
+        score = max(score, 1.5)
     base.update(
         n_win=int(summary.get("n_win") or summary.get("n") or 0),
         phi_median=summary.get("phi_median"),
@@ -335,6 +386,7 @@ def analyze_target(rec, table_row: dict | None, entry,
         frac_phi_ortho=summary.get("frac_phi_ortho"),
         frac_ddt_unc=summary.get("frac_ddt_unc"),
         grid_has_prod=summary.get("grid_has_prod"),
+        band_ok=summary.get("band_ok"),
         window_ok=win_ok,
         cross_phi=xp, cross_dt=xd,
         cross_n=2 if (xp is not None or xd is not None) else 1,
@@ -420,7 +472,8 @@ class QcCache:
         except OSError:
             return []
 
-    def get(self, record_id: str, clustxy_path: str) -> QcResult | None:
+    def get(self, record_id: str, clustxy_path: str,
+            cross: tuple[float | None, float | None] | None = None) -> QcResult | None:
         raw = self.load().get(record_id)
         if not raw:
             return None
@@ -428,16 +481,24 @@ class QcCache:
         now = self._file_meta(clustxy_path) if clustxy_path else []
         if meta != now or not now:
             return None
+        # 跨血缘变了 ⇒ level/reasons 要重算，别拿旧结论（v0.18 修）
+        old_cross = raw.get("_cross")
+        new_cross = None if cross is None else [cross[0], cross[1]]
+        if old_cross != new_cross:
+            return None
         data = dict(raw)
-        data.pop("_file", None)
+        for key in ("_file", "_cross"):
+            data.pop(key, None)
         try:
             return QcResult.from_dict(data)
         except TypeError:
             return None
 
-    def put(self, result: QcResult, clustxy_path: str) -> None:
+    def put(self, result: QcResult, clustxy_path: str,
+            cross: tuple[float | None, float | None] | None = None) -> None:
         data = result.to_dict()
         data["_file"] = self._file_meta(clustxy_path) if clustxy_path else []
+        data["_cross"] = None if cross is None else [cross[0], cross[1]]
         self.entries[result.record_id] = data
 
     def save(self) -> None:

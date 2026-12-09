@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.17.0"
+APP_VERSION = "0.19.0"
 #: 配置 schema 版本（v0.16 起 3 = 仅 snr3；旧配置在 MainWindow 启动时迁移）
 CONFIG_VERSION = 3
 
@@ -135,8 +135,6 @@ class AppConfig:
     # v0.17：记住上次用的模式（分析为主，测量模式默认）；自动体检仍默认开
     last_mode: str = "measure"
     auto_health_check: bool = True
-    # 自动体检完成后自动切到「仅可疑」并跳到第一条（用户手动改过筛选就不动）
-    auto_health_focus: bool = True
 
     # ------------------------------------------------------------------
     def __post_init__(self) -> None:

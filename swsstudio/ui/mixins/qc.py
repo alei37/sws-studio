@@ -56,6 +56,13 @@ class QcMixin:
             self.queue_priority_check.setChecked(False)
         if getattr(self, "_queue_only", False):
             self.act_queue_only.setChecked(False)
+        # 判定/体检筛选也会隐藏目标（v0.18 修：只清文本/评级时常见组合跳不过去）
+        for combo in (getattr(self, "decision_combo", None),
+                      getattr(self, "health_combo", None)):
+            if combo is not None:
+                idx = combo.findData("all")
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
         self._apply_filter()
         if record_id in self._row_index:
             self.table.selectRow(self._row_index[record_id])

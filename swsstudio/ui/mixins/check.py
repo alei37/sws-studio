@@ -59,11 +59,11 @@ class CheckMixin:
                 "EV 手动模式：拖动半透明窗口选窗，松手即用 EV 快核重算（φ/δt 实时更新）；"
                 "「目标函数」页看 EV 的 λ² 面。Ctrl+M 可切到 MFAST 生产链做对照。")
             if self.current is not None:
-                # EV 手动：把该记录的历史 MFAST 测量摘掉，只看 EV
+                # EV 手动：只在显示层过滤历史 MFAST，**不改** _latest_by_record
+                #（v0.18 修：旧实现切回测量后历史行永久没了）
                 self._history_record_id = None
                 rows = [m for m in self._latest_by_record.get(self.current.id, [])
                         if getattr(m, "mode", "") != "history"]
-                self._latest_by_record[self.current.id] = rows
                 if rows:
                     self._show_measurements(rows)
                 self._schedule_auto_measure(delay_ms=0)
@@ -80,8 +80,13 @@ class CheckMixin:
             self._schedule_check()
             return
 
-        # 其它模式：隐藏稳定性页
+        # 其它模式：隐藏稳定性页 + 清检查面（否则测量模式目标函数页永远空白）
         self.result_panel.set_stability_visible(False)
+        self.result_panel.clear_check_surface()
+        if mode == MODE_MEASURE and self.current is not None:
+            rows = self._latest_by_record.get(self.current.id)
+            if rows:
+                self._show_measurements(rows)
 
     # ------------------------------------------------------------------
     # 稳定性模块（主线程 import）
@@ -192,9 +197,7 @@ class CheckMixin:
 
         service = self._health_service()
         cross = self._cross_for(rec)
-        band = self._current_band()
         tlag_max = float(self.tlag_spin.value())
-        cur_win = self._current_window()
         want_surface = self._surface_tab_active()
         record_id = rec.id
 
@@ -215,7 +218,7 @@ class CheckMixin:
                 "record": getattr(entry, "record", None),
                 "window": [entry.wbeg, entry.wend] if entry and entry.wbeg is not None
                 and entry.wend is not None else None,
-                "band": list(entry.band) if entry and entry.band else list(band),
+                "band": list(entry.band) if entry and entry.band else None,
             }
             if entry is None:
                 return {"state": "no_entry", "prod": prod_info, "summary": {},
@@ -242,14 +245,18 @@ class CheckMixin:
                                     cross=cross)
             qcd = qcres.to_dict()
 
+            # ⚠ 没有生产窗/频带就**不**用当前波形窗/工具栏带兜底：
+            # 那会把“别的窗”的目标函数面冒充生产窗对比（v0.18 修）。
             win = ((entry.wbeg, entry.wend)
-                   if entry.wbeg is not None and entry.wend is not None else cur_win)
-            band_use = entry.band or band
+                   if entry.wbeg is not None and entry.wend is not None else None)
+            band_use = entry.band
             surface: dict = {}
             sharp: dict = {}
             note = ""
             if not want_surface:
                 note = "目标函数面未算（切到「目标函数」页会自动算）"
+            elif win is None or band_use is None:
+                note = "缺生产窗/频带，目标函数面不算（避免拿当前窗冒充）"
             elif win:
                 report(0.75, "算目标函数面…")
                 dts = [float(r["dt"]) for r in rows if r.get("dt") is not None]
@@ -277,8 +284,12 @@ class CheckMixin:
             source = f"MFAST .clustxy（{n} 窗）"
             if entry.wbeg is not None and entry.wend is not None:
                 source += f" · 生产窗 {entry.wbeg:.3f}–{entry.wend:.3f} s"
+            else:
+                source += " · 缺生产窗"
             if entry.band:
                 source += f" · {entry.band[0]:g}–{entry.band[1]:g} Hz"
+            else:
+                source += " · 缺生产频带"
             return {
                 "state": "ok",
                 "source": source,
@@ -298,6 +309,7 @@ class CheckMixin:
         th.ok.connect(self._on_check_ok)
         th.failed.connect(self._on_check_failed)
         th.progress.connect(lambda msg, frac: self.status_left.setText(f"检查：{msg}"))
+        th.finished.connect(th.deleteLater)
         self._check_thread = th
         th.start()
 
@@ -309,23 +321,45 @@ class CheckMixin:
         self.result_panel.set_check_surface({}, prod=prod or {}, sharpness={})
         self.status_left.setText(text)
 
-    def _stop_check_thread(self, timeout_ms: int = 3000) -> None:
+    def _stop_check_thread(self, timeout_ms: int = 800) -> None:
+        """请求中断并短暂等待；超时就把线程挂到孤儿表，关窗时统一等。
+
+        ⚠ 旧实现 wait(3000) 在 GUI 线程同步阻塞（冷启动建索引时实测卡 3 s），
+        超时后还直接置 None ⇒ 关窗时 _stop_threads 找不到它 ⇒ abort。
+        v0.18 起：映射改为只扫本站目录（~90 ms），这里再兜一层。
+        """
         th = getattr(self, "_check_thread", None)
         if th is None:
             return
         try:
             th.requestInterruption()
-            th.wait(timeout_ms)
-        except RuntimeError:  # pragma: no cover - 线程已结束
-            pass
+            if th.isRunning():
+                th.wait(timeout_ms)
+            running = th.isRunning()
+        except RuntimeError:          # C++ 对象已 deleteLater：没什么可等的
+            self._check_thread = None
+            return
+        if running:
+            orphans = getattr(self, "_orphan_threads", None)
+            if orphans is None:
+                orphans = self._orphan_threads = []
+            orphans.append(th)
         self._check_thread = None
 
     # ------------------------------------------------------------------
     # 结果回填
     # ------------------------------------------------------------------
     def _on_check_ok(self, record_id: str, payload: dict) -> None:
+        # 旧线程晚到的结果：新检查已启动 ⇒ sender 不是当前线程，丢弃
+        try:
+            if self.sender() is not None and self.sender() is not self._check_thread:
+                return
+        except RuntimeError:          # sender 的 C++ 对象已析构
+            return
         # 留一份给脚本/测试核对（生产解、窗数、来源、体检结论）
         self._last_check_payload = {"record_id": record_id, **(payload or {})}
+        if not self._check_mode():
+            return                      # 已切出检查模式：不要把检查面写进测量模式
         if self.current is None or record_id != self.current.id:
             return                      # 切记录了：丢掉这条结果
         payload = payload or {}
@@ -370,6 +404,13 @@ class CheckMixin:
         self.status_left.setText(" · ".join(bits))
 
     def _on_check_failed(self, record_id: str, message: str) -> None:
+        try:
+            if self.sender() is not None and self.sender() is not self._check_thread:
+                return
+        except RuntimeError:
+            return
+        if not self._check_mode():
+            return
         if self.current is None or record_id != self.current.id:
             return
         self.result_panel.set_stability([], {}, "")

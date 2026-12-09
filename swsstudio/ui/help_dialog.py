@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from ..config import APP_NAME, APP_VERSION
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QTextBrowser,
                                QVBoxLayout)
@@ -44,6 +46,7 @@ HELP_HTML = """
 <tr><td><code>W / R</code></td><td>聚焦测量窗 / 重置缩放</td></tr>
 <tr><td><code>Ctrl + M</code></td><td>用 MFAST 生产链重测当前记录</td></tr>
 <tr><td><code>Ctrl + Z</code></td><td>标注模式撤销</td></tr>
+<tr><td><code>G</code></td><td>当前事件地图</td></tr>
 <tr><td><code>?</code> / <code>F1</code></td><td>本帮助</td></tr>
 </table>
 <p style="color:#888">扩展：新内核放到 <code>swsstudio/core/engines/</code> 并在 registry 注册；

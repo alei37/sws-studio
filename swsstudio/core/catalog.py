@@ -122,6 +122,7 @@ def _scan(root: Path, progress: Optional[Callable[[int, int], None]] = None,
             "t0": hdr.get("t0"), "t5": hdr.get("t5"),
             "stla": hdr.get("stla"), "stlo": hdr.get("stlo"), "stel": hdr.get("stel"),
             "evla": hdr.get("evla"), "evlo": hdr.get("evlo"), "evdp": hdr.get("evdp"),
+            "mag": hdr.get("mag"),
             "dist": hdr.get("dist"), "baz": hdr.get("baz"), "gcarc": hdr.get("gcarc"),
             "file_size": file_size, "size_ok": size_ok,
         }
@@ -176,8 +177,10 @@ def load_nograde_tsv(path) -> dict[tuple[str, str, str], dict]:
     由 dsh_workflow/scripts/mfast_nograde_diagnose.py 生成。
     """
     out: dict[tuple[str, str, str], dict] = {}
+    if path in (None, ""):
+        return out                       # 空串 ≠ "."：Path("") 是当前目录，会 IsADirectoryError
     path = Path(path)
-    if not path.exists():
+    if not path.is_file():
         return out
     with open(path, newline="") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
@@ -271,7 +274,10 @@ def load_mfast_tsv(tsv: Path, source: str = "tsv") -> dict[tuple[str, str, str],
     两表评级不同的有 143 条（prod=BCl vs all_grades=ACl）——那正是旧实现取错行的地方。
     """
     index: dict[tuple[str, str, str], list[dict]] = {}
-    if not tsv.exists():
+    if tsv in (None, ""):
+        return index
+    tsv = Path(tsv)
+    if not tsv.is_file():
         return index
     with open(tsv, newline="") as fh:
         reader = csv.DictReader(fh, delimiter="\t")
@@ -335,7 +341,7 @@ _SUMM_COL = dict(wbeg=15, wend=16, snr=19, tlag=20, dtlag=21, phi=22, dfast=23,
 
 
 def _parse_summ(path: Path) -> list[dict]:
-    """解析 MFAST 的 ``selroseAB.<STA>.summ`` / ``<STA>.<NNN>.summ``。
+    r"""解析 MFAST 的 ``selroseAB.<STA>.summ`` / ``<STA>.<NNN>.summ``。
 
     ⚠ 三个坑（2026-11-13 修，之前这段**实测 100% 解析不出东西**）：
       1. **必须按 "," 切、且保留空字段**：真实行里第 17/18 列是空的

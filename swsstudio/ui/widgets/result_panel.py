@@ -253,6 +253,14 @@ class ResultPanel(QWidget):
     # ------------------------------------------------------------------
     # 检查 MFAST 模式：窗口稳定性 + 目标函数
     # ------------------------------------------------------------------
+    def clear_check_surface(self) -> None:
+        """退出检查模式时清掉检查面，避免它粘住测量模式的目标函数页。"""
+        self._check_surface = None
+        self.surf_img.clear()
+        self.surf_marker.setData([], [])
+        self.prod_marker.setData([], [])
+        self.surf_hint.setText("（切到「目标函数」页会自动算当前测量的 λ² 面）")
+
     def set_stability_visible(self, visible: bool) -> None:
         """显示/隐藏「稳定性」页签（检查 MFAST 模式）。"""
         idx = getattr(self, "_stability_tab_index", -1)

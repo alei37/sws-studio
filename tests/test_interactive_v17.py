@@ -84,3 +84,33 @@ def test_hidden_stability_tab_switches_away(qtbot):
     p.tabs.setCurrentIndex(p._stability_tab_index)
     p.set_stability_visible(False)
     assert p.tabs.currentIndex() != p._stability_tab_index
+
+
+def test_event_map_button_opens(qtbot, win):
+    from PySide6.QtWidgets import QApplication, QDialog
+    from swsstudio.core.event_map import find_gmt
+    if find_gmt() is None:
+        import pytest
+        pytest.skip("本机没有 GMT")
+    qtbot.waitUntil(lambda: win.current is not None, timeout=5000)
+    win.show_event_map()
+    qtbot.waitUntil(lambda: any(isinstance(w, QDialog) and w.isVisible()
+                                and "事件位置" in w.windowTitle()
+                                for w in QApplication.topLevelWidgets()), timeout=8000)
+    dlg = next(w for w in QApplication.topLevelWidgets()
+               if isinstance(w, QDialog) and "事件位置" in w.windowTitle())
+    assert dlg.windowTitle().startswith("事件位置")
+    dlg.close()
+
+
+def test_decision_filter_keeps_next_row(win, qtbot):
+    qtbot.waitUntil(lambda: win.table.rowCount() == 18, timeout=5000)
+    win.decision_combo.setCurrentIndex(win.decision_combo.findData("pending"))
+    win._apply_filter()
+    win.table.selectRow(1)
+    qtbot.waitUntil(lambda: win.current is not None, timeout=3000)
+    rows = list(win._row_ids)
+    nxt = rows[2]
+    win.set_decision("pass")
+    assert win.current is not None and win.current.id == nxt
+    assert win.table.rowCount() == 17

@@ -133,3 +133,18 @@ def test_qc_result_dict_includes_label():
     assert d["level_label"] == "稳"
     assert QcResult.from_dict(d).record_id == "x"
     assert summarize_counts([r])["ok"] == 1
+
+
+def test_classify_negative_dt_dev_and_null():
+    # 生产 δt 比窗中位“快”25 ms：旧实现只判正方向 ⇒ 假阴性
+    lvl, why, _ = classify({"phi_spread": 3.0, "grid_has_prod": True,
+                            "prod_dt_dev": -0.03})
+    assert lvl == "warn" and any("生产δt偏离" in w for w in why)
+    # 74/75 null：不能判稳
+    lvl, why, _ = classify({"phi_spread": 3.0, "grid_has_prod": True,
+                            "n_win": 75, "n_valid": 1, "null_frac": 0.99})
+    assert lvl == "bad" and any("null" in w for w in why)
+    # 频带不一致
+    lvl, why, _ = classify({"phi_spread": 3.0, "grid_has_prod": True,
+                            "band_ok": False})
+    assert lvl == "bad" and any("频带" in w for w in why)

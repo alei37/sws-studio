@@ -553,3 +553,31 @@ mfast_ab_measurements.tsv
 - **帮助**：`ui/help_dialog.py`（`?` / F1），内容是快捷键 + 五步工作流 + 扩展约定。
 - **隐藏页签修复**：`set_stability_visible(False)` 时若当前页就是稳定性，自动切回第 0 页；
   Qt 隐藏当前 tab 不会自动换页，否则测量模式会显示一个没有页签的稳定性画布。
+
+### 3.19 v0.18：当前事件地图
+
+- `core/event_map.py`：从 `Record.meta` 的 `EVLA/EVLO/EVDP/STLA/STLO/mag` 取坐标；`event_time()`
+  解析文件名时基；`render_event_map()` 调 GMT 6.7 生成 regional/local 两张 PNG，缓存
+  `cache_dir/maps/<station>_<hash>_*.png`；无坐标/GMT 缺失抛 `MapError`，不改数据。
+- `ui/mixins/map.py`：`_station_coords()` 从当前 records 收台站坐标；`show_event_map()` 生成并弹窗。
+- `ui/event_map.py`：双图 + 信息 + 「保存两张图…」；强引用避免局部 QDialog 被回收。
+- 入口：右栏「地图」按钮、菜单「视图 → 当前事件地图 (G)」、快捷键 `G`。
+- 注意：事件时刻是**文件名时基**（2023+ p5 伪 UTC），不是真 UTC；图上标注「文件时基」。
+
+### 3.20 v0.19：开检前审查修复
+
+- `core/production.py`：`_entry_from_master` 现在用 `.res` 行做 φ/δt/Dφ/Dδt/λmax 五列校验，
+  不通过就回退 `_entry_from_res`；`.res` 查找改为**只扫本站目录** `glob(event.*.res)`
+  （旧的全球索引冷调用 3.66 s）。`_make_cache_path` fingerprint 加入 master_index /
+  mfast_root / clustxy_root；`MAP_VERSION=2`。
+- `core/history.py`：`_is_prod_row` 加 Dφ/Dδt/λmax；`summarize(rows, prod_row=...)` 优先生产行。
+- `core/qc.py`：`prod_dt_dev` 用绝对值；新增 `null_frac`/`min_valid_warn`/`frac_ddt_unc`
+  （阈值按 3638 条 p98/p99 标定）与 `band_ok`；无生产窗/频带直接判 bad；`QC_VERSION=4`。
+- `core/health.py`：批量 `with_window=True`；缓存 key 带跨血缘、命中即返回（不再只改 cross 字段）。
+- `core/sacio.py`：`_check_component_consistency()` 校验三分量绝对起点、`b`、EVLA/EVLO/EVDP、
+  STLA/STLO；不一致抛错（cut 同名覆盖）。
+- `ui/mixins/check.py`：线程 wait 800 ms + 孤儿表；`finished→deleteLater`；sender 守卫；
+  退出检查模式清 λ² 面；EV 模式只在显示层过滤历史行。
+- `ui/mixins/measure.py`：判定筛选后显式选中“原下一条”；备注草稿按 record_id 保存。
+- `ui/main_window.py`：体检完成不自动切筛选/抢记录；分范围体检结果合并；`_active_scan` 记忆；
+  `_orphan_threads` 参与关窗清理。
