@@ -425,3 +425,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.35 v0.24.2（2026-12-09）
 
 - `G` 打开即见全部事件（灰点），红星为当前事件；勾选后才只看筛选结果。
+
+## 2.36 v0.24.3（2026-12-09）
+
+- 事件图固定白底（无地形、无 GMT 依赖）；网格/断层/事件仍清晰。

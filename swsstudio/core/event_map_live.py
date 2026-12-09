@@ -6,15 +6,12 @@
 """
 from __future__ import annotations
 
-import hashlib
-import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
-from .event_map import (_coord, _fit_region, _gmt_env, _grid_info,
-                        DEFAULT_TERRAIN, faults_path, find_gmt, terrain_path)
+from .event_map import _coord, faults_path
 
 #: 区域图最小跨度（度）
 MIN_SPAN = 0.42
@@ -81,42 +78,6 @@ def local_bounds(evlo: float, evla: float, stlo=None, stla=None,
         c = (y0 + y1) / 2
         y0, y1 = c - 0.4, c + 0.4
     return (x0, x1, y0, y1)
-
-
-def terrain_png(cache_dir, box, width_cm: float = 16.0) -> Path | None:
-    """GMT 渲染一次灰度地形底图（缓存按 源mtime/范围/宽度 失效）。"""
-    # 交互底图用仓内 30″ NetCDF（128 KB，GMT 0.2 s）；3″ GeoTIFF 只给单张出版图
-    src = DEFAULT_TERRAIN if DEFAULT_TERRAIN.is_file() else terrain_path()
-    gmt = find_gmt()
-    if src is None or gmt is None:
-        return None
-    try:
-        info = _grid_info(str(src))
-        fit = _fit_region(box, info[:4]) if info else box
-        if fit is None:
-            return None
-    except Exception:  # noqa: BLE001
-        fit = box
-    try:
-        mtime = src.stat().st_mtime_ns
-    except OSError:
-        return None
-    key = hashlib.sha1(
-        f"{src}|{mtime}|{fit[0]:.4f},{fit[1]:.4f},{fit[2]:.4f},{fit[3]:.4f}|{width_cm}"
-        .encode()).hexdigest()[:16]
-    out = Path(cache_dir).expanduser() / "map_live" / f"terrain_{key}.png"
-    if out.is_file() and out.stat().st_size > 2000:
-        return out
-    out.parent.mkdir(parents=True, exist_ok=True)
-    args = [gmt, "grdimage", str(src),
-            f"-R{fit[0]:.5f}/{fit[1]:.5f}/{fit[2]:.5f}/{fit[3]:.5f}",
-            f"-JX{width_cm}c/{width_cm}c", "-Cgray", "-I+d", "-Vq",
-            "-png", str(out.with_suffix(""))]
-    try:
-        subprocess.run(args, env=_gmt_env(), capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return out if out.is_file() and out.stat().st_size > 2000 else None
 
 
 @lru_cache(maxsize=2)

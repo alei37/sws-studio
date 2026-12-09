@@ -56,7 +56,7 @@ def test_live_map_selected_star_moves(qtbot, demo_records, tmp_path):
     dlg.close()
 
 
-def test_live_map_terrain_off_by_default(qtbot, demo_records, tmp_path):
+def test_live_map_white_background(qtbot, demo_records, tmp_path):
     from swsstudio.ui.event_map_live import LiveEventMapDialog
 
     dlg = LiveEventMapDialog(None, records=demo_records,
@@ -64,6 +64,6 @@ def test_live_map_terrain_off_by_default(qtbot, demo_records, tmp_path):
                              current=demo_records[0], stations=_stations(demo_records),
                              cache_dir=str(tmp_path))
     qtbot.addWidget(dlg)
-    assert dlg.terrain_check.isChecked() is False
-    assert dlg._bg_artists == []
+    assert not hasattr(dlg, "terrain_check")     # 不再提供地形开关
+    assert dlg.ax_reg.get_facecolor()[:3] == (1.0, 1.0, 1.0)
     dlg.close()
