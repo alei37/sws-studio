@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 from pathlib import Path
 from . import theme as T
-from .record_table import RecordTableView
+from .record_table import COLUMNS, RecordTableView
 from ..config import (
     APP_NAME,
     APP_VERSION,
@@ -495,6 +495,12 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         self.table = RecordTableView()
         self.table.rowSelected.connect(self._on_selection)
         self.table.orderChanged.connect(self._on_rows_reordered)
+        col = int(getattr(self.cfg, "sort_column", 0) or 0)
+        asc = bool(getattr(self.cfg, "sort_ascending", True))
+        if not 0 <= col < len(COLUMNS):
+            col, asc = 0, True
+        self.table.sortByColumn(
+            col, Qt.SortOrder.AscendingOrder if asc else Qt.SortOrder.DescendingOrder)
         lay.addWidget(self.table, 1)
 
         self.stats_label = ElideLabel("")

@@ -79,13 +79,15 @@ class NavMixin:
         self._redraw_waveforms(wf, s_pick, win)
         n_hist = self._show_history_mfast(rec, wf)
         if not n_hist:
-            # 没有历史 MFAST：优先显示已有测量，否则才走自动 EV（避免顶掉历史结果）
+            # 没有历史 MFAST：内存 → SQLite 摘要 → 空态；自动 EV 照常排队
             saved = self._latest_by_record.get(rec.id)
+            if not saved and hasattr(self, "_restore_measurements"):
+                saved = self._restore_measurements(rec.id)
             if saved:
                 self._show_measurements(saved)
             else:
                 self.result_panel.clear()
-                self._schedule_auto_measure(delay_ms=0)
+            self._schedule_auto_measure(delay_ms=0)
         self._schedule_check()
         self._start_prefetch(rec)
 

@@ -653,3 +653,15 @@ mfast_ab_measurements.tsv
 - `core/engines/ev_fast.py`：`_scan_phi_lag(..., is_cancelled=)` 每 10 lag 查一次，取消即返回。
 - `ui/mixins/measure.py::run_measure`：旧线程是 EV 时直接 orphan + 重开；三个回调加 sender 守卫。
 - `ui/mixins/qc.py`：`_reset_filters(apply=True)` 统一重置 6 个筛选控件；左侧新增「重置」按钮。
+
+### 3.26 v0.22.2：边界收口
+
+- `ui/mixins/measure.py::run_measure`：记录/`get_engine`/`available()` 校验前置；只有
+  `th_old.engine.id == "ev_fast"` 才 orphan，MFAST 在跑时新请求走 `_auto_pending`。
+- `core/event_map.py::_run`：`stdout/stderr` 用 `tempfile.TemporaryFile`，50 ms 取消轮询 +
+  30 s 超时不变；避免大输出写满 PIPE 导致子进程阻塞。
+- `config.AppConfig`：`sort_column` / `sort_ascending`；`settings._collect_settings` 保存，
+  `main_window` 建表后 `sortByColumn` 恢复（0–10 之外回退 0 升序）。
+- `ui/mixins/measure.py::_restore_measurements`：从 `ReviewStore.latest_measurements`
+  还原摘要 `Measurement`（artifacts 为空），`nav._run_post_select` 在无历史时先内存、
+  再 SQLite、最后空态，并照常排队自动 EV。

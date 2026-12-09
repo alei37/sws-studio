@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.22.1"
+APP_VERSION = "0.22.2"
 #: 配置 schema 版本（v0.16 起 3 = 仅 snr3；旧配置在 MainWindow 启动时迁移）
 CONFIG_VERSION = 3
 
@@ -117,6 +117,9 @@ class AppConfig:
     #: 上次选中的记录与左右分栏宽度（下次启动恢复工作现场）
     last_record_id: str = ""
     splitter_sizes: list[int] = field(default_factory=list)
+    #: 主表排序（列号 / 是否升序）；启动时恢复
+    sort_column: int = 0
+    sort_ascending: bool = True
     default_band: tuple[float, float] = (1.0, 8.0)
     # 默认测量窗 = S 拾取前 0.5 s 到后 0.9 s（共 1.4 s）。
     # 依据（2026-11-12 窗长正交试验）：窗长是主导误差项，0.5 s 窗 δt 饱和 24–29 %、

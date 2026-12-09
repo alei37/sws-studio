@@ -416,6 +416,17 @@ v0.12 的 code review 留了三件事，这版做完：
 - EV 扫描支持取消回调；手动拖窗/切记录时直接打断旧 EV 线程并丢弃晚到结果。
 - 左侧筛选栏新增「重置」按钮（`_reset_filters`，统一屏蔽信号后只刷新一次）。
 
+### 3.23 v0.22.2：边界收口（2026-12-09）
+
+- `run_measure` 先校验记录/内核再决定是否打断旧线程；只打断正在跑的 EV 快核，
+  MFAST 子进程永不被自动预览打断；早退不会把按钮卡在「测量中…」。
+- GMT 子进程 stdout/stderr 改为临时文件（不再 PIPE + poll），大输出不会写满管道死锁；
+  取消/30 s 超时逻辑保留。
+- 删除 `annotate.py` / `records.py` 里未使用的 `QTableWidgetItem`。
+- 记住主表排序列与方向（`sort_column` / `sort_ascending`），启动恢复，非法列号回退 0 列升序。
+- 切到无内存测量的记录时，从 SQLite 恢复最近一次测量摘要（无 artifacts），
+  自动 EV 预览与历史 MFAST `.res` 回放不受影响。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -768,6 +779,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.22.1（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.22.2（2026-12-09）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

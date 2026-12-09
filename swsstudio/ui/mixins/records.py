@@ -11,7 +11,6 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
-    QTableWidgetItem,
 )
 from pathlib import Path
 from .. import theme as T

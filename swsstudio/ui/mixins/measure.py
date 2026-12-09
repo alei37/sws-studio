@@ -18,6 +18,7 @@ from ...core.models import (
     DECISION_LABELS,
     DECISION_PASS,
     DECISION_PENDING,
+    Measurement,
     Record,
     mfast_row_rank,
 )
@@ -185,18 +186,8 @@ class MeasureMixin:
 
     def run_measure(self, engine_id: str | None = None) -> None:
         engine_id = engine_id or self._current_engine_id()
-        th_old = self._measure_thread
-        if th_old is not None and th_old.isRunning():
-            cur = getattr(getattr(th_old, "engine", None), "id", "")
-            if engine_id == "ev_fast" or cur == "ev_fast":
-                # EV 是秒级纯计算：直接打断旧线程，立刻按新记录/新窗重算
-                from ..threads import orphan_thread
-                orphan_thread(self, th_old)
-                self._measure_thread = None
-            else:
-                self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
-                self._auto_pending = True      # 别把这次请求丢掉 —— 结束后补测
-                return
+        # 先把记录/内核校验做完，再决定是否打断旧线程 ——
+        # 否则旧线程被置空后早退，measure_btn 会永久停在「测量中…」
         rec = self.current
         wf = self.current_wf
         if rec is None or wf is None:
@@ -214,6 +205,18 @@ class MeasureMixin:
         if not ok:
             QMessageBox.warning(self, "内核不可用", f"{engine.name}: {why}")
             return
+        th_old = self._measure_thread
+        if th_old is not None and th_old.isRunning():
+            cur = getattr(getattr(th_old, "engine", None), "id", "")
+            if cur == "ev_fast":
+                # 只打断秒级 EV 快核；正在跑的 MFAST 子进程绝不能被自动预览打断
+                from ..threads import orphan_thread
+                orphan_thread(self, th_old)
+                self._measure_thread = None
+            else:
+                self.status_left.setText("上一次测量还在运行…（结束后自动补测当前记录）")
+                self._auto_pending = True      # 别把这次请求丢掉 —— 结束后补测
+                return
         start, end = self.wave_panel.get_window()
         req = MeasureRequest(
             waveform=wf, window=(start, end), band=self._current_band(),
@@ -338,6 +341,32 @@ class MeasureMixin:
                 f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
         else:
             self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
+
+    def _restore_measurements(self, record_id: str) -> list:
+        """从 SQLite 恢复最近一次测量摘要（无波形 artifacts），供「测量」页显示。"""
+        store = getattr(self, "store", None)
+        if store is None or not hasattr(store, "latest_measurements"):
+            return []
+        try:
+            rows = store.latest_measurements(record_id, limit=12)
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for d in reversed(rows):
+            win = (d.get("window_pre"), d.get("window_post"))
+            band = (d.get("band_lo"), d.get("band_hi"))
+            out.append(Measurement(
+                engine=d.get("engine") or "", variant=d.get("variant") or "",
+                mode=d.get("mode") or "manual", status=d.get("status") or "ok",
+                phi_deg=d.get("phi_deg"), dt_s=d.get("dt_s"),
+                window=win if all(v is not None for v in win) else (0.0, 0.0),
+                band=band if all(v is not None for v in band) else (0.0, 0.0),
+                quality=d.get("quality") or {}, grade=d.get("grade") or "",
+                note=d.get("note") or "", runtime_s=d.get("runtime_s") or 0.0,
+                created_at=d.get("created_at") or ""))
+        if out:
+            self._latest_by_record[record_id] = out
+        return out
 
     def _merge_rows(self, record_id: str, rows: list) -> list:
         """同一记录的多内核测量合并保留。

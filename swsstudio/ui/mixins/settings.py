@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import (LOG)
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QMessageBox,
@@ -31,6 +31,12 @@ class SettingsMixin:
                 self.cfg.splitter_sizes = sizes
         if getattr(self, "current", None) is not None:
             self.cfg.last_record_id = self.current.id
+        table = getattr(self, "table", None)
+        if table is not None:
+            hdr = table.horizontalHeader()
+            self.cfg.sort_column = int(hdr.sortIndicatorSection())
+            self.cfg.sort_ascending = (
+                hdr.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder)
 
     def _save_config(self, silent: bool = True) -> Path | None:
         """写 ~/.config/swsstudio/config.json（坏文件不会阻塞启动）。"""
@@ -53,7 +59,7 @@ class SettingsMixin:
         """改设置后延迟保存（连续拖动不会写很多次，重复调用只保留最后一次）。"""
         timer = getattr(self, "_cfg_save_timer", None)
         if timer is None:
-            from PySide6.QtCore import QTimer
+            from PySide6.QtCore import Qt, QTimer
             timer = QTimer(self)
             timer.setSingleShot(True)
             timer.timeout.connect(lambda: self._save_config(silent=True))

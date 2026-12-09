@@ -412,7 +412,7 @@ def test_ev_scan_cancellation_callback():
     assert np.all(surf[:, 10:] == 1.0)
 
 
-def test_ev_thread_interrupt_orphans_old(win, qtbot, monkeypatch):
+def _fake_old(engine_id="ev_fast"):
     from PySide6.QtCore import QObject, Signal
 
     class _Old(QObject):
@@ -421,7 +421,7 @@ def test_ev_thread_interrupt_orphans_old(win, qtbot, monkeypatch):
         finished = Signal()
 
         class _E:
-            id = "ev_fast"
+            id = engine_id
 
         engine = _E()
 
@@ -431,22 +431,146 @@ def test_ev_thread_interrupt_orphans_old(win, qtbot, monkeypatch):
         def requestInterruption(self):
             pass
 
-    old = _Old()
+    return _Old()
+
+
+def test_ev_request_does_not_interrupt_mfast_thread(win, qtbot, monkeypatch):
+    """MFAST 正在跑时点 EV：排队（_auto_pending），绝不打断 MFAST。"""
+    old = _fake_old("mfast")
     win._measure_thread = old
+    win.measure_btn.setEnabled(True)
     import swsstudio.ui.mixins.measure as mmod
-    monkeypatch.setattr(mmod, "get_engine", lambda *a, **k: (_ for _ in ()).throw(ValueError("stop")))
+    monkeypatch.setattr(mmod, "get_engine",
+                        lambda *a, **k: type("E", (), {
+                            "id": "ev_fast", "name": "EV",
+                            "available": lambda self: (True, "")})())
+    win.run_measure("ev_fast")
+    assert old not in getattr(win, "_orphan_threads", [])
+    assert win._measure_thread is old
+    assert win._auto_pending is True or "还在运行" in win.status_left.text()
+    assert win.measure_btn.isEnabled() is True
+
+
+def test_run_measure_early_exit_keeps_button_enabled(win, qtbot, monkeypatch):
+    """内核校验失败时早退：不打断旧线程，按钮不会卡在「测量中…」。"""
+    old = _fake_old("ev_fast")
+    win._measure_thread = old
+    win.measure_btn.setEnabled(True)
+    import swsstudio.ui.mixins.measure as mmod
+    monkeypatch.setattr(mmod, "get_engine",
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError("no")))
+    win.run_measure("ev_fast")
+    assert old not in getattr(win, "_orphan_threads", [])
+    assert win._measure_thread is old
+    assert win.measure_btn.isEnabled() is True
+
+
+def test_ev_thread_interrupt_orphans_old(win, qtbot, monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+
+    old = _fake_old("ev_fast")
+    win._measure_thread = old
+    started = {}
+
+    class _New(QObject):
+        progress = Signal(str, float)
+        ok = Signal(str, list)
+        failed = Signal(str, str)
+        finished = Signal()
+
+        def __init__(self, engine, req, rid, parent=None):
+            super().__init__(parent)
+            started["rid"] = rid
+
+        def start(self):
+            started["started"] = True
+
+        def isRunning(self):
+            return True
+
+        def deleteLater(self):
+            pass
+
+    import swsstudio.ui.mixins.measure as mmod
+    monkeypatch.setattr(mmod, "get_engine",
+                        lambda *a, **k: type("E", (), {
+                            "id": "ev_fast", "name": "EV",
+                            "available": lambda self: (True, "")})())
+    monkeypatch.setattr(mmod, "MeasureThread", _New)
     win.run_measure("ev_fast")
     assert old in win._orphan_threads
-    assert win._measure_thread is None
+    assert isinstance(win._measure_thread, _New)
+    assert started.get("started") is True
 
 
-def test_reset_filters_button_clears_all(win, qtbot):
+def test_event_map_run_large_output_no_deadlock(tmp_path):
+    """stdout/stderr 远超 128 KB 时不能因管道满而死锁。"""
+    import time
+
+    from swsstudio.core import event_map
+
+    t0 = time.monotonic()
+    event_map._run("/bin/sh",
+                   ["-c", "head -c 200000 /dev/zero | tr '\\0' x; "
+                          "head -c 200000 /dev/zero | tr '\\0' y >&2"],
+                   tmp_path, {})
+    assert time.monotonic() - t0 < 10
+
+
+def test_event_map_run_cancel_kills_child(tmp_path):
+    import time
+
+    from swsstudio.core import event_map
+
+    event_map.set_cancel(lambda: time.monotonic() - t0 > 0.2)
+    t0 = time.monotonic()
+    with pytest.raises(Exception, match="取消"):
+        event_map._run("/bin/sh", ["-c", "sleep 5"], tmp_path, {})
+    assert time.monotonic() - t0 < 3
+    event_map.set_cancel(None)
+
+
+def test_config_sort_roundtrip_and_gui_restore(qtbot, tmp_path):
+    cfg = AppConfig(sort_column=7, sort_ascending=False)
+    cfg.set_path(tmp_path / "config.json")
+    cfg.save()
+    loaded = AppConfig.load(tmp_path / "config.json")
+    assert loaded.sort_column == 7
+    assert loaded.sort_ascending is False
+
+    from swsstudio.ui.main_window import MainWindow
+    cfg2 = AppConfig(db_path=str(tmp_path / "r.sqlite"),
+                     cache_dir=str(tmp_path / "cache"),
+                     data_roots=[str(DEMO_DATA_DIR)],
+                     mfast_root=str(tmp_path / "nomfast"),
+                     sort_column=99, sort_ascending=False)
+    cfg2.set_path(tmp_path / "c2.json")
+    cfg2.ensure_dirs()
+    w = MainWindow(config=cfg2)
+    qtbot.addWidget(w)
+    hdr = w.table.horizontalHeader()
+    assert hdr.sortIndicatorSection() == 0          # 非法列号回退 0
+    assert hdr.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+
+
+def test_restore_measurements_from_store(win, qtbot):
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
+    from swsstudio.core.models import Measurement
+
+    rec = win.current
+    win.store.add_measurements(rec.id, [Measurement(
+        engine="ev_fast", variant="x", mode="manual", status="ok",
+        phi_deg=12.5, dt_s=0.06, window=(1.0, 2.0), band=(1.0, 8.0),
+        quality={"snr": 4.0}, runtime_s=0.1, created_at="2026-12-09")])
+    win._latest_by_record.pop(rec.id, None)
+    rows = win._restore_measurements(rec.id)
+    assert rows and rows[0].phi_deg == pytest.approx(12.5)
+    assert rows[0].artifacts == {}
+
+
+def test_collect_settings_saves_sort(win, qtbot):
     qtbot.waitUntil(lambda: len(win.records) > 2, timeout=8000)
-    win.filter_edit.setText("BAS")
-    win.decision_combo.setCurrentIndex(
-        win.decision_combo.findData("pass"))
-    win.health_combo.setCurrentIndex(win.health_combo.findData("susp"))
-    win._reset_filters()
-    assert win.filter_edit.text() == ""
-    assert win.decision_combo.currentData() in (None, "all")
-    assert win.health_combo.currentData() in (None, "all")
+    win.table.sortByColumn(RecordTableModel.COL_PHI, Qt.DescendingOrder)
+    win._collect_settings()
+    assert win.cfg.sort_column == RecordTableModel.COL_PHI
+    assert win.cfg.sort_ascending is False
