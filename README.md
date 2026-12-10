@@ -634,6 +634,17 @@ S 拾取竖线终于能落在图内。
 - 换到另一条记录：自动回到整窗（不会把上一条的缩放带到新事件上）；
 - 内部用 `record_id` 区分，不再靠“时间范围是否重叠”猜。
 
+### 3.45 v0.36.0：检查 MFAST 模式直接显示 MFAST 原生六联图（2026-12-10）
+
+- MFAST 的 `ass_plot6` 会把 eventinfo1/2、fs、error、wind、clusters、raw、rt
+  拼成 `all6_<base>.ps`。现在「检查 MFAST」的稳定性页**优先显示这张原图**
+  （Ghostscript 栅格化 + 缓存），和 MFAST 自己出的图一致，不做重绘、不可交互。
+- 找不到 `all6_*.ps`（约 40% 老记录）时自动退回原来的自绘稳定性图；
+- 面板右上角「放大查看」按原分辨率弹出，可滚动；
+- 生产表行没有 `res_file` 时按 台站/事件/频带 在 `mfast_root/<lineage>/<STA>/`
+  里找 `all6_*.ps`，不依赖生产表列；
+- 渲染失败/无 Ghostscript 都只 warning，不影响检查结果。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -987,6 +998,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.35.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.36.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

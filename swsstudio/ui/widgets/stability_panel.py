@@ -27,7 +27,9 @@ from typing import Any
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from .. import theme as T
 from .hint_label import HintLabel
@@ -119,6 +121,32 @@ class StabilityPanel(QWidget):
         # 两幅图 + 轴标签需要足够高度；否则数据区会被压成 1 px（v0.15 实测）
         self.glw.setMinimumHeight(280)
         layout.addWidget(self.glw, 1)
+
+        # MFAST 原生六联图（ass_plot6 的 all6_*.ps 栅格化）——有图时整页显示原图，
+        # 不做任何重绘/交互，保证和 MFAST 自己出的图一致。
+        self.six_hint = QLabel("MFAST 原生六联图（ass_plot6；不可交互）")
+        self.six_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
+        self.six_hint.setVisible(False)
+        self.six_open_btn = QPushButton("放大查看")
+        self.six_open_btn.setToolTip("在新窗口按原分辨率查看 MFAST 六联图")
+        self.six_open_btn.setVisible(False)
+        self.six_open_btn.clicked.connect(self._open_six_dialog)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.six_hint, 1)
+        row.addWidget(self.six_open_btn)
+        layout.addLayout(row)
+        self.six_scroll = QScrollArea()
+        self.six_scroll.setWidgetResizable(True)
+        self.six_scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.six_label = QLabel()
+        self.six_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.six_label.setStyleSheet("background: white;")
+        self.six_scroll.setWidget(self.six_label)
+        self.six_scroll.setVisible(False)
+        layout.addWidget(self.six_scroll, 1)
+        self._six_pixmap: QPixmap | None = None
+        self._six_path: str = ""
 
         # ---------------- 上图：φ ~ 窗起点
         self.p_phi = self.glw.addPlot(row=0, col=0, title="φ 相对参考解的偏离（换窗）")
@@ -265,6 +293,63 @@ class StabilityPanel(QWidget):
         self._recenter_placeholders()
 
         self._set_summary_text(self._summary_text())
+
+    # ------------------------------------------------------------------
+    def set_mfast_six_image(self, png_path) -> None:
+        """显示/清除 MFAST 原生六联图；``None`` 或读不到时回到自绘稳定性图。"""
+        pix = QPixmap(str(png_path)) if png_path else QPixmap()
+        if pix.isNull():
+            self._six_pixmap = None
+            self._six_path = ""
+            self.six_scroll.setVisible(False)
+            self.six_hint.setVisible(False)
+            self.six_open_btn.setVisible(False)
+            self.glw.setVisible(True)
+            self.summary_label.setVisible(True)
+            return
+        self._six_pixmap = pix
+        self._six_path = str(png_path)
+        self.six_hint.setText("MFAST 原生六联图（ass_plot6；不可交互）")
+        self.six_hint.setVisible(True)
+        self.six_open_btn.setVisible(True)
+        self.six_scroll.setVisible(True)
+        self.glw.setVisible(False)
+        self.summary_label.setVisible(False)
+        self._rescale_six()
+
+    def _open_six_dialog(self) -> None:
+        if self._six_pixmap is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("MFAST 原生六联图（ass_plot6）")
+        dlg.resize(1100, 900)
+        lay = QVBoxLayout(dlg)
+        scroll = QScrollArea(dlg)
+        scroll.setWidgetResizable(True)
+        lab = QLabel()
+        lab.setPixmap(self._six_pixmap)     # 原分辨率，可滚动查看
+        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lab.setStyleSheet("background: white;")
+        scroll.setWidget(lab)
+        lay.addWidget(scroll, 1)
+        btn = QPushButton("关闭", dlg)
+        btn.clicked.connect(dlg.accept)
+        lay.addWidget(btn)
+        dlg.exec()
+
+    def _rescale_six(self) -> None:
+        if self._six_pixmap is None:
+            return
+        w = max(240, self.six_scroll.viewport().width() - 4)
+        scaled = self._six_pixmap.scaledToWidth(
+            w, Qt.TransformationMode.SmoothTransformation)
+        self.six_label.setPixmap(scaled)
+        self.six_label.resize(scaled.size())
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(ev)
+        if self._six_pixmap is not None:
+            self._rescale_six()
 
     # ------------------------------------------------------------------
     def clear(self) -> None:

@@ -488,3 +488,8 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.50 v0.35.1（2026-12-10）
 
 - 快慢波缩放按 record_id 保留：同记录切测量不跳，换记录回全窗。
+
+## 2.51 v0.36.0（2026-12-10）
+
+- 检查 MFAST 的稳定性页优先显示 MFAST 原生六联图（all6 PS → PNG 缓存），可放大；
+  无原图时回退自绘稳定性图。

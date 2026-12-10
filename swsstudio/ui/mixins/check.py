@@ -321,10 +321,24 @@ class CheckMixin:
         self._check_thread = th
         th.start()
 
+    def _show_mfast_six(self, prod: dict | None) -> None:
+        """检查模式：把 MFAST 的 all6_*.ps 原图渲染出来（没有就回自绘图）。"""
+        png = None
+        try:
+            from ...core.mfast_six import render_six_for_record
+            png = render_six_for_record(
+                self.current, prod or {},
+                getattr(self.cfg, "mfast_root", "") or "",
+                getattr(self.cfg, "cache_dir", "") or "")
+        except Exception:  # noqa: BLE001 - 出图失败退回自绘
+            LOG.warning("MFAST 六联图渲染失败", exc_info=True)
+        self.result_panel.set_mfast_six_image(png)
+
     def _apply_check_state(self, state: str, text: str, prod: dict | None = None) -> None:
         """no_prod / no_entry / no_data 的统一空态（不画假稳定性）。"""
         self._last_check_payload = {"record_id": self.current.id if self.current else "",
                                     "state": state, "prod": prod or {}, "summary": {}}
+        self._show_mfast_six(None)
         self.result_panel.set_stability([], {}, "")
         self.result_panel.set_check_surface({}, prod=prod or {}, sharpness={})
         self.status_left.setText(text)
@@ -386,6 +400,7 @@ class CheckMixin:
         summary = payload.get("summary") or {}
         source = payload.get("source") or ""
         qc = payload.get("qc") or {}
+        self._show_mfast_six(prod)
         self.result_panel.set_stability(payload.get("rows") or [], summary, source)
         self.result_panel.set_check_surface(
             payload.get("surface") or {},
@@ -421,5 +436,6 @@ class CheckMixin:
             return
         if self.current is None or record_id != self.current.id:
             return
+        self._show_mfast_six(None)
         self.result_panel.set_stability([], {}, "")
         self.status_left.setText(f"检查失败：{message.splitlines()[0]}")
