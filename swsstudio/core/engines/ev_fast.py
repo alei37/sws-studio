@@ -164,6 +164,9 @@ class FastEVEngine(Engine):
             # tlag_max 被窗长截断 ⇒ δt 可能顶到上限（不是真分裂）
             q["underdetermined"] = 1.0
             q["tlag_max_effective_s"] = float(maxlag / wf.fs)
+        if float(dt) >= 0.999 * float(maxlag) / wf.fs:
+            # δt 顶到 tlag_max 边界：λ² 面在重叠极少处系统性偏低，多半是伪分裂
+            q["dt_at_maxlag"] = 1.0
         snr = snr_estimate(wf.e, wf.n, wf.z, wf.fs, req.options.get("s_pick") or wf.sac_meta.get("t5"),
                            wf.t0)
         if snr is not None:

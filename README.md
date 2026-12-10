@@ -570,6 +570,14 @@ v0.12 的 code review 留了三件事，这版做完：
 - **原生 SAC reader** 的 `knetwk` 偏移修正（600 是 kcmpnm，608 才是 knetwk）。
 - 缓存写入改唯一临时文件 + `os.replace`，扫描期间数据变动则不写缓存。
 
+### 3.39 v0.32.1：状态条写清「δt / 耗时」，δt 顶到 tlag_max 会警告（2026-12-10）
+
+- `当前显示：… · δt=500 ms · 0.01 s` 里的 `0.01 s` 原来是**测量耗时**，没标签容易误解；
+  现在显示 `耗时 0.01 s`。
+- EV 的 δt 若 ≥ 0.999×tlag_max（默认 0.5 s），quality 写 `dt_at_maxlag=1`，状态条追加
+  `δt 顶到 tlag_max ⚠`：这是搜索边界，多半是伪分裂，不能当真值用。
+- 「δt=500 ms」本身是延迟时间；顶到上限时请缩短 tlag max 或换窗/换 MFAST 重测。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -923,6 +931,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.32.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.32.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

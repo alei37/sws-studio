@@ -785,3 +785,16 @@ def test_fs_clear_hides_s_line_and_restyles_raw_panel(qtbot):
     corr = panel.p_fs.getAxis("left").textPen().color().name()
     assert raw == corr
     T.apply_theme(QApplication.instance(), "dark")
+
+
+def test_describe_labels_runtime_and_boundary_dt(qtbot):
+    from swsstudio.core.models import Measurement
+    from swsstudio.ui.widgets.result_panel import ResultPanel
+
+    panel = ResultPanel()
+    qtbot.addWidget(panel)
+    m = Measurement(engine="ev_fast", variant="EV", mode="manual", phi_deg=144.1,
+                    dt_s=0.5, runtime_s=0.01, quality={"dt_at_maxlag": 1.0})
+    txt = panel._describe(m)
+    assert "耗时 0.01 s" in txt
+    assert "tlag_max" in txt

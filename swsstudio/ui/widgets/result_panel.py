@@ -455,7 +455,10 @@ class ResultPanel(QWidget):
         if m.dt_s is not None:
             parts.append(f"δt={m.dt_s * 1000:.0f} ms")
         if m.runtime_s:
-            parts.append(f"{m.runtime_s:.2f} s")
+            parts.append(f"耗时 {m.runtime_s:.2f} s")
+        q = m.quality or {}
+        if q.get("dt_at_maxlag") or q.get("underdetermined"):
+            parts.append("δt 顶到 tlag_max ⚠")
         return " · ".join(parts)
 
     def set_active(self, m: Measurement | None) -> None:

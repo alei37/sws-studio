@@ -385,7 +385,7 @@ class MeasureMixin:
             m = active_new or ok_rows[-1]
             self.status_left.setText(
                 f"完成：{m.engine} {m.variant or m.mode}  φ={m.phi_deg:.1f}°  "
-                f"δt={m.dt_s * 1000:.0f} ms  ({m.runtime_s:.2f} s)")
+                f"δt={m.dt_s * 1000:.0f} ms  (耗时 {m.runtime_s:.2f} s)")
         else:
             self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
 

@@ -467,3 +467,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 
 - 进度分母 = 可见行；隐藏 SNR<2 在去重后判定；判定后不再双加载第一行。
 - 快慢波/事件图/标注模式的若干清空与状态残留修复。
+
+## 2.46 v0.32.1（2026-12-10）
+
+- 状态条区分 δt（ms）与测量耗时（s）；δt 顶到 tlag_max 显示 ⚠。
