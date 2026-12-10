@@ -23,7 +23,8 @@ HELP_HTML = """
   <li><b>测量</b>：<code>Space</code> 用当前内核测一次（默认 MFAST；EV 快核用于快速对比）。</li>
   <li><b>看结果</b>：质点运动 / 快慢波 / 目标函数 / 测量。<b>单击「测量」表的一行</b>
       可在历史 MFAST ↔ EV/重测之间切换显示，不会被重跑覆盖。</li>
-  <li><b>判定</b>：<code>1</code> 合格、<code>2</code> 不合格、<code>3</code> 待复核；勾「判定后跳下一条」
+  <li><b>判定</b>：<code>1</code> 合格、<code>2</code> 不合格、<code>3</code> 待复核、
+      <code>4</code> 半周期跳跃（波峰与波谷对齐）；勾「判定后跳下一条」
       自动前进。</li>
 </ol>
 
@@ -42,6 +43,7 @@ HELP_HTML = """
 <tr><td><code>1 / P</code></td><td>合格</td></tr>
 <tr><td><code>2</code></td><td>不合格</td></tr>
 <tr><td><code>3 / U</code></td><td>待复核</td></tr>
+<tr><td><code>4</code></td><td>半周期跳跃（波峰与波谷对齐）</td></tr>
 <tr><td><code>F</code></td><td>测量模式 = 不合格；标注模式 = 切换 A/B 点</td></tr>
 <tr><td><code>W / R</code></td><td>聚焦测量窗 / 重置缩放</td></tr>
 <tr><td><code>Ctrl + M</code></td><td>用 MFAST 生产链重测当前记录</td></tr>

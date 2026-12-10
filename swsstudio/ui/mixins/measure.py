@@ -14,6 +14,7 @@ from ...core.history import build_measurements as build_history
 from ...core.history import find_rows as find_history_rows
 from ...core.history import summarize as summarize_history
 from ...core.models import (
+    DECISION_CYCLE,
     DECISION_FAIL,
     DECISION_LABELS,
     DECISION_PASS,
@@ -537,7 +538,7 @@ class MeasureMixin:
         # ⚠ 筛选刚重建过模型时不能再 move_record，否则会越过已经选中的下一条
         #（v0.18 修：正式审阅时每判一条漏看一条）。
         if (not filter_active and self.auto_next_check.isChecked()
-                and decision in (DECISION_PASS, DECISION_FAIL)):
+                and decision in (DECISION_PASS, DECISION_FAIL, DECISION_CYCLE)):
             self.move_record(1, next_pending=True)
 
     def undo_decision(self) -> None:

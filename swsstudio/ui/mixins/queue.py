@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 from pathlib import Path
 from ...core.models import (
+    DECISION_CYCLE,
     DECISION_FAIL,
     DECISION_FLAG,
     DECISION_PASS,
@@ -129,7 +130,7 @@ class QueueMixin:
             return
         # GUI 判定 → 队列 review 词表（与主项目一致：ok / bad / unsure）
         mapping = {DECISION_PASS: REVIEW_OK, DECISION_FAIL: REVIEW_BAD,
-                   DECISION_FLAG: REVIEW_UNSURE}
+                   DECISION_FLAG: REVIEW_UNSURE, DECISION_CYCLE: REVIEW_BAD}
         decisions: dict[str, str] = {}
         for rid, review in self.reviews.items():
             val = mapping.get(review.decision)

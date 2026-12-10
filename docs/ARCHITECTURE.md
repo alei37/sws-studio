@@ -706,3 +706,9 @@ mfast_ab_measurements.tsv
 - `LiveEventMapDialog` 增 `_phi_halo_reg/_loc`，`set_current` 的 phi 缺失时从
   `self._directions[rec.id]` 回退。
 - `MapMixin._current_phi_dt`：生产行 → 任意 `best_mfast` φ → 当前显示测量 φ。
+
+### 3.33 v0.26.0：半周期跳跃判定
+
+- `core/models.py`：`DECISION_CYCLE = "cycle"`，标签「半周期跳跃」，进入 `DECISIONS`。
+- UI：按钮「4 半周期」、快捷键 `4` / `Ctrl+4`、筛选项「判定：半周期跳跃」；
+  统计条单独计数；队列导出映射 `REVIEW_BAD`；自动跳下一条同不合格类。

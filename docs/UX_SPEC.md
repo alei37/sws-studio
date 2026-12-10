@@ -437,3 +437,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.38 v0.25.1（2026-12-10）
 
 - 当前事件 φ 用白色描边红粗线；无 phi 时从 directions/当前测量回退。
+
+## 2.39 v0.26.0（2026-12-10）
+
+- 新增判定档「半周期跳跃」：波峰与波谷对齐、相差半个周期；快捷键 4。

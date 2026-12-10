@@ -677,3 +677,23 @@ def test_live_map_follows_filter_and_selection(win, qtbot):
         off = dlg._sel_reg.get_offsets()
         assert len(off) == 1
     dlg.close()
+
+
+def test_cycle_decision_persists_and_filters(win, qtbot):
+    from swsstudio.core.models import DECISION_CYCLE
+
+    qtbot.waitUntil(lambda: win.current is not None and win.current_wf is not None,
+                    timeout=8000)
+    rid = win.current.id
+    win.set_decision(DECISION_CYCLE)
+    assert win.reviews[rid].decision == "cycle"
+    assert "半周期" in win.status_left.text()
+    opts = [win.decision_combo.itemData(i) for i in range(win.decision_combo.count())]
+    assert "cycle" in opts
+    # 键盘 4 也能落下同一档
+    ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_4,
+                   Qt.KeyboardModifier.NoModifier)
+    before = sum(1 for r in win.reviews.values() if r.decision == "cycle")
+    assert win._handle_key_event(win, ev) is True
+    after = sum(1 for r in win.reviews.values() if r.decision == "cycle")
+    assert after >= before

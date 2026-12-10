@@ -55,6 +55,7 @@ from ..core.annotation import AnnotationStore
 from ..core.catalog import load_nograde_tsv
 from ..core.engines import discover_external
 from ..core.models import (
+    DECISION_CYCLE,
     DECISION_FAIL,
     DECISION_FLAG,
     DECISION_PASS,
@@ -324,16 +325,21 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         bar2.addWidget(self.measure_btn)
 
         bar2.addSpacing(8)
-        self.pass_btn = QPushButton("合格 (1)")
+        self.pass_btn = QPushButton("1 合格")
         self.pass_btn.setObjectName("ok")
         self.pass_btn.clicked.connect(lambda: self.set_decision(DECISION_PASS))
-        self.fail_btn = QPushButton("不合格 (2)")
+        self.fail_btn = QPushButton("2 不合格")
         self.fail_btn.setObjectName("bad")
         self.fail_btn.clicked.connect(lambda: self.set_decision(DECISION_FAIL))
-        self.flag_btn = QPushButton("待复核 (3)")
+        self.flag_btn = QPushButton("3 待复核")
         self.flag_btn.setObjectName("warn")
         self.flag_btn.clicked.connect(lambda: self.set_decision(DECISION_FLAG))
-        for b in (self.pass_btn, self.fail_btn, self.flag_btn):
+        self.cycle_btn = QPushButton("4 半周期")
+        self.cycle_btn.setObjectName("bad")
+        self.cycle_btn.setToolTip("波峰与波谷对齐 = 半个周期跳跃（快捷 4；不是合格）")
+        self.cycle_btn.clicked.connect(lambda: self.set_decision(DECISION_CYCLE))
+        for b in (self.pass_btn, self.fail_btn, self.flag_btn, self.cycle_btn):
+            b.setStyleSheet("padding: 5px 5px;")   # 判定按钮压缩内边距，避免工具栏顶宽
             bar2.addWidget(b)
 
         bar2.addWidget(QLabel("备注"))
@@ -481,6 +487,7 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         self.decision_combo.addItem("判定：合格", "pass")
         self.decision_combo.addItem("判定：不合格", "fail")
         self.decision_combo.addItem("判定：待复核", "flag")
+        self.decision_combo.addItem("判定：半周期跳跃", "cycle")
         self.decision_combo.setToolTip("按人工判定筛选；「未判定」用于一条条走完")
         self.decision_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
         opts2.addWidget(self.decision_combo)

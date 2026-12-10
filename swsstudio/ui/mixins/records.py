@@ -20,6 +20,7 @@ from ...core.catalog import (
     best_row,
 )
 from ...core.models import (
+    DECISION_CYCLE,
     DECISION_FAIL,
     DECISION_FLAG,
     DECISION_LABELS,
@@ -234,7 +235,8 @@ class RecordsMixin:
     @staticmethod
     def _decision_color(decision: str) -> str:
         return {DECISION_PASS: T.OK, DECISION_FAIL: T.BAD,
-                DECISION_FLAG: T.WARN}.get(decision, T.FG_DIM)
+                DECISION_FLAG: T.WARN,
+                DECISION_CYCLE: T.BAD}.get(decision, T.FG_DIM)
 
     @staticmethod
     def _group_key(rec) -> tuple[str, str, str]:
@@ -579,7 +581,8 @@ class RecordsMixin:
         total = len(self.records)
         if shown is None:
             shown = self.table.rowCount()
-        counts = {d: 0 for d in (DECISION_PASS, DECISION_FAIL, DECISION_FLAG, DECISION_PENDING)}
+        counts = {d: 0 for d in (DECISION_PASS, DECISION_FAIL, DECISION_FLAG,
+                                 DECISION_CYCLE, DECISION_PENDING)}
         for rec in self.records:
             review = self.reviews.get(rec.id)
             counts[review.decision if review else DECISION_PENDING] += 1
@@ -589,13 +592,16 @@ class RecordsMixin:
             text += f"（去重 {getattr(self, '_facet_group_count', 0)} 事件）"
         text += (f" · 合格 {counts[DECISION_PASS]} · 不合格 {counts[DECISION_FAIL]} · "
                  f"待复核 {counts[DECISION_FLAG]} · 未判 {counts[DECISION_PENDING]}")
+        if counts[DECISION_CYCLE]:
+            text += f" · 半周期 {counts[DECISION_CYCLE]}"
         gc = getattr(self, "_facet_grades", {})
         if gc:
             text += " | " + " ".join(f"{g}{n}" for g, n in sorted(gc.items()))
         if self.queue_items:
             groups = len({it.group_key for it in self.queue_items})
             text += f" | 队列 {len(self.queue_items)}/{groups}"
-        done = counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
+        done = (counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
+                + counts[DECISION_CYCLE])
         text += f" | 已判 {done}/{total}"
         rc = getattr(self, "_facet_reasons", {})
         if rc:

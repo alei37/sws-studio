@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ...core.models import (
+    DECISION_CYCLE,
     DECISION_FAIL,
     DECISION_FLAG,
     DECISION_PASS,
@@ -149,6 +150,8 @@ class KeysMixin:
             return lambda: self.set_decision(DECISION_FAIL)
         if key in (Qt.Key.Key_3, Qt.Key.Key_U):
             return lambda: self.set_decision(DECISION_FLAG)
+        if key == Qt.Key.Key_4:
+            return lambda: self.set_decision(DECISION_CYCLE)
         if key == Qt.Key.Key_N:
             return self.next_unjudged
         if key == Qt.Key.Key_Question:
@@ -192,11 +195,12 @@ class KeysMixin:
         # 焦点在文本框 / 数字框 ⇒ 放行给控件（打字不能触发判定！）
         # 例外：Ctrl+1/2/3 是「带备注提交」的显式组合键
         if self._focus_is_text_editor():
-            if not (ctrl and key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3)):
+            if not (ctrl and key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3,
+                                     Qt.Key.Key_4)):
                 return False
-        if ctrl and key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3):
+        if ctrl and key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4):
             decision = {Qt.Key.Key_1: DECISION_PASS, Qt.Key.Key_2: DECISION_FAIL,
-                        Qt.Key.Key_3: DECISION_FLAG}[key]
+                        Qt.Key.Key_3: DECISION_FLAG, Qt.Key.Key_4: DECISION_CYCLE}[key]
             self._last_key_event = event
             try:
                 self.set_decision(decision)
