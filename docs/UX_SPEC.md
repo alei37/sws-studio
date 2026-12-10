@@ -493,3 +493,8 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 
 - 检查 MFAST 的稳定性页优先显示 MFAST 原生六联图（all6 PS → PNG 缓存），可放大；
   无原图时回退自绘稳定性图。
+
+## 2.52 v0.37.0（2026-12-10）
+
+- 检查 MFAST 稳定性页改为自绘六联图（fs/error/wind/clusters/raw/rt，读 MFAST 数值文件）；
+  可放大；无数据回退散点图。

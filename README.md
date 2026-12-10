@@ -652,6 +652,26 @@ S 拾取竖线终于能落在图内。
 
 ![检查 MFAST：稳定性页直接显示 MFAST 原生六联图](docs/images/mfast_six_in_gui.png)
 
+### 3.47 v0.37.0：六联图改为「自绘」（读 MFAST 数值文件，不显示 EPS）（2026-12-10）
+
+上一版直接显示 MFAST 的 `all6_*.ps`，不是要的效果。现在改成**自己画**，版式模仿
+MFAST `ass_plot6` 的六张图，数据全部读 MFAST 的数值文件：
+
+| 面板 | 数据来源 | 内容 |
+|---|---|---|
+| fs | `.sf/.ss/.ssc`、`.pm/.pmc` | 原始/校正 fast-slow 波形 + 质点运动 |
+| error | `.error`（lag/phi/λ²） | λ² 等值线 + 蓝叉最佳解 |
+| wind | `.clustxy`、`.soln` | φ、δt 随窗号（带误差棒 + 蓝叉） |
+| clusters | `.clustxy`、`.clusters`、`.soln` | φ–δt 散点 + 红三角聚类中心 |
+| raw | MFAST `.e/.n/.z`（mfast_filt 后） | E/N/Z 波形 + S 线 + 窗 |
+| rt | `.sro/.sto/.src/.stc` | 径向/横向/校正 P/T 四道 |
+
+- 整图在滚动区里按 1050×1150 原生尺寸绘制，右上「放大查看」可全屏；
+- 找不到数值文件时自动回退到原来的自绘稳定性散点图；
+- 读取按 base 缓存（首次 ~0.4 s，之后 ~40 ms），在检查线程里做，不卡 GUI。
+
+![自绘 MFAST 六联图](docs/images/mfast_six_native.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -1005,6 +1025,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.36.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.37.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

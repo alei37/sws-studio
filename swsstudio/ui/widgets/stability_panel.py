@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
 
 from .. import theme as T
 from .hint_label import HintLabel
+from .mfast_six_panel import MfastSixPanel
 
 #: 无数据时的占位文字
 EMPTY_TEXT = "（无窗口稳定性数据）"
@@ -145,8 +146,18 @@ class StabilityPanel(QWidget):
         self.six_scroll.setWidget(self.six_label)
         self.six_scroll.setVisible(False)
         layout.addWidget(self.six_scroll, 1)
+
+        # 自绘六联图（读 MFAST 数值文件重画；不显示 MFAST 的 EPS）
+        self.six_panel = MfastSixPanel()
+        self.six_panel.resize(1050, 1150)
+        self.six_scroll2 = QScrollArea()
+        self.six_scroll2.setWidgetResizable(False)
+        self.six_scroll2.setWidget(self.six_panel)
+        self.six_scroll2.setVisible(False)
+        layout.addWidget(self.six_scroll2, 1)
         self._six_pixmap: QPixmap | None = None
         self._six_path: str = ""
+        self._six_data: dict | None = None
 
         # ---------------- 上图：φ ~ 窗起点
         self.p_phi = self.glw.addPlot(row=0, col=0, title="φ 相对参考解的偏离（换窗）")
@@ -295,6 +306,31 @@ class StabilityPanel(QWidget):
         self._set_summary_text(self._summary_text())
 
     # ------------------------------------------------------------------
+    def set_mfast_panels(self, data: dict | None) -> None:
+        """显示自绘 MFAST 六联图；``None`` 时回到原来的自绘稳定性图。"""
+        if not data:
+            self.six_scroll2.setVisible(False)
+            self.glw.setVisible(True)
+            self.summary_label.setVisible(True)
+            self.six_hint.setVisible(False)
+            self.six_open_btn.setVisible(False)
+            self.six_scroll.setVisible(False)
+            return
+        try:
+            self.six_panel.set_data(data)
+        except Exception:  # noqa: BLE001 - 画图失败退回散点图
+            self.six_scroll2.setVisible(False)
+            self.glw.setVisible(True)
+            self.summary_label.setVisible(True)
+            return
+        self.six_scroll2.setVisible(True)
+        self.glw.setVisible(False)
+        self.summary_label.setVisible(False)
+        self.six_hint.setText("MFAST 六联图（自绘：fs / error / wind / clusters / raw / rt）")
+        self.six_hint.setVisible(True)
+        self.six_open_btn.setVisible(True)
+        self.six_scroll.setVisible(False)
+
     def set_mfast_six_image(self, png_path) -> None:
         """显示/清除 MFAST 原生六联图；``None`` 或读不到时回到自绘稳定性图。"""
         pix = QPixmap(str(png_path)) if png_path else QPixmap()
@@ -318,6 +354,23 @@ class StabilityPanel(QWidget):
         self._rescale_six()
 
     def _open_six_dialog(self) -> None:
+        if self._six_data is not None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("MFAST 六联图（自绘）")
+            dlg.resize(1150, 1000)
+            lay = QVBoxLayout(dlg)
+            scroll = QScrollArea(dlg)
+            scroll.setWidgetResizable(False)
+            panel = MfastSixPanel()
+            panel.resize(1050, 1150)
+            panel.set_data(self._six_data)
+            scroll.setWidget(panel)
+            lay.addWidget(scroll, 1)
+            btn = QPushButton("关闭", dlg)
+            btn.clicked.connect(dlg.accept)
+            lay.addWidget(btn)
+            dlg.exec()
+            return
         if self._six_pixmap is None:
             return
         dlg = QDialog(self)
