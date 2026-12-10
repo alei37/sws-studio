@@ -179,7 +179,8 @@ def _is_prod_row(r: dict, prod: dict | None) -> bool:
 
 
 def build_measurements(wf: Waveform, rows: Iterable[dict],
-                       max_rows: int = 6, prod_row: dict | None = None) -> list[Measurement]:
+                       max_rows: int = 6, prod_row: dict | None = None,
+                       s_pick: float | None = None) -> list[Measurement]:
     """把 ``.res`` 行转成可显示的 :class:`Measurement`（含 artifacts 与自选窗）。
 
     ``prod_row``：生产表里的那一行（``best_row(rec)`` 的 dict）。给了就把它标成
@@ -213,7 +214,7 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
         except (TypeError, ValueError):
             pass
         art: dict = dict(t=t, e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(),
-                         z_raw=wf.z[i0:i1].copy())
+                         z_raw=wf.z[i0:i1].copy(), s_pick=s_pick)
         try:
             fast, slow, slow_adv, e_rec, n_rec = _align(ew, nw, phi, dt, wf.fs)
             art.update(dict(e=ew, n=nw, fast=fast, slow=slow,

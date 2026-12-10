@@ -449,3 +449,8 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.41 v0.28.0（2026-12-10）
 
 - 历史 MFAST 快慢波先带通再旋转，曲线不再满屏高频毛刺；原始波形仍可看。
+
+## 2.42 v0.29.0（2026-12-10）
+
+- 快慢波按 MFAST plot_fs 风格：共比例归一化 ±1、fast 实线/slow 蓝虚线、S 竖线；
+- 质点运动改用 fast–slow 平面（与 MFAST pm/pmc 一致）。

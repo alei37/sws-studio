@@ -206,6 +206,7 @@ class FastEVEngine(Engine):
                 e_rec=e_rec, n_rec=n_rec,
                 phis=core["phis"], lag_s=core["lag_s"], surface=core["surface"],
                 duration=duration, n_samples=int(ew.size),
+                s_pick=(req.options or {}).get("s_pick"),
                 alternative=dict(phi_deg=(phi + 90.0) % 180.0, dt_s=-dt),
             ),
         )

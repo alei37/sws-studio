@@ -109,7 +109,8 @@ class MeasureMixin:
                 built = self._history_built = _Lru(64)   # 有界：连续浏览数千条也不涨内存
             hist = built.get(rec.id)
             if hist is None:
-                hist = build_history(wf, rows, prod_row=self.best_mfast(rec))
+                hist = build_history(wf, rows, prod_row=self.best_mfast(rec),
+                                     s_pick=rec.s_pick)
                 built.put(rec.id, hist)
         except Exception:  # noqa: BLE001 — 历史结果读失败不该挡住看图
             LOG.exception("读取历史 MFAST 结果失败：%s", rec.event)

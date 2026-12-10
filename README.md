@@ -513,6 +513,19 @@ v0.12 的 code review 留了三件事，这版做完：
 ![历史快慢波（原始，未带通）](docs/images/fs_history_raw.png)
 ![历史快慢波（按 .res 带通后）](docs/images/fs_history_bandpassed.png)
 
+### 3.35 v0.29.0：快慢波/质点运动对齐 MFAST 出图（2026-12-10）
+
+对照 MFAST 2.2 的 `plot_fs.gmt` / `plot_raw.gmt` / `plot_rt.gmt` 改的：
+
+- **快慢波**：fast 实线、slow 蓝虚线、slow(δt 校正) 浅蓝实线；纵轴用**共同比例因子**
+  缩到 ±1（MFAST 的 `.sf/.ss` 就是相对振幅），快慢振幅比保留；窗口内有 S 拾取时画竖虚线。
+- **质点运动**：改为 **fast–slow 平面**（x=slow rel. amp., y=fast rel. amp.），与 MFAST `pm/pmc`
+  一致；校正前是椭圆/环，校正后应接近直线。
+- 历史回放仍按 `.res` 频带带通，和 MFAST 画图输入一致。
+
+![快慢波（MFAST 风格）](docs/images/fs_mfast_style.png)
+![质点运动 fast–slow](docs/images/motion_fastslow.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -866,6 +879,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.28.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.29.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

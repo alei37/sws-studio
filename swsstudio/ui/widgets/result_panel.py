@@ -26,10 +26,12 @@ except Exception:  # pragma: no cover - 只有组件没装上才会走
 
 pg.setConfigOptions(antialias=True, background=T.BG2, foreground=T.FG_DIM)
 
-FS_HINT = "对齐后 slow 与 fast 同相 ⇒ 快慢波分离可信；90° 模糊时 φ 相差 90° 而 δt 变号。"
+FS_HINT = ("与 MFAST plot_fs 一致：fast 实线、slow 蓝虚线，纵轴按共同比例缩到 ±1；"
+           "对齐后 slow(δt 校正) 与 fast 同相 ⇒ 快慢波分离可信；90° 模糊时 φ 相差 90° 而 δt 变号。")
 FS_HINT_EMPTY = "（空白：当前记录还没有成功的测量 —— 按 Space 测量，或等自动 EV 完成后显示）"
 FS_HINT_NODATA = "（空白：这条测量没有快/慢波分量 —— 测量失败或 null 测量；看「测量」页签的原因）"
-MOTION_HINT = "E–N 水平面；颜色由深到亮表示时间先后。校正后应接近线偏振（若单层假设成立）。"
+MOTION_HINT = ("fast–slow 平面（与 MFAST pm 一致）；颜色由深到亮表示时间先后。"
+               "校正后应接近一条直线（若单层各向异性假设成立）。")
 MOTION_HINT_EMPTY = "（空白：当前记录还没有成功的测量 —— 按 Space 测量，或等自动 EV 完成后显示）"
 
 #: 质点运动配色缓存（按唯一 RGB 值）—— 一个测量几千个点，别每次新建 QColor
@@ -67,8 +69,8 @@ class MotionPlot(pg.PlotItem):
         super().__init__()
         self.showGrid(x=True, y=True, alpha=0.1)
         self.setMenuEnabled(False)
-        self.setLabel("bottom", "E")
-        self.setLabel("left", "N")
+        self.setLabel("bottom", "slow rel. amp.")
+        self.setLabel("left", "fast rel. amp.")
         self.getAxis("left").setWidth(34)
         self.getAxis("bottom").setHeight(28)
         self.setAspectLocked(True)
@@ -116,8 +118,8 @@ class ResultPanel(QWidget):
         self.motion_glw = pg.GraphicsLayoutWidget()
         self.motion_raw = MotionPlot()
         self.motion_corr = MotionPlot()
-        self.motion_raw.setLabel("top", "raw E–N")
-        self.motion_corr.setLabel("top", "after correction")
+        self.motion_raw.setLabel("top", "原始 fast–slow")
+        self.motion_corr.setLabel("top", "校正后 fast–slow")
         self.motion_glw.addItem(self.motion_raw, row=0, col=0)
         self.motion_glw.addItem(self.motion_corr, row=0, col=1)
         lay.addWidget(self.motion_glw)
@@ -133,13 +135,21 @@ class ResultPanel(QWidget):
         lay.setContentsMargins(4, 4, 4, 4)
         self.fs_glw = pg.GraphicsLayoutWidget()
         self.p_fs = self.fs_glw.addPlot(row=0, col=0)
-        _style(self.p_fs, "time (s)", "amplitude")
+        _style(self.p_fs, "time (s)", "relative amplitude")
         self.p_fs.addLegend(offset=(-8, 8))
-        self.fast_curve = self.p_fs.plot([], [], pen=pg.mkPen(T.COLOR_FAST, width=1.4), name="fast")
-        self.slow_curve = self.p_fs.plot([], [], pen=pg.mkPen(T.COLOR_SLOW, width=1.0, style=Qt.DashLine),
-                                         name="slow")
-        self.slow_aligned_curve = self.p_fs.plot([], [], pen=pg.mkPen("#9be7ff", width=1.4),
-                                                 name="slow (dt corrected)")
+        # 与 MFAST plot_fs.gmt 一致：fast 实线、slow 蓝虚线、纵轴归一化到 ±1
+        self.fast_curve = self.p_fs.plot([], [], pen=pg.mkPen("#e8e8e8", width=2.0),
+                                         name="fast")
+        self.slow_curve = self.p_fs.plot([], [], pen=pg.mkPen("#4a90e2", width=1.6,
+                                                              style=Qt.DashLine),
+                                         name="slow (原始)")
+        self.slow_aligned_curve = self.p_fs.plot([], [], pen=pg.mkPen("#8fd3ff", width=2.0),
+                                                 name="slow (δt 校正)")
+        self.s_line = pg.InfiniteLine(angle=90, movable=False,
+                                      pen=pg.mkPen("#bbbbbb", width=1, style=Qt.DashLine))
+        self.s_line.setVisible(False)
+        self.p_fs.addItem(self.s_line)
+        self.p_fs.setYRange(-1.08, 1.08, padding=0)
         lay.addWidget(self.fs_glw)
         self.fs_hint = HintLabel(FS_HINT)
         self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
@@ -454,20 +464,34 @@ class ResultPanel(QWidget):
             return
         art = m.artifacts or {}
         if idx == self._motion_tab_index:
-            self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
-            self.motion_corr.set_motion(art.get("e_rec"), art.get("n_rec"))
+            fast, slow = art.get("fast"), art.get("slow")
+            aligned = art.get("slow_aligned")
+            if fast is not None and slow is not None:
+                self.motion_raw.set_motion(slow, fast)
+                self.motion_corr.set_motion(aligned if aligned is not None else slow, fast)
+            else:      # 旧测量没有分解结果 ⇒ 退回 E/N，别空白
+                self.motion_raw.set_motion(art.get("e_raw"), art.get("n_raw"))
+                self.motion_corr.set_motion(art.get("e_rec"), art.get("n_rec"))
         elif idx == self._fs_tab_index:
             t = art.get("t")
-            if t is not None:
+            if t is not None and art.get("fast") is not None:
                 t = np.asarray(t)
-                self.fast_curve.setData(t, art["fast"]) if art.get("fast") is not None \
-                    else self.fast_curve.setData([], [])
-                self.slow_curve.setData(t, art["slow"]) if art.get("slow") is not None \
-                    else self.slow_curve.setData([], [])
-                self.slow_aligned_curve.setData(t, art["slow_aligned"]) \
-                    if art.get("slow_aligned") is not None else self.slow_aligned_curve.setData([], [])
-                if art.get("slow") is not None and len(t) == len(art["slow"]):
-                    self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+                fast = np.asarray(art["fast"], dtype=float)
+                slow = np.asarray(art.get("slow", fast), dtype=float)
+                aligned = np.asarray(art.get("slow_aligned", slow), dtype=float)
+                # MFAST 的 .sf/.ss 是相对振幅（±1）：统一用一个比例因子，
+                # 保留快/慢波之间的振幅比，同时让纵轴可比。
+                scale = max(float(np.max(np.abs(fast))), float(np.max(np.abs(slow))),
+                            float(np.max(np.abs(aligned))), 1e-12)
+                self.fast_curve.setData(t, fast / scale)
+                self.slow_curve.setData(t, slow / scale)
+                self.slow_aligned_curve.setData(t, aligned / scale)
+                self.p_fs.setYRange(-1.08, 1.08, padding=0)
+                self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+            else:
+                for c in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
+                    c.setData([], [])
+                self.s_line.setVisible(False)
         elif idx == self._surface_tab_index:
             if self._check_surface is None:
                 self._render_surface(art, m)

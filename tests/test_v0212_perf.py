@@ -697,3 +697,25 @@ def test_cycle_decision_persists_and_filters(win, qtbot):
     assert win._handle_key_event(win, ev) is True
     after = sum(1 for r in win.reviews.values() if r.decision == "cycle")
     assert after >= before
+
+
+def test_fs_and_motion_follow_mfast_style(win, qtbot):
+    """快慢波归一化到 ±1；质点运动用 fast–slow 平面（与 MFAST plot_fs 一致）。"""
+    from swsstudio.core.models import Measurement
+
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
+    art = {"t": np.linspace(0, 1, 50),
+           "fast": np.linspace(-3, 3, 50),
+           "slow": np.linspace(-1, 1, 50),
+           "slow_aligned": np.linspace(-3, 3, 50)}
+    m = Measurement(engine="mfast", variant="x", mode="manual", phi_deg=10.0,
+                    dt_s=0.05, window=(0, 1), band=(1, 8), quality={},
+                    runtime_s=0.1, created_at="2026-12-10", artifacts=art)
+    p = win.result_panel
+    p.tabs.setCurrentIndex(p._fs_tab_index)
+    p.set_active(m)
+    data = p.fast_curve.getData()[1]
+    assert float(np.max(np.abs(data))) == pytest.approx(1.0)
+    p.tabs.setCurrentIndex(p._motion_tab_index)
+    x, y = p.motion_raw.curve.getData()
+    assert float(np.max(np.abs(x))) <= 1.0 and float(np.max(np.abs(y))) <= 1.0
