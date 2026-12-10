@@ -832,7 +832,8 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         """重新扫描**上一次实际扫的那份**（不是下拉框当前项）。"""
         spec = getattr(self, "_active_scan", None)
         if spec:
-            self._scan_roots(*spec)
+            roots, mfast_root, label, table_tsv = spec[:4]
+            self._scan_roots(roots, mfast_root, label, table_tsv, force=True)
             return
         self.load_dataset(self.dataset_combo.currentData())
 

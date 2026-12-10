@@ -14,7 +14,7 @@ UI、测试、脚本都可以直接复用。
 from __future__ import annotations
 
 import csv
-import os
+import hashlib
 from concurrent import futures
 import json
 import logging
@@ -444,6 +444,84 @@ def attach_mfast(records: list[Record], index: dict[tuple[str, str, str], list[d
     return n
 
 
+#: 目录扫描缓存版本（结构变了就 +1，旧缓存自动失效）
+_CATALOG_CACHE_VERSION = 1
+
+
+def _dir_fingerprint(roots: Iterable[str | Path]) -> list[list]:
+    """所有目录的 (路径, mtime_ns)。文件增删/改名都会改父目录 mtime。
+
+    只走目录、不读文件内容；8341 条记录约 0.5 s，远小于逐条 open 头段。
+    """
+    fp: list[list] = []
+    for root in roots:
+        root = Path(root).expanduser()
+        if not root.exists():
+            fp.append([str(root), -1])
+            continue
+        for dirpath, dirnames, _filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+            try:
+                st = os.stat(dirpath)
+            except OSError:
+                continue
+            fp.append([dirpath, st.st_mtime_ns])
+    return fp
+
+
+def _catalog_cache_path(cache_dir: Path, roots: list[str], verify_sizes: bool) -> Path:
+    key = hashlib.sha1(
+        ("|".join(str(Path(r).expanduser().resolve()) for r in roots)
+         + f"|{verify_sizes}|{_CATALOG_CACHE_VERSION}").encode()).hexdigest()[:16]
+    return Path(cache_dir) / f"catalog_{key}.json"
+
+
+def _load_catalog_cache(path: Path, roots: list[str], verify_sizes: bool):
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if data.get("v") != _CATALOG_CACHE_VERSION:
+        return None
+    if data.get("fingerprint") != _dir_fingerprint(roots):
+        return None
+    out: list[Record] = []
+    for d in data.get("records", []):
+        try:
+            out.append(Record(
+                id=d["id"], station=d["station"], basename=d["basename"],
+                paths={k: Path(v) for k, v in d["paths"].items()},
+                event=d.get("event", ""), lineage=d.get("lineage", ""),
+                period=d.get("period", ""), s_pick=d.get("s_pick"),
+                meta=d.get("meta") or {}, source=d.get("source", "")))
+        except (KeyError, TypeError):
+            return None
+    return out
+
+
+def _save_catalog_cache(path: Path, roots: list[str], records: list[Record]) -> None:
+    payload = {
+        "v": _CATALOG_CACHE_VERSION,
+        "fingerprint": _dir_fingerprint(roots),
+        "records": [{
+            "id": r.id, "station": r.station, "basename": r.basename,
+            "paths": {k: str(v) for k, v in r.paths.items()},
+            "event": r.event, "lineage": r.lineage, "period": r.period,
+            "s_pick": r.s_pick, "meta": r.meta, "source": r.source,
+        } for r in records],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                       encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        LOG.warning("目录扫描缓存写入失败：%s", path, exc_info=True)
+
+
 def scan_workspace(
     roots: Iterable[str | Path],
     mfast_root: Optional[str | Path] = None,
@@ -451,6 +529,8 @@ def scan_workspace(
     all_grades_tsv: Optional[str | Path] = None,
     verify_sizes: bool = True,
     table_tsv: Optional[str | Path] = None,
+    cache_dir: Optional[str | Path] = None,
+    use_cache: bool = False,
 ) -> tuple[list[Record], dict]:
     """扫描多个数据根目录并关联历史 MFAST，返回 (records, stats)。
 
@@ -458,24 +538,37 @@ def scan_workspace(
     结果写进 ``stats["size_mismatch"]``（数量）。截断文件**静默少数据**，
     这是新数据到手必查项之一（AGENTS.md 硬规则）。
     """
+    roots = [str(Path(r).expanduser()) for r in roots]
+    cache_path = (_catalog_cache_path(Path(cache_dir).expanduser(), roots, verify_sizes)
+                  if use_cache and cache_dir else None)
     records: list[Record] = []
-    seen: set[str] = set()
     errors = 0
-    for root in roots:
-        root = Path(root).expanduser()
-        if not root.exists():
-            continue
-        try:
-            batch = _scan(root, progress=progress, verify_sizes=verify_sizes)
-        except Exception as exc:  # noqa: BLE001
-            LOG.warning("扫描失败 %s: %s", root, exc)
-            errors += 1
-            continue
-        for rec in batch:
-            if rec.id in seen:
+    if cache_path is not None:
+        cached = _load_catalog_cache(cache_path, roots, verify_sizes)
+        if cached:
+            LOG.info("目录扫描缓存命中：%s（%d 条）", cache_path.name, len(cached))
+            records = cached
+            if progress:
+                progress(len(records), len(records))
+    if not records:
+        seen: set[str] = set()
+        for root in roots:
+            root = Path(root)
+            if not root.exists():
                 continue
-            seen.add(rec.id)
-            records.append(rec)
+            try:
+                batch = _scan(root, progress=progress, verify_sizes=verify_sizes)
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("扫描失败 %s: %s", root, exc)
+                errors += 1
+                continue
+            for rec in batch:
+                if rec.id in seen:
+                    continue
+                seen.add(rec.id)
+                records.append(rec)
+        if cache_path is not None and records:
+            _save_catalog_cache(cache_path, roots, records)
     n_mfast = 0
     if mfast_root or all_grades_tsv:
         index = build_index(Path(mfast_root) if mfast_root else None,

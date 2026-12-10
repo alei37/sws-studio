@@ -712,3 +712,11 @@ mfast_ab_measurements.tsv
 - `core/models.py`：`DECISION_CYCLE = "cycle"`，标签「半周期跳跃」，进入 `DECISIONS`。
 - UI：按钮「4 半周期」、快捷键 `4` / `Ctrl+4`、筛选项「判定：半周期跳跃」；
   统计条单独计数；队列导出映射 `REVIEW_BAD`；自动跳下一条同不合格类。
+
+### 3.34 v0.27.0：目录扫描持久缓存
+
+- `core/catalog.py`：`_dir_fingerprint`（所有目录 mtime）、`_catalog_cache_path`、
+  `_load_catalog_cache` / `_save_catalog_cache`；`scan_workspace(..., cache_dir=, use_cache=)`。
+  缓存 v1 只存 Record 元数据；指纹不匹配/损坏自动回退全扫。
+- `ui/workers.ScanThread(cache_dir=, force=)`；`records._scan_roots(..., force=)`；
+  `reload_dataset` 强制 `force=True`（重读头段并重建缓存）。

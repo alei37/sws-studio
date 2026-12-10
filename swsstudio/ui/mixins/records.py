@@ -64,21 +64,23 @@ class RecordsMixin:
                          table_tsv=self.cfg.effective_table_tsv())
 
     def _scan_roots(self, roots: list[str], mfast_root: str | None, label: str,
-                    table_tsv: str | None = None) -> None:
+                    table_tsv: str | None = None, force: bool = False) -> None:
         if self._scan_thread is not None and self._scan_thread.isRunning():
             # 首次启动的 demo 扫描可能还没结束；此时切数据源不能静默丢弃请求，
             # 排队等当前扫描结束再跑（先进先出，别互相覆盖）。
-            self._pending_scans.append((roots, mfast_root, label, table_tsv))
+            self._pending_scans.append((roots, mfast_root, label, table_tsv, force))
             self.status_left.setText(f"已排队扫描：{label}（等待当前扫描结束）")
             return
         # 记住这次实际扫描的 spec：重新扫描必须扫同一份（v0.18 修：
         # 取消/浏览目录后 reload 会扫错数据源）
-        self._active_scan = (list(roots), mfast_root, label, table_tsv)
+        self._active_scan = (list(roots), mfast_root, label, table_tsv, force)
         self.status_left.setText(f"扫描中：{label} …")
         self.reload_btn.setEnabled(False)
         th = ScanThread(roots, mfast_root, self,
                         all_grades_tsv=getattr(self.cfg, "mfast_all_tsv", None),
-                        table_tsv=table_tsv)
+                        table_tsv=table_tsv,
+                        cache_dir=getattr(self.cfg, "cache_dir", None),
+                        force=force)
         th.progress.connect(lambda n, total: self.status_left.setText(
             f"扫描中：{label} … 已收录 {n} 条 / 文件名 {total}"))
         th.ok.connect(lambda recs, stats: self._on_scanned(recs, stats, label))

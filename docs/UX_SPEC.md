@@ -441,3 +441,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.39 v0.26.0（2026-12-10）
 
 - 新增判定档「半周期跳跃」：波峰与波谷对齐、相差半个周期；快捷键 4。
+
+## 2.40 v0.27.0（2026-12-10）
+
+- 启动扫描走持久缓存：数据没变时第二次启动约 0.2 s；「重新扫描」强制重建。

@@ -235,3 +235,22 @@ def test_component_consistency_rejects_mixed_components():
     with pytest.raises(ValueError, match="三分量不是同一事件"):
         sacio._check_component_consistency({"e": base, "n": n, "z": base}, rec, 100.0)
     sacio._check_component_consistency({"e": base, "n": base, "z": base}, rec, 100.0)
+
+
+def test_catalog_cache_hit_skips_rescan(tmp_path, monkeypatch):
+    from swsstudio.config import DEMO_DATA_DIR
+    from swsstudio.core import catalog
+
+    cache = tmp_path / "cache"
+    recs1, st1 = catalog.scan_workspace([str(DEMO_DATA_DIR)], cache_dir=cache,
+                                        use_cache=True)
+    assert recs1 and st1["n_records"] == len(recs1)
+    # 第二次应命中缓存：_scan 一次都不该调用
+    calls = []
+    monkeypatch.setattr(catalog, "_scan",
+                        lambda *a, **k: (calls.append(1), [])[1])
+    recs2, st2 = catalog.scan_workspace([str(DEMO_DATA_DIR)], cache_dir=cache,
+                                        use_cache=True)
+    assert calls == []
+    assert [r.id for r in recs2] == [r.id for r in recs1]
+    assert st2["n_records"] == st1["n_records"]
