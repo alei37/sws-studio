@@ -236,7 +236,10 @@ def apply_theme(app: QApplication, mode: str | None = None) -> str:
     注意：pyqtgraph 画布不吃 QSS，调用方还要调各面板的 ``restyle()``。
     """
     name = set_current(mode or CURRENT)
-    app.setStyle("Fusion")
+    # setStyle 会重新 polish 所有控件（实测一次 ~130 ms）；只设一次即可
+    if app.property("_sws_fusion") is not True:
+        app.setStyle("Fusion")
+        app.setProperty("_sws_fusion", True)
     app.setPalette(palette(name))
     app.setStyleSheet(QSS)
     return name

@@ -75,6 +75,14 @@ class NavMixin:
         if rec is not None and rec is not self.current:   # 信号没触发时的兜底
             self.select_record(rec)
 
+    def _on_window_dragged(self, start: float, end: float) -> None:
+        """拖动过程中只同步数字框，不启动测量（否则每个鼠标事件都可能起线程）。"""
+        self._sync_window_spins((start, end))
+
+    def _on_window_drag_finished(self, start: float, end: float) -> None:
+        self._sync_window_spins((start, end))
+        self._schedule_auto_measure()
+
     def _is_nav_burst(self) -> bool:
         """连续快速切换（80 ms 内又来一次）⇒ 合并加载。"""
         now = time.monotonic()

@@ -799,3 +799,32 @@ def test_describe_labels_runtime_and_boundary_dt(qtbot):
     txt = panel._describe(m)
     assert "耗时 0.01 s" in txt
     assert "tlag_max" in txt
+
+
+def test_window_drag_finish_only_triggers_measure(qtbot):
+    """拖窗过程中只同步数字，松手才发 windowChangeFinished（避免测量线程风暴）。"""
+    from swsstudio.ui.widgets.waveform_panel import WaveformPanel
+
+    panel = WaveformPanel()
+    qtbot.addWidget(panel)
+    got = []
+    panel.windowChangeFinished.connect(lambda a, b: got.append((a, b)))
+    panel._on_region_finished()
+    assert len(got) == 1
+
+
+def test_plot_mouse_interaction_constraints(qtbot):
+    """交互约束：波形/FS 只横向缩放，质点运动完全锁定，避免滚轮把图压扁/缩放乱跳。"""
+    from swsstudio.ui.widgets.result_panel import ResultPanel
+    from swsstudio.ui.widgets.waveform_panel import WaveformPanel
+
+    panel = ResultPanel()
+    qtbot.addWidget(panel)
+    assert panel.motion_raw.vb.state["mouseEnabled"] == [False, False]
+    assert panel.p_fs_raw.vb.state["mouseEnabled"] == [True, False]
+    assert panel.p_fs.vb.state["mouseEnabled"] == [True, False]
+
+    wave = WaveformPanel()
+    qtbot.addWidget(wave)
+    for p in wave.plots.values():
+        assert p.vb.state["mouseEnabled"] == [True, False]

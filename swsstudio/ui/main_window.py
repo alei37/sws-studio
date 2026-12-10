@@ -89,7 +89,6 @@ from .mixins.map import MapMixin
 
 LOG = logging.getLogger(__name__)
 
-
 class _KeyFilter(QObject):
     """app 级事件过滤器：把**全部快捷键 + 方向键**交给 MainWindow 处理。
 
@@ -553,6 +552,7 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         v_split.setChildrenCollapsible(False)
         self.wave_panel = WaveformPanel()
         self.wave_panel.windowChanged.connect(self._on_window_dragged)
+        self.wave_panel.windowChangeFinished.connect(self._on_window_drag_finished)
         self.wave_panel.doubleClickSet.connect(self._on_double_click_set)
         self.wave_panel.clickedAt.connect(self._on_wave_clicked)
         v_split.addWidget(self.wave_panel)

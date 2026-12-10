@@ -612,6 +612,22 @@ S 拾取竖线终于能落在图内。
 - 全量实测：8341 条 → 显示 **2480 个去重事件**（A/B/C/D/N 都有），
   统计条写「隐藏SNR<2 1861 · 隐藏无评级 3296」。
 
+### 3.43 v0.35.0：绘图/交互稳定性（2026-12-10）
+
+针对“缩放乱跳、拖窗卡、切图闪”的一组约束：
+
+- **只允许横向缩放**：波形三幅图、快慢波上下两幅 `setMouseEnabled(x=True,y=False)`，
+  滚轮不再把纵向压扁；质点运动固定 ±1 视口，禁止鼠标缩放/平移。
+- **限制范围**：波形 `setLimits(0, 记录时长)`、快慢波 `setLimits(t0,t1)`、
+  目标函数面 `setLimits(lag/phi)`，缩放不会跑出数据区。
+- **保留视图**：同一记录内切 EV/MFAST 测量不再重置快慢波 X 范围；
+  只有换记录（新 t 范围）才回到全窗。
+- **拖窗只在松手后测量**：新增 `windowChangeFinished` 信号；拖动过程中只同步数字框，
+  不会每几个像素就起一次 EV 测量线程（原来靠 350 ms 去抖，仍可能中途触发）。
+- **主题切换**：`setStyle("Fusion")` 只做一次（每次重设会 re-polish 全部控件）；
+  pyqtgraph 面板 restyle 期间 `setUpdatesEnabled(False)` 合并重绘。
+- **MFAST 自选窗清空**时同时清掉顶部“橙色虚线带”标签，不再残留。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -965,6 +981,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.34.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.35.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

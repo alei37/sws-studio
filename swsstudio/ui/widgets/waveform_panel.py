@@ -29,7 +29,8 @@ pg.setConfigOptions(antialias=True, background=T.BG1, foreground=T.FG_DIM)
 
 
 class WaveformPanel(QWidget):
-    windowChanged = Signal(float, float)      # start, end (秒)
+    windowChanged = Signal(float, float)      # start, end (秒)，拖动过程中连续发
+    windowChangeFinished = Signal(float, float)  # 拖动结束（松开鼠标）——只在这里触发测量
     doubleClickSet = Signal(float, str)       # 时间(秒), "start"/"end"
     clickedAt = Signal(float)                 # 左键单击 → 时间(秒)（标注模式用）
 
@@ -66,6 +67,8 @@ class WaveformPanel(QWidget):
         for i, comp in enumerate(("e", "n", "z")):
             p = self.glw.addPlot(row=i, col=0)
             p.disableAutoRange()          # 每次都显式 setXRange/setYRange，省掉包围盒重算
+            # 交互约束：只允许横向缩放/平移，纵向由 setYRange 固定（滚轮不会把波形压扁）
+            p.setMouseEnabled(x=True, y=False)
             p.showGrid(x=True, y=True, alpha=0.12)
             p.setMenuEnabled(False)
             p.setLabel("bottom", "time (s)", **({"color": T.FG_DIM} if i == 2 else {}))
@@ -99,6 +102,7 @@ class WaveformPanel(QWidget):
         self.region.setZValue(5)
         self.plots["e"].addItem(self.region)
         self.region.sigRegionChanged.connect(self._on_region_changed)
+        self.region.sigRegionChangeFinished.connect(self._on_region_finished)
 
         self.glw.ci.layout.setSpacing(4)
 
@@ -168,6 +172,8 @@ class WaveformPanel(QWidget):
             self._mfast_windows.append(reg)
         if self._mfast_windows:
             self.plots["e"].setLabel("top", "橙色虚线带 = MFAST 自选窗", color=T.WARN, size="9pt")
+        else:
+            self.plots["e"].setLabel("top", "")
 
     def clear_mfast_windows(self) -> None:
         for reg in self._mfast_windows:
@@ -178,6 +184,14 @@ class WaveformPanel(QWidget):
     # ------------------------------------------------------------------
     def restyle(self) -> None:
         """按当前主题重上色（pyqtgraph 不吃 QSS，切主题后必须调用）。"""
+        self.glw.setUpdatesEnabled(False)
+        try:
+            self._restyle_impl()
+        finally:
+            self.glw.setUpdatesEnabled(True)
+            self.glw.update()
+
+    def _restyle_impl(self) -> None:
         colors = {"e": T.COLOR_E, "n": T.COLOR_N, "z": T.COLOR_Z}
         self.glw.setBackground(T.BG1)
         last = "z"
@@ -308,6 +322,8 @@ class WaveformPanel(QWidget):
         x1 = min(dur, s + 9.0)
         self.glw.setUpdatesEnabled(False)
         try:
+            for p in self.plots.values():
+                p.setLimits(xMin=0.0, xMax=max(dur, 0.02))
             self.plots["e"].setXRange(x0, x1, padding=0, update=False)
             for comp, arr in (("e", wf.e), ("n", wf.n), ("z", wf.z)):
                 p = self.plots[comp]
@@ -405,3 +421,10 @@ class WaveformPanel(QWidget):
             return
         start, end = self.get_window()
         self.windowChanged.emit(start, end)
+
+    def _on_region_finished(self) -> None:
+        """拖动结束才发“该测量了”，避免拖窗过程中反复起 EV 测量。"""
+        if self._guard:
+            return
+        start, end = self.get_window()
+        self.windowChangeFinished.emit(start, end)

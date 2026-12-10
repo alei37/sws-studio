@@ -523,10 +523,6 @@ class RecordsMixin:
             spin.setValue(float(val))
             spin.blockSignals(False)
 
-    def _on_window_dragged(self, start: float, end: float) -> None:
-        self._sync_window_spins((start, end))
-        self._schedule_auto_measure()
-
     def _on_double_click_set(self, t: float, which: str) -> None:
         """双击波形设窗：左键双击挪动离点击处最近的那条边；
         Shift+双击强制设窗终点，Ctrl+双击强制设窗起点。"""

@@ -78,11 +78,13 @@ class MotionPlot(pg.PlotItem):
         self.getAxis("left").setWidth(34)
         self.getAxis("bottom").setHeight(28)
         self.setAspectLocked(True)
+        self.setMouseEnabled(x=False, y=False)     # 固定 ±1 视口，避免滚轮把质点运动压扁
         self.scatter = pg.ScatterPlotItem(size=4, pen=None)
         self.addItem(self.scatter)
         self.curve = self.plot([], [], pen=pg.mkPen(T.ACCENT, width=1))
-        self.setXRange(-1.1, 1.1)
-        self.setYRange(-1.1, 1.1)
+        self.disableAutoRange()
+        self.setXRange(-1.1, 1.1, padding=0)
+        self.setYRange(-1.1, 1.1, padding=0)
 
     def set_motion(self, e: np.ndarray, n: np.ndarray) -> None:
         if e is None or n is None or len(e) == 0:
@@ -167,6 +169,8 @@ class ResultPanel(QWidget):
         for _p in (self.p_fs_raw, self.p_fs):
             _p.addItem(pg.InfiniteLine(pos=0, angle=0, movable=False,
                                        pen=pg.mkPen("#666666", width=0.8)))
+            _p.disableAutoRange()
+            _p.setMouseEnabled(x=True, y=False)    # 只横向缩放；纵向固定 ±1
             _p.setYRange(-1.08, 1.08, padding=0)
         self.p_fs.addItem(self.s_line)
         self.p_fs_raw.addItem(self.s_line_raw)
@@ -193,6 +197,7 @@ class ResultPanel(QWidget):
                                               pen=pg.mkPen("#ef5350", width=2))
         self.p_surf.addItem(self.prod_marker)
         self.p_surf.invertY(False)
+        self.p_surf.setMouseEnabled(x=True, y=True)
         lay.addWidget(self.surf_glw)
         self.surf_hint = HintLabel("λ² 归一化面（越暗越接近极小）；白色十字 = 最优解。MFAST 无此输出时显示空。")
         self.surf_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
@@ -246,6 +251,19 @@ class ResultPanel(QWidget):
     # ------------------------------------------------------------------
     def restyle(self) -> None:
         """按当前主题重上色（切换主题后调用；QSS 管不到 pyqtgraph 画布）。"""
+        glws = [g for g in (getattr(self, "motion_glw", None),
+                            getattr(self, "fs_glw", None),
+                            getattr(self, "surf_glw", None)) if g is not None]
+        for glw in glws:
+            glw.setUpdatesEnabled(False)
+        try:
+            self._restyle_impl()
+        finally:
+            for glw in glws:
+                glw.setUpdatesEnabled(True)
+                glw.update()
+
+    def _restyle_impl(self) -> None:
         for glw in (getattr(self, "motion_glw", None), getattr(self, "fs_glw", None),
                     getattr(self, "surf_glw", None)):
             if glw is not None:
@@ -367,6 +385,8 @@ class ResultPanel(QWidget):
         self.surf_img.setRect(QRectF(float(lag[0]), float(phis[0]),
                                      float(lag[-1] - lag[0]), float(phis[-1] - phis[0])))
         phi = self._check_surface.get("phi")
+        self.p_surf.setLimits(xMin=float(lag[0]), xMax=float(lag[-1]),
+                              yMin=float(phis[0]), yMax=float(phis[-1]))
         dt = self._check_surface.get("dt")
         if phi is not None and dt is not None:
             self.surf_marker.setData([float(dt)], [float(phi)])
@@ -462,6 +482,10 @@ class ResultPanel(QWidget):
         return " · ".join(parts)
 
     def set_active(self, m: Measurement | None) -> None:
+        if m is not None and m is self._active_measurement:
+            # 同一对象重复 set_active（表格刷新/切页回调）不再重建曲线，避免闪烁
+            self.source_label.setText(self._describe(m))
+            return
         # 表格里同步选中当前显示的那条（用户单击时也走这里）
         try:
             idx = next((i for i, x in enumerate(self._measurements) if x is m), -1)
@@ -522,7 +546,12 @@ class ResultPanel(QWidget):
                 self.slow_aligned_curve.setData(t, aligned / scale)
                 for _plot in (self.p_fs_raw, self.p_fs):
                     _plot.setYRange(-1.08, 1.08, padding=0)
-                    _plot.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+                    _plot.setLimits(xMin=float(t[0]), xMax=float(t[-1]),
+                                    yMin=-1.08, yMax=1.08)
+                # 用户在同一记录内缩放/平移过就保留；换记录（新 t 范围）才重置
+                cur = self.p_fs_raw.viewRange()[0]
+                if not (float(t[0]) - 1e-6 <= cur[0] and cur[1] <= float(t[-1]) + 1e-6):
+                    self.p_fs_raw.setXRange(float(t[0]), float(t[-1]), padding=0.02)
                 sp = art.get("s_pick")
                 if sp is not None and float(t[0]) <= float(sp) <= float(t[-1]):
                     self.s_line.setPos(float(sp))
@@ -558,6 +587,8 @@ class ResultPanel(QWidget):
             self.surf_img.setImage(surf, autoLevels=False, levels=(vmin, vmax))
             self.surf_img.setRect(QRectF(float(lag[0]), float(phis[0]),
                                          float(lag[-1] - lag[0]), float(phis[-1] - phis[0])))
+            self.p_surf.setLimits(xMin=float(lag[0]), xMax=float(lag[-1]),
+                                  yMin=float(phis[0]), yMax=float(phis[-1]))
             if m.phi_deg is not None and m.dt_s is not None:
                 self.surf_marker.setData([m.dt_s], [m.phi_deg])
         else:
