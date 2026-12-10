@@ -634,44 +634,6 @@ S 拾取竖线终于能落在图内。
 - 换到另一条记录：自动回到整窗（不会把上一条的缩放带到新事件上）；
 - 内部用 `record_id` 区分，不再靠“时间范围是否重叠”猜。
 
-### 3.45 v0.36.0：检查 MFAST 模式直接显示 MFAST 原生六联图（2026-12-10）
-
-- MFAST 的 `ass_plot6` 会把 eventinfo1/2、fs、error、wind、clusters、raw、rt
-  拼成 `all6_<base>.ps`。现在「检查 MFAST」的稳定性页**优先显示这张原图**
-  （Ghostscript 栅格化 + 缓存），和 MFAST 自己出的图一致，不做重绘、不可交互。
-- 找不到 `all6_*.ps`（约 40% 老记录）时自动退回原来的自绘稳定性图；
-- 面板右上角「放大查看」按原分辨率弹出，可滚动；
-- 生产表行没有 `res_file` 时按 台站/事件/频带 在 `mfast_root/<lineage>/<STA>/`
-  里找 `all6_*.ps`，不依赖生产表列；
-- 渲染失败/无 Ghostscript 都只 warning，不影响检查结果。
-
-### 3.46 v0.36.1：六联图默认整图缩放（2026-12-10）
-
-- 稳定性页默认把整张 `all6` 缩到可视区，先看全貌；细节点「放大查看」按原分辨率弹出；
-- 之前按宽度缩放会只看到上半张，需要滚动。
-
-![检查 MFAST：稳定性页直接显示 MFAST 原生六联图](docs/images/mfast_six_in_gui.png)
-
-### 3.47 v0.37.0：六联图改为「自绘」（读 MFAST 数值文件，不显示 EPS）（2026-12-10）
-
-上一版直接显示 MFAST 的 `all6_*.ps`，不是要的效果。现在改成**自己画**，版式模仿
-MFAST `ass_plot6` 的六张图，数据全部读 MFAST 的数值文件：
-
-| 面板 | 数据来源 | 内容 |
-|---|---|---|
-| fs | `.sf/.ss/.ssc`、`.pm/.pmc` | 原始/校正 fast-slow 波形 + 质点运动 |
-| error | `.error`（lag/phi/λ²） | λ² 等值线 + 蓝叉最佳解 |
-| wind | `.clustxy`、`.soln` | φ、δt 随窗号（带误差棒 + 蓝叉） |
-| clusters | `.clustxy`、`.clusters`、`.soln` | φ–δt 散点 + 红三角聚类中心 |
-| raw | MFAST `.e/.n/.z`（mfast_filt 后） | E/N/Z 波形 + S 线 + 窗 |
-| rt | `.sro/.sto/.src/.stc` | 径向/横向/校正 P/T 四道 |
-
-- 整图在滚动区里按 1050×1150 原生尺寸绘制，右上「放大查看」可全屏；
-- 找不到数值文件时自动回退到原来的自绘稳定性散点图；
-- 读取按 base 缓存（首次 ~0.4 s，之后 ~40 ms），在检查线程里做，不卡 GUI。
-
-![自绘 MFAST 六联图](docs/images/mfast_six_native.png)
-
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -1025,6 +987,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.37.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.35.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

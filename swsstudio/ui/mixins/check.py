@@ -300,18 +300,10 @@ class CheckMixin:
                 source += f" · {entry.band[0]:g}–{entry.band[1]:g} Hz"
             else:
                 source += " · 缺生产频带"
-            panels = None
-            try:
-                from ...core.mfast_panels import load_panels
-                panels = load_panels(rec, prod_info,
-                                     getattr(self.cfg, "mfast_root", "") or "")
-            except Exception:  # noqa: BLE001 - 六联图失败不影响体检
-                LOG.warning("MFAST 六联图数据读取失败", exc_info=True)
             return {
                 "state": "ok",
                 "source": source,
                 "rows": rows,
-                "panels": panels,
                 "summary": summary,
                 "surface": surface,
                 "sharpness": sharp,
@@ -329,23 +321,10 @@ class CheckMixin:
         self._check_thread = th
         th.start()
 
-    def _show_mfast_panels(self, panels: dict | None) -> None:
-        """检查模式：显示自绘六联图；没有数值文件时回退到散点稳定性图。"""
-        data = None
-        if panels:
-            data = dict(panels)
-            wf = self.current_wf
-            if wf is not None and not data.get("raw"):
-                # 只有 MFAST .e/.n/.z 读不到时才退回 cut 原始 SAC
-                data["raw"] = {"t": wf.t, "e": wf.e, "n": wf.n, "z": wf.z,
-                               "s_pick": getattr(self.current, "s_pick", None)}
-        self.result_panel.set_mfast_panels(data)
-
     def _apply_check_state(self, state: str, text: str, prod: dict | None = None) -> None:
         """no_prod / no_entry / no_data 的统一空态（不画假稳定性）。"""
         self._last_check_payload = {"record_id": self.current.id if self.current else "",
                                     "state": state, "prod": prod or {}, "summary": {}}
-        self._show_mfast_panels(None)
         self.result_panel.set_stability([], {}, "")
         self.result_panel.set_check_surface({}, prod=prod or {}, sharpness={})
         self.status_left.setText(text)
@@ -407,7 +386,6 @@ class CheckMixin:
         summary = payload.get("summary") or {}
         source = payload.get("source") or ""
         qc = payload.get("qc") or {}
-        self._show_mfast_panels(payload.get("panels"))
         self.result_panel.set_stability(payload.get("rows") or [], summary, source)
         self.result_panel.set_check_surface(
             payload.get("surface") or {},
@@ -443,6 +421,5 @@ class CheckMixin:
             return
         if self.current is None or record_id != self.current.id:
             return
-        self._show_mfast_panels(None)
         self.result_panel.set_stability([], {}, "")
         self.status_left.setText(f"检查失败：{message.splitlines()[0]}")

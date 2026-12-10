@@ -347,24 +347,6 @@ class ResultPanel(QWidget):
             # 隐藏当前页签时 Qt 不会自动换页 ⇒ 会显示“没有页签的稳定性页”
             self.tabs.setCurrentIndex(0)
 
-    def set_mfast_panels(self, data: dict | None) -> None:
-        """检查模式：显示自绘 MFAST 六联图（None = 回自绘稳定性图）。"""
-        panel = getattr(self, "stability_panel", None)
-        if panel is not None and hasattr(panel, "set_mfast_panels"):
-            try:
-                panel.set_mfast_panels(data)
-            except Exception:  # noqa: BLE001
-                pass
-
-    def set_mfast_six_image(self, png_path) -> None:
-        """检查模式：显示 MFAST 原生六联图（None = 回到自绘稳定性图）。"""
-        panel = getattr(self, "stability_panel", None)
-        if panel is not None and hasattr(panel, "set_mfast_six_image"):
-            try:
-                panel.set_mfast_six_image(png_path)
-            except Exception:  # noqa: BLE001
-                pass
-
     def set_stability(self, rows: list[dict], summary: dict, source: str = "") -> None:
         """把窗口稳定性数据交给稳定性面板（没有面板就忽略）。"""
         panel = getattr(self, "stability_panel", None)
