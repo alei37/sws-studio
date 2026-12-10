@@ -30,7 +30,7 @@ from typing import Iterable, Optional
 import numpy as np
 
 from .models import Measurement, Waveform, iso_now
-from .preprocess import window_indices
+from .preprocess import butter_bandpass, window_indices
 
 #: 生产目录里的血缘名（``real_std_m95`` → ``real``）
 LINEAGE_DIRS = ("real", "nlloc", "velest")
@@ -201,6 +201,17 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
         t = wf.t0 + np.arange(i1 - i0) / wf.fs
         ew = wf.e[i0:i1] - np.mean(wf.e[i0:i1])
         nw = wf.n[i0:i1] - np.mean(wf.n[i0:i1])
+        # 历史 .res 的 wbeg/wend 是 MFAST 在**滤波后**数据上选的窗；直接拿原始波形
+        # 旋转出来会带高频毛刺（看起来"太尖锐"）。按该行 band_lo–band_hi 先带通，
+        # 与 MFAST 自己画快慢波时的输入一致；失败就退回原始（不让展示挡住）。
+        try:
+            lo = float(r.get("band_lo") or 0.0)
+            hi = float(r.get("band_hi") or 0.0)
+            if 0 < lo < hi < 0.5 * wf.fs:
+                ew = butter_bandpass(ew, wf.fs, lo, hi)
+                nw = butter_bandpass(nw, wf.fs, lo, hi)
+        except (TypeError, ValueError):
+            pass
         art: dict = dict(t=t, e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(),
                          z_raw=wf.z[i0:i1].copy())
         try:

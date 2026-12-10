@@ -445,3 +445,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.40 v0.27.0（2026-12-10）
 
 - 启动扫描走持久缓存：数据没变时第二次启动约 0.2 s；「重新扫描」强制重建。
+
+## 2.41 v0.28.0（2026-12-10）
+
+- 历史 MFAST 快慢波先带通再旋转，曲线不再满屏高频毛刺；原始波形仍可看。

@@ -151,3 +151,28 @@ def test_build_measurements_puts_production_row_first(tmp_path: Path):
     assert ms[0].quality.get("is_production") is True
     assert ms[0].variant == "历史 MFAST（生产表口径）"
     assert ms[1].quality.get("is_production") is False
+
+
+def test_history_fast_slow_bandpassed_like_mfast(tmp_path: Path):
+    """历史快慢波必须按 .res 的 band 带通后再旋转：否则高频毛刺会显得“太尖锐”。"""
+    fs, dur = 100.0, 20.0
+    t = np.arange(int(fs * dur)) / fs
+    sig = np.exp(-((t - 9.0) ** 2) / 0.02) * np.sin(2 * np.pi * 2.5 * (t - 9.0)) * 500
+    sig = sig + 30 * np.sin(2 * np.pi * 25.0 * t)     # 高频毛刺
+    e = sig * np.cos(np.deg2rad(20.0))
+    n = sig * np.sin(np.deg2rad(20.0))
+    wf = Waveform(fs=fs, e=e, n=n, z=0.2 * sig, t0=0.0, sac_meta={})
+    rec = "2023.334.16.24.BAS"
+    _write_res(tmp_path, "BAS", f"{rec}.2.0-3.0.fb1.res",
+               [_res_line(rec, wbeg=9.0, wend=9.6, phi=20.0, tlag=0.05,
+                          band_lo=2.0, band_hi=3.0, grade="ACl", snr=6.0)])
+    rows = find_rows(tmp_path, "real", "BAS", rec)
+    assert rows
+    art = build_measurements(wf, rows)[0].artifacts
+    raw = art["e_raw"] - np.mean(art["e_raw"])
+    filt = art["e"]
+    # 带通后 25 Hz 毛刺应明显被压掉：一阶差分的高频能量大幅下降
+    rough_raw = float(np.mean(np.abs(np.diff(raw))))
+    rough_filt = float(np.mean(np.abs(np.diff(filt))))
+    assert rough_filt < 0.35 * rough_raw
+    assert np.all(np.isfinite(art["fast"])) and np.all(np.isfinite(art["slow_aligned"]))

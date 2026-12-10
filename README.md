@@ -503,6 +503,16 @@ v0.12 的 code review 留了三件事，这版做完：
 - 「重新扫描」按钮（reload）强制重读头段并重建缓存；文件增删/改名会让指纹失效自动重扫。
 - 只缓存记录元数据（头段/路径），不缓存波形；生产表每次启动仍重新关联。
 
+### 3.34 v0.28.0：历史快慢波先按 .res 带通（2026-12-10）
+
+- 回放历史 MFAST 时，快/慢波不再直接拿原始波形旋转；先按该行 `band_lo–band_hi`
+  做 Butterworth 带通（与 MFAST 自己画图时的输入一致），高频毛刺/“太尖锐”消失。
+- 原始波形仍保存在 `e_raw/n_raw/z_raw`（质点运动“校正前”页不受影响）。
+- 带通失败自动退回原始，不让展示挡住审核。
+
+![历史快慢波（原始，未带通）](docs/images/fs_history_raw.png)
+![历史快慢波（按 .res 带通后）](docs/images/fs_history_bandpassed.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -856,6 +866,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.27.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.28.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

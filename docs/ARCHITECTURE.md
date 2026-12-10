@@ -720,3 +720,8 @@ mfast_ab_measurements.tsv
   缓存 v1 只存 Record 元数据；指纹不匹配/损坏自动回退全扫。
 - `ui/workers.ScanThread(cache_dir=, force=)`；`records._scan_roots(..., force=)`；
   `reload_dataset` 强制 `force=True`（重读头段并重建缓存）。
+
+### 3.35 v0.28.0：历史快慢波带通
+
+- `core/history.build_measurements`：窗口去均值后按行内 `band_lo/band_hi` 调
+  `butter_bandpass` 再 `_align`；`e_raw/n_raw/z_raw` 保持原始。
