@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.33.1"
+APP_VERSION = "0.34.0"
 #: 配置 schema 版本（v0.16 起 3 = 仅 snr3；旧配置在 MainWindow 启动时迁移）
 CONFIG_VERSION = 3
 
@@ -110,6 +110,8 @@ class AppConfig:
     verify_sac_size: bool = True
     # 启动即隐藏 MFAST 最大 SNR<2 的记录（只影响显示；文件一个不动）
     hide_snr_below2: bool = True
+    # 隐藏「无评级」记录（SNR 闸门/grader 崩溃/前置拒收）——它们没有可用 MFAST 测量
+    hide_nograde: bool = True
     demo_workspace: str = str(DEMO_DATA_DIR)
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)

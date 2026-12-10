@@ -475,3 +475,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.47 v0.33.0（2026-12-10）
 
 - 快慢波校正后改为峰对峰（慢轴符号与 MFAST 一致）；x 轴绝对时间 + S 线。
+
+## 2.48 v0.34.0（2026-12-10）
+
+- 视图菜单新增「隐藏无评级记录（SNR 闸门等）」，默认开；无评级短码显示实际 max SNR。

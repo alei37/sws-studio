@@ -319,3 +319,19 @@ def test_control_rows_do_not_force_window_min_width(win):
     # 长统计文本进 tooltip（窄了也能看全）
     win._apply_filter()
     assert win.stats_label.toolTip() == win.stats_label.text()
+
+
+def test_hide_nograde_records_menu(win):
+    """「隐藏无评级记录」默认开：SNR 闸门/崩溃/拒收记录不进表；关掉能恢复。"""
+    rec = next((r for r in win.records if not win.best_mfast(r)), None)
+    if rec is None:
+        import pytest
+        pytest.skip("demo 里没有无评级记录")
+    win._nograde[(rec.lineage or "", rec.station, rec.basename)] = {
+        "reason": "snr_gate", "code": "SNR", "text": "SNR 闸门", "max_snr": 2.4}
+    win.act_hide_nograde.setChecked(True)
+    win._apply_filter()
+    assert rec.id not in win._row_ids
+    win.act_hide_nograde.setChecked(False)
+    win._apply_filter()
+    assert rec.id in win._row_ids

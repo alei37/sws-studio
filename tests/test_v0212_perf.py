@@ -470,6 +470,7 @@ def test_run_measure_early_exit_keeps_button_enabled(win, qtbot, monkeypatch):
 def test_ev_thread_interrupt_orphans_old(win, qtbot, monkeypatch):
     from PySide6.QtCore import QObject, Signal
 
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
     old = _fake_old("ev_fast")
     win._measure_thread = old
     started = {}

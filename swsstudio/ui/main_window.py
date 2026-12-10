@@ -642,6 +642,14 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         act_map.setToolTip("显示当前记录的事件位置、台站位置与震中距")
         act_map.triggered.connect(self.show_event_map)
         m_view.addAction(act_map)
+        self.act_hide_nograde = QAction("隐藏无评级记录（SNR 闸门等）", self)
+        self.act_hide_nograde.setCheckable(True)
+        self.act_hide_nograde.setChecked(bool(getattr(self.cfg, "hide_nograde", True)))
+        self.act_hide_nograde.setToolTip(
+            "隐藏 MFAST 没有产出测量的记录：SNR 闸门（如 max SNR 2–3）、grader 崩溃、前置拒收。"
+            "只影响显示，不删任何 SAC 文件；取消勾选立即恢复。")
+        self.act_hide_nograde.toggled.connect(lambda _: self._apply_filter())
+        m_view.addAction(self.act_hide_nograde)
 
         # 主题：浅色（默认，白底）/ 深色 —— 立即生效并写进配置
         m_theme = m_view.addMenu("主题")

@@ -218,6 +218,11 @@ class RecordsMixin:
                 snr = info.get("max_snr")
                 extra = f"（最大 SNR {snr}）" if snr else ""
                 nograde_code = info.get("code", "—")
+                if info.get("reason") == "snr_gate":
+                    try:
+                        nograde_code = f"SNR {float(snr):.1f}"
+                    except (TypeError, ValueError):
+                        pass
                 nograde_tooltip = "无评级原因：" + info["text"] + extra
             else:
                 nograde_tooltip = "历史 MFAST 无测量（未在成因表里，可能未被送测）"
@@ -335,6 +340,8 @@ class RecordsMixin:
         # 代表被隐藏就整组隐藏；不能让 nlloc/velest 兄弟顶上来冒充 real。
         if not self._snr2_all_ok():
             ids = [rid for rid in ids if self._snr2_ok(self.rec_by_id.get(rid))]
+        if self._nograde_hidden():
+            ids = [rid for rid in ids if self._nograde_ok2(self.rec_by_id.get(rid))]
         if text:
             keep: list[str] = []
             for rid in ids:
@@ -600,6 +607,9 @@ class RecordsMixin:
         hidden = self._snr2_hidden_count()
         if hidden:
             text += f" · 隐藏SNR<2 {hidden}"
+        nograde_hidden = self._nograde_hidden_count()
+        if nograde_hidden:
+            text += f" · 隐藏无评级 {nograde_hidden}"
         done = (counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
                 + counts[DECISION_CYCLE])
         row_ids = getattr(self, "_row_ids", None)

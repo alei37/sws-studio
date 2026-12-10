@@ -23,6 +23,9 @@ class SettingsMixin:
         chk = getattr(self, "hide_snr2_check", None)
         if chk is not None:
             self.cfg.hide_snr_below2 = bool(chk.isChecked())
+        act = getattr(self, "act_hide_nograde", None)
+        if act is not None:
+            self.cfg.hide_nograde = bool(act.isChecked())
         kind = self.dataset_combo.currentData()
         if kind in ("demo", "config"):
             self.cfg.last_dataset = kind

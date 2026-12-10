@@ -307,6 +307,21 @@ class MeasureMixin:
         except (TypeError, ValueError):
             return True
 
+    def _nograde_hidden(self) -> bool:
+        act = getattr(self, "act_hide_nograde", None)
+        return act is not None and act.isChecked()
+
+    def _nograde_ok2(self, rec) -> bool:
+        """隐藏所有「无评级」记录（没有可用 MFAST 测量）。"""
+        if not self._nograde_hidden() or rec is None:
+            return True
+        return not self._nograde_reason(rec)
+
+    def _nograde_hidden_count(self) -> int:
+        if not self._nograde_hidden():
+            return 0
+        return sum(1 for rec in self.records if self._nograde_reason(rec))
+
     def _snr2_all_ok(self) -> bool:
         chk = getattr(self, "hide_snr2_check", None)
         return chk is None or not chk.isChecked()
