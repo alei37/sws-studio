@@ -118,9 +118,15 @@ class ReviewStore:
             rows,
         )
         self._rekey_reviews(recs)
+        # 本次出现的记录：判定重新「活」过来（旧实现只标 stale、从不清零，
+        # 记录重新扫到后判定仍是孤儿）。
+        self._backfill_review_stable_keys()
+        ids = [r[0] for r in rows]
+        if ids:
+            q = ",".join("?" * len(ids))
+            self.conn.execute(f"UPDATE reviews SET stale=0 WHERE record_id IN ({q})", ids)
         # 本次没出现的记录/判定 → 标 stale（**不删**）：换数据根/只扫子目录时
         # 老判定还在库里，只是「这次没扫到」，统计里能看见，别让它凭空消失。
-        ids = [r[0] for r in rows]
         if ids:
             q = ",".join("?" * len(ids))
             self.conn.execute(f"UPDATE records SET stale=1 WHERE record_id NOT IN ({q})", ids)
@@ -130,6 +136,14 @@ class ReviewStore:
             self.conn.execute("UPDATE reviews SET stale=1")
         self.conn.commit()
         return len(rows)
+
+    def _backfill_review_stable_keys(self) -> None:
+        """给老判定补 stable_key（早期版本没写），否则永远无法 rekey。"""
+        self.conn.execute(
+            "UPDATE reviews SET stable_key=(SELECT stable_key FROM records "
+            "WHERE records.record_id=reviews.record_id) "
+            "WHERE (stable_key IS NULL OR stable_key='') "
+            "AND EXISTS(SELECT 1 FROM records WHERE records.record_id=reviews.record_id)")
 
     def _rekey_reviews(self, records: Iterable[Record]) -> int:
         """把「旧 record_id 下的判定」迁到「同一物理记录的新 record_id」下。
@@ -165,6 +179,12 @@ class ReviewStore:
         if moves:
             self.conn.executemany(
                 "UPDATE reviews SET record_id=?, stale=0 WHERE record_id=?", moves)
+            # 测量历史/判定历史也要跟着搬，否则新 id 下 latest_measurements /
+            # undo_review 都查不到（旧实现只搬 reviews）。
+            self.conn.executemany(
+                "UPDATE measurements SET record_id=? WHERE record_id=?", moves)
+            self.conn.executemany(
+                "UPDATE reviews_history SET record_id=? WHERE record_id=?", moves)
         return len(moves)
 
     # ------------------------------------------------------------ 判定

@@ -274,3 +274,54 @@ def test_annotate_max_snr_from_rows_and_nograde(tmp_path):
     assert r1.meta["max_snr"] == 4.5
     assert r2.meta["max_snr"] == 1.5
     assert r3.meta["max_snr"] is None
+
+
+def test_annotate_max_snr_missing_column_stays_unknown(tmp_path):
+    """nograde 表没有 max_snr 列时不能默认成 0（否则所有记录都会被当成 SNR<2 隐藏）。"""
+    from swsstudio.core.catalog import annotate_max_snr
+    from swsstudio.core.models import Record
+
+    ng = tmp_path / "bad.tsv"
+    ng.write_text("lineage\tstation\trecord\nreal\tAAA\t2023.001.AAA\n", encoding="utf-8")
+    r = Record(id="a", station="AAA", basename="2023.001.AAA", paths={},
+               event="2023.001.AAA", lineage="real")
+    annotate_max_snr([r], nograde_tsv=str(ng))
+    assert r.meta["max_snr"] is None
+
+
+def test_review_stale_resets_when_record_returns(tmp_path: Path):
+    store = ReviewStore(tmp_path / "t.sqlite")
+    rec = Record(id="real|p1|BAS|2023.001.BAS", station="BAS", basename="2023.001.BAS",
+                 paths={}, event="2023.001.BAS", lineage="real")
+    store.upsert_records([rec])
+    store.set_review(rec.id, DECISION_PASS, reviewer="t")
+    assert rec.id not in store.stale_review_ids()
+
+    store.upsert_records([])                      # 本次没扫到 ⇒ stale=1
+    assert rec.id in store.stale_review_ids()
+    store.upsert_records([rec])                   # 重新扫到 ⇒ 必须清零
+    assert rec.id not in store.stale_review_ids()
+    store.close()
+
+
+def test_rekey_moves_review_measurements_and_history(tmp_path: Path):
+    store = ReviewStore(tmp_path / "t.sqlite")
+    old = Record(id="na|na|BAS|2023.001.BAS", station="BAS", basename="2023.001.BAS",
+                 paths={}, event="2023.001.BAS", lineage="")
+    store.upsert_records([old])
+    store.set_review(old.id, DECISION_PASS, "first", reviewer="t")
+    store.set_review(old.id, "fail", "second", reviewer="t")   # 产生一条历史
+    m = Measurement(engine="ev_fast", variant="EV", mode="manual",
+                    phi_deg=10.0, dt_s=0.1, runtime_s=0.1)
+    store.add_measurements(old.id, [m])
+
+    new = Record(id="real|p1+2|BAS|2023.001.BAS", station="BAS",
+                 basename="2023.001.BAS", paths={}, event="2023.001.BAS",
+                 lineage="real", period="p1+2")
+    store.upsert_records([new])
+    assert old.id not in store.get_reviews()
+    rev = store.get_reviews()[new.id]
+    assert rev.decision == "fail" and new.id not in store.stale_review_ids()
+    assert store.latest_measurements(new.id)
+    assert store.review_history(new.id)
+    store.close()

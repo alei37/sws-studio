@@ -740,3 +740,17 @@ mfast_ab_measurements.tsv
 - `history.build_measurements`：带通后 `scipy.signal.detrend`；负 tlag 按 90° 翻转。
 - 测试 `test_align_direction_and_shift_recover_known_fast_wave`：φ=30°、δt=60 ms
   合成波，fast r>0.999、slow_aligned r>0.995。
+
+### 3.38 v0.32.0：代码审查修复
+
+- `review_store`：upsert 后 `reviews.stale=0`；`_backfill_review_stable_keys`；
+  rekey 同时搬 measurements/reviews_history。
+- `catalog`：缓存写唯一 tmp + os.replace；fingerprint 扫描前后比较，变动不写；
+  `ScanCancelled` 从 core 抛出并向上传播。
+- `records/nav`：`_ensure_current_visible(fallback=)` 移到 NavMixin；`_apply_filter(fallback=)`；
+  `_on_scan_finished/_on_scanned` 加 sender 守卫。
+- `measure`：`_latest_by_record` 有界（160）+ `_remember_measurements`；`_snr2_all_ok`；
+  标注模式不自动 EV；MFAST artifacts 补 s_pick；MFAST 窗清空时重置 hint。
+- `result_panel`：clear 清 S 线；restyle 含 p_fs_raw。
+- `event_map_live._clear_current_artists`；`map` 空 `_row_ids` 不再退化成全部。
+- `sacio` kcmpnm/knetwk 偏移修正。

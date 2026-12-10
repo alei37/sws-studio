@@ -733,3 +733,55 @@ def test_hide_snr_below2_filter_only_affects_display(win, qtbot):
     win._apply_filter()
     assert rid in getattr(win, "_row_ids", [])
     win.records[0].meta.pop("max_snr", None)
+
+
+def test_cycle_button_disabled_on_read_failure(win, qtbot, monkeypatch):
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
+    win._cache.clear()          # 确保走真正读盘路径，而不是命中波形缓存
+    rec = win.records[1] if len(win.records) > 1 else win.records[0]
+    import swsstudio.ui.mixins.records as rmod
+    monkeypatch.setattr(rmod, "load_record", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    win.select_record(rec)
+    assert win.cycle_btn.isEnabled() is False
+    monkeypatch.undo()
+    win.select_record(win.records[0])
+    assert win.cycle_btn.isEnabled() is True
+
+
+def test_latest_measurements_cache_is_bounded(win):
+    win._latest_cap = 3
+    for i in range(6):
+        win._remember_measurements(f"rid-{i}", [])
+    assert len(win._latest_by_record) <= 3
+    assert "rid-5" in win._latest_by_record
+    win._cache_clear()
+    assert win._latest_by_record == {}
+
+
+def test_fs_clear_hides_s_line_and_restyles_raw_panel(qtbot):
+    from swsstudio.core.models import Measurement
+    from swsstudio.ui.widgets.result_panel import ResultPanel
+    from swsstudio.ui import theme as T
+
+    panel = ResultPanel()
+    qtbot.addWidget(panel)
+    art = {"t": np.linspace(0, 1, 30), "fast": np.linspace(-1, 1, 30),
+           "slow": np.linspace(-1, 1, 30), "slow_aligned": np.linspace(-1, 1, 30),
+           "s_pick": 0.5}
+    m = Measurement(engine="mfast", variant="x", mode="history", phi_deg=10.0,
+                    dt_s=0.05, window=(0, 1), band=(1, 8), quality={},
+                    runtime_s=0.1, created_at="2026-12-10", artifacts=art)
+    panel.tabs.setCurrentIndex(panel._fs_tab_index)
+    panel.set_active(m)
+    assert panel.s_line.isVisible() is True
+    assert panel.s_line_raw.isVisible() is True
+    panel.clear()
+    assert panel.s_line.isVisible() is False
+    assert panel.s_line_raw.isVisible() is False
+    # 主题切换时上幅（p_fs_raw）也要跟着换色
+    T.apply_theme(QApplication.instance(), "light")
+    panel.restyle()
+    raw = panel.p_fs_raw.getAxis("left").textPen().color().name()
+    corr = panel.p_fs.getAxis("left").textPen().color().name()
+    assert raw == corr
+    T.apply_theme(QApplication.instance(), "dark")

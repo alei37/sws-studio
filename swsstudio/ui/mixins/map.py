@@ -82,7 +82,8 @@ class MapMixin:
             except Exception:  # noqa: BLE001
                 pass
         phi, dt = self._current_phi_dt()
-        ids = list(getattr(self, "_row_ids", None) or [r.id for r in self.records])
+        row_ids = getattr(self, "_row_ids", None)
+        ids = list(row_ids) if row_ids is not None else [r.id for r in self.records]
         dlg = LiveEventMapDialog(
             self, records=self.records, visible_ids=ids, current=rec,
             stations=self._station_coords(), cache_dir=self.cfg.cache_dir,

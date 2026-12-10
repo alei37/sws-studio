@@ -183,6 +183,16 @@ class LiveEventMapDialog(QDialog):
             self._refresh_events()
 
     # ------------------------------------------------------------------
+    def _clear_current_artists(self) -> None:
+        empty = np.empty((0, 2))
+        for scatter in (self._sel_reg, self._sel_loc, self._cur_sta_reg, self._cur_sta_loc):
+            scatter.set_offsets(empty)
+        for line in (self._line_reg, self._line_loc):
+            line.set_data([], [])
+        for line in (self._phi_reg, self._phi_loc, self._phi_halo_reg, self._phi_halo_loc):
+            line.set_data([], [])
+            line.set_visible(False)
+
     def set_current(self, rec, phi=None, dt=None) -> None:
         self._current = rec
         if phi is None and rec is not None:
@@ -191,8 +201,7 @@ class LiveEventMapDialog(QDialog):
                 phi, dt = d
         self._phi, self._dt = phi, dt
         if rec is None:
-            self._sel_reg.set_offsets(np.empty((0, 2)))
-            self._sel_loc.set_offsets(np.empty((0, 2)))
+            self._clear_current_artists()
             self.info_label.setText("没有选中记录")
             self.canvas.draw_idle()
             return
@@ -200,8 +209,7 @@ class LiveEventMapDialog(QDialog):
         try:
             info = _event_info(rec)
         except MapError as exc:
-            self._sel_reg.set_offsets(np.empty((0, 2)))
-            self._sel_loc.set_offsets(np.empty((0, 2)))
+            self._clear_current_artists()
             self.info_label.setText(f"<span style='color:#c00'>{exc}</span>")
             self.canvas.draw_idle()
             return

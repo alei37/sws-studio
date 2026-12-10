@@ -93,6 +93,10 @@ class RecordsMixin:
 
     def _on_scan_finished(self) -> None:
         """扫描线程结束（成功 / 失败 / 被取消）：复位按钮 + 跑队列里的下一个。"""
+        sender = self.sender()
+        if sender is not None and sender is not self._scan_thread:
+            # 旧扫描的 finished 晚到：新扫描已经接管，别把 _scan_thread 清空
+            return
         self._scan_thread = None
         self.reload_btn.setEnabled(True)
         self._run_pending_scan()
@@ -106,6 +110,9 @@ class RecordsMixin:
 
 
     def _on_scanned(self, records: list[Record], stats: dict, label: str) -> None:
+        sender = self.sender()
+        if sender is not None and self._scan_thread is not None and sender is not self._scan_thread:
+            return
         self.reload_btn.setEnabled(True)
         # 新扫描 = 旧体检结果/线程作废；先停掉旧线程（晚到的 finished 会被 sender 守卫丢掉）
         if hasattr(self, "_stop_qc_thread"):
@@ -299,8 +306,12 @@ class RecordsMixin:
             return g in ("C", "D", "N")
         return True
 
-    def _apply_filter(self) -> None:
-        """过滤 + 去重 + 文本匹配 ⇒ 重建模型（只装可见行）。"""
+    def _apply_filter(self, fallback: bool = True) -> None:
+        """过滤 + 去重 + 文本匹配 ⇒ 重建模型（只装可见行）。
+
+        ``fallback=False``：当前记录被筛掉时不要自动跳到第一行（判定流程
+        会紧接着显式选“下一条”，否则会多加载一次第一行）。
+        """
         text = self.filter_edit.text().strip().lower()
         ids: list[str] = []
         for rec in self.records:
@@ -311,8 +322,6 @@ class RecordsMixin:
                 continue
             if not self._grade_ok(rec):
                 continue
-            if not self._snr2_ok(rec):
-                continue
             if not self._nograde_ok(rec):
                 continue
             if not self._health_ok(rec):
@@ -322,6 +331,10 @@ class RecordsMixin:
             ids.append(rid)
         if self.dedupe_check.isChecked():
             ids = self._dedupe_ids(ids)
+        # SNR 隐藏放在去重之后：先按血缘选组代表（real 优先），
+        # 代表被隐藏就整组隐藏；不能让 nlloc/velest 兄弟顶上来冒充 real。
+        if not self._snr2_all_ok():
+            ids = [rid for rid in ids if self._snr2_ok(self.rec_by_id.get(rid))]
         if text:
             keep: list[str] = []
             for rid in ids:
@@ -353,7 +366,7 @@ class RecordsMixin:
         rows = self.table.rows()
         self._row_ids = [r.record_id for r in rows]
         self._row_index = {r.record_id: i for i, r in enumerate(rows)}
-        self._ensure_current_visible()
+        self._ensure_current_visible(fallback=fallback)
         self._refresh_stats(shown=len(rows))      # 显示条数会随过滤/去重变化
         self._event_map_sync_visible()
 
@@ -372,27 +385,6 @@ class RecordsMixin:
         if hint:
             self.measure_hint.setText(hint)
         self.table.clearSelection()
-
-    def _ensure_current_visible(self) -> None:
-        """过滤/去重后，若当前记录不在可见行里 ⇒ 自动切到第一条可见记录。
-
-        否则右侧面板还停在一条看不见的记录上（标题里的「历史 MFAST」会与
-        表格里同事件的行对不上 —— 血缘去重后只剩 real，而 current 仍指向
-        被隐藏的 nlloc/velest 行）。
-        """
-        if not self._row_ids:
-            # 一条可见行都没有 ⇒ 当前记录必然不可见 ⇒ 清掉，
-            # 否则右栏还停在一条看不见的记录上（判定/测量会作用在看不见的行）。
-            self._clear_current()
-            return
-        row = self._row_index.get(self.current.id, -1) if self.current is not None else -1
-        if row < 0:
-            row = 0
-        if self.table.currentRow() != row:
-            self.table.selectRow(row)          # → rowSelected → _on_selection → select_record
-        rec = self.rec_by_id.get(self._row_ids[row])
-        if rec is not None and rec is not self.current:   # 信号没触发时的兜底
-            self.select_record(rec)
 
     def _selected_record(self) -> Record | None:
         rid = self.table.selected_record_id()
@@ -434,12 +426,12 @@ class RecordsMixin:
             self.comment_edit.clear()
             self.measure_hint.setText(f"读取波形失败：{exc}")
             self.measure_btn.setEnabled(False)
-            for b in (self.pass_btn, self.fail_btn, self.flag_btn):
+            for b in (self.pass_btn, self.fail_btn, self.flag_btn, self.cycle_btn):
                 b.setEnabled(False)
             return
         self.current_wf = wf
         self.measure_btn.setEnabled(True)
-        for b in (self.pass_btn, self.fail_btn, self.flag_btn):
+        for b in (self.pass_btn, self.fail_btn, self.flag_btn, self.cycle_btn):
             b.setEnabled(True)
         s_pick = rec.s_pick if rec.s_pick is not None else self._fallback_s_pick(wf)
         self.current_s_pick = s_pick
@@ -610,7 +602,12 @@ class RecordsMixin:
             text += f" · 隐藏SNR<2 {hidden}"
         done = (counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
                 + counts[DECISION_CYCLE])
-        text += f" | 已判 {done}/{total}"
+        row_ids = getattr(self, "_row_ids", None)
+        if row_ids:
+            done_visible = sum(1 for rid in row_ids if rid in self.reviews)
+            text += f" | 已判 {done_visible}/{len(row_ids)}"
+        else:
+            text += f" | 已判 {done}/{total}"
         rc = getattr(self, "_facet_reasons", {})
         if rc:
             _short = {"snr_gate": "SNR", "grader_crash": "崩", "pre_reject": "拒"}

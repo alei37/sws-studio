@@ -318,7 +318,8 @@ class MFASTEngine(Engine):
         i0, i1, clipped = window_indices_clipped(wf, win[0], win[1])
         t = wf.t0 + np.arange(i1 - i0) / wf.fs
         art = dict(t=t, e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(),
-                   z_raw=wf.z[i0:i1].copy(), window_clipped=bool(clipped))
+                   z_raw=wf.z[i0:i1].copy(), window_clipped=bool(clipped),
+                   s_pick=(req.options or {}).get("s_pick"))
         if phi is not None and dt is not None:
             ew = wf.e[i0:i1] - np.mean(wf.e[i0:i1])
             nw = wf.n[i0:i1] - np.mean(wf.n[i0:i1])

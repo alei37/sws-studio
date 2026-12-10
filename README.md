@@ -549,6 +549,27 @@ v0.12 的 code review 留了三件事，这版做完：
 ![快慢波（上原始 / 下校正）](docs/images/fs_mfast_style.png)
 ![质点运动 fast–slow](docs/images/motion_fastslow.png)
 
+### 3.38 v0.32.0：代码审查后的正确性/性能修复（2026-12-10）
+
+这轮对核心层和 UI 层做了逐行审查，修的高价值问题：
+
+- **判定 stale 永不复活**：重扫后记录重新出现时，`reviews.stale` 现在会清零；
+  rekey 同时迁移 `measurements` / `reviews_history`（原来只搬 reviews，撤销历史丢失）。
+- **扫描线程晚到 finished 竞态**：旧线程的 finished 不再清空新扫描的 `_scan_thread`；
+  扫描取消异常不再被 `scan_workspace` 吞掉（取消能立即结束）。
+- **隐藏 SNR<2 口径**：先按血缘去重选代表，再判断是否隐藏；进度分母改成
+  `已判 done/可见行数`，不再用包含隐藏/去重行的总数。
+- **判定筛选下双加载**：`_apply_filter(fallback=False)`，判完直接选下一条，
+  不再先闪回第一行再跳。
+- **测量内存**：`_latest_by_record` 改成有界 LRU（160 条）并在重扫时清空；
+  读波形失败时「4 半周期」按钮也会正确禁用。
+- **快慢波清空/主题**：`clear_plots` 清 S 线（上下两幅），`restyle` 包含上幅；
+  MFAST 重测的 artifacts 补 `s_pick`，S 线不会永远不显示。
+- **事件图**：记录坐标缺失时清掉上一条的台站/连线/φ 残留，不再“旧事件贴在新记录上”。
+- **标注模式**不再后台跑 EV 测量（省 CPU）。
+- **原生 SAC reader** 的 `knetwk` 偏移修正（600 是 kcmpnm，608 才是 knetwk）。
+- 缓存写入改唯一临时文件 + `os.replace`，扫描期间数据变动则不写缓存。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -902,6 +923,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.31.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.32.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

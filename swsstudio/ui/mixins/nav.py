@@ -52,6 +52,29 @@ class NavMixin:
             if rec is self.current:
                 self._run_post_select(rec, wf, s_pick, win)
 
+    def _ensure_current_visible(self, fallback: bool = True) -> None:
+        """过滤/去重后，若当前记录不在可见行里 ⇒ 自动切到第一条可见记录。
+
+        否则右侧面板还停在一条看不见的记录上（标题里的「历史 MFAST」会与
+        表格里同事件的行对不上 —— 血缘去重后只剩 real，而 current 仍指向
+        被隐藏的 nlloc/velest 行）。
+        """
+        if not self._row_ids:
+            # 一条可见行都没有 ⇒ 当前记录必然不可见 ⇒ 清掉，
+            # 否则右栏还停在一条看不见的记录上（判定/测量会作用在看不见的行）。
+            self._clear_current()
+            return
+        row = self._row_index.get(self.current.id, -1) if self.current is not None else -1
+        if row < 0:
+            if not fallback:
+                return
+            row = 0
+        if self.table.currentRow() != row:
+            self.table.selectRow(row)          # → rowSelected → _on_selection → select_record
+        rec = self.rec_by_id.get(self._row_ids[row])
+        if rec is not None and rec is not self.current:   # 信号没触发时的兜底
+            self.select_record(rec)
+
     def _is_nav_burst(self) -> bool:
         """连续快速切换（80 ms 内又来一次）⇒ 合并加载。"""
         now = time.monotonic()
@@ -150,6 +173,10 @@ class NavMixin:
         built = getattr(self, "_history_built", None)
         if built is not None:
             built.clear()
+        self._latest_by_record.clear()
+        order = getattr(self, "_latest_order", None)
+        if order is not None:
+            order.clear()
         self._stop_prefetch()
         if getattr(self, "_nav_timer", None) is not None:
             self._nav_timer.stop()

@@ -160,12 +160,16 @@ class ResultPanel(QWidget):
         self.p_fs.addLegend(offset=(-8, 8))
         self.s_line = pg.InfiniteLine(angle=90, movable=False,
                                       pen=pg.mkPen("#bbbbbb", width=1, style=Qt.DashLine))
+        self.s_line_raw = pg.InfiniteLine(angle=90, movable=False,
+                                          pen=pg.mkPen("#bbbbbb", width=1, style=Qt.DashLine))
         self.s_line.setVisible(False)
+        self.s_line_raw.setVisible(False)
         for _p in (self.p_fs_raw, self.p_fs):
             _p.addItem(pg.InfiniteLine(pos=0, angle=0, movable=False,
                                        pen=pg.mkPen("#666666", width=0.8)))
             _p.setYRange(-1.08, 1.08, padding=0)
         self.p_fs.addItem(self.s_line)
+        self.p_fs_raw.addItem(self.s_line_raw)
         lay.addWidget(self.fs_glw)
         self.fs_hint = HintLabel(FS_HINT)
         self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
@@ -246,7 +250,8 @@ class ResultPanel(QWidget):
                     getattr(self, "surf_glw", None)):
             if glw is not None:
                 glw.setBackground(T.BG2)
-        for plot in (self.motion_raw, self.motion_corr, self.p_fs, self.p_surf):
+        for plot in (self.motion_raw, self.motion_corr, self.p_fs_raw,
+                     self.p_fs, self.p_surf):
             for name in ("left", "bottom", "top"):
                 ax = plot.getAxis(name)
                 if ax is None:
@@ -281,6 +286,9 @@ class ResultPanel(QWidget):
         for c in (self.fast_curve, self.slow_aligned_curve,
                   self.fast_raw_curve, self.slow_raw_curve):
             c.setData([], [])
+        for line in (getattr(self, "s_line", None), getattr(self, "s_line_raw", None)):
+            if line is not None:
+                line.setVisible(False)
         self.surf_img.clear()
         self.surf_marker.setData([], [])
         self.prod_marker.setData([], [])
@@ -468,9 +476,13 @@ class ResultPanel(QWidget):
         self.fs_hint.setText(FS_HINT if has_fs else FS_HINT_NODATA)
         self.motion_hint.setText(MOTION_HINT if art.get("e_raw") is not None else MOTION_HINT_EMPTY)
         if art.get("t") is None:
-            # 空/失败测量：三条曲线立即清空（很便宜，测试也依赖这一行为）
-            for curve in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
+            # 空/失败测量：曲线与 S 线立即清空（很便宜，测试也依赖这一行为）
+            for curve in (self.fast_curve, self.slow_curve, self.slow_aligned_curve,
+                          self.fast_raw_curve, self.slow_raw_curve):
                 curve.setData([], [])
+            for line in (getattr(self, "s_line", None), getattr(self, "s_line_raw", None)):
+                if line is not None:
+                    line.setVisible(False)
         self._dirty_tabs = {self._motion_tab_index, self._fs_tab_index,
                             self._surface_tab_index}
         self._render_tab(self.tabs.currentIndex())
@@ -511,14 +523,18 @@ class ResultPanel(QWidget):
                 sp = art.get("s_pick")
                 if sp is not None and float(t[0]) <= float(sp) <= float(t[-1]):
                     self.s_line.setPos(float(sp))
+                    self.s_line_raw.setPos(float(sp))
                     self.s_line.setVisible(True)
+                    self.s_line_raw.setVisible(True)
                 else:
                     self.s_line.setVisible(False)
+                    self.s_line_raw.setVisible(False)
             else:
                 for c in (self.fast_curve, self.slow_aligned_curve,
                           self.fast_raw_curve, self.slow_raw_curve):
                     c.setData([], [])
                 self.s_line.setVisible(False)
+                self.s_line_raw.setVisible(False)
         elif idx == self._surface_tab_index:
             if self._check_surface is None:
                 self._render_surface(art, m)

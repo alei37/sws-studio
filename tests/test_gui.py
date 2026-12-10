@@ -258,6 +258,8 @@ def test_stats_label_reports_visible_count(win, qtbot):
     txt = win.stats_label.text()
     assert "显示" in txt
     assert f"显示 {win.table.rowCount()}" in txt     # 紧凑格式：不再带「条」
+    # 进度分母必须是「当前可见行」，不能是被隐藏/去重掉的总数
+    assert f"已判 0/{win.table.rowCount()}" in txt
     # 取消去重后，可见条数不应变（demo 18 条互不重复），但统计条仍要报可见数
     win.dedupe_check.setChecked(False)
     assert "显示" in win.stats_label.text()

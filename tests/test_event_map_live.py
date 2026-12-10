@@ -101,3 +101,25 @@ def test_live_map_selected_phi_falls_back_to_directions(qtbot, demo_records, tmp
     xs, _ys = dlg._phi_reg.get_data()
     assert len(xs) == 2
     dlg.close()
+
+
+def test_live_map_clears_stale_artists_on_bad_coords(qtbot, demo_records, tmp_path):
+    from dataclasses import replace
+    from swsstudio.ui.event_map_live import LiveEventMapDialog
+
+    good = demo_records[0]
+    bad = replace(good, id=good.id + "|bad",
+                  meta=dict(good.meta, evla=-12345.0, evlo=-12345.0))
+    dlg = LiveEventMapDialog(None, records=demo_records + [bad],
+                             visible_ids=None, current=good,
+                             stations=_stations(demo_records),
+                             cache_dir=str(tmp_path),
+                             phi=30.0)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.set_current(bad)
+    assert len(dlg._cur_sta_reg.get_offsets()) == 0
+    assert len(dlg._line_reg.get_data()[0]) == 0
+    assert dlg._phi_reg.get_visible() is False
+    assert dlg._phi_halo_reg.get_visible() is False
+    dlg.close()

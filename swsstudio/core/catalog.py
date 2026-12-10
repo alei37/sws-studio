@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -27,6 +28,10 @@ from .models import Record, mfast_row_rank
 from .sacio import read_header_fast
 
 LOG = logging.getLogger(__name__)
+
+class ScanCancelled(Exception):
+    """扫描被用户取消（progress 回调里抛出，用于尽早结束）。"""
+
 
 _PERIOD_RE = re.compile(r"^p\d(\+\d)?$")
 _LINEAGE_RE = re.compile(r"^(real|velest|nlloc)(_std_m95)?$")
@@ -434,7 +439,10 @@ def annotate_max_snr(records: list[Record], nograde_tsv: Optional[str | Path] = 
                     try:
                         key = (str(row.get("lineage") or ""), str(row.get("station") or ""),
                                str(row.get("record") or ""))
-                        ng[key] = float(row.get("max_snr") or 0.0)
+                        raw = row.get("max_snr")
+                        if raw in (None, "", "nan", "NaN"):
+                            continue
+                        ng[key] = float(raw)
                     except (TypeError, ValueError):
                         continue
         except OSError as exc:
@@ -442,8 +450,11 @@ def annotate_max_snr(records: list[Record], nograde_tsv: Optional[str | Path] = 
     for rec in records:
         vals: list[float] = []
         for r in rec.mfast or []:
+            raw = r.get("snr")
+            if raw in (None, "", "nan", "NaN"):
+                continue
             try:
-                vals.append(float(r.get("snr") or 0.0))
+                vals.append(float(raw))
             except (TypeError, ValueError):
                 continue
         if vals:
@@ -479,13 +490,15 @@ def attach_mfast(records: list[Record], index: dict[tuple[str, str, str], list[d
 
 
 #: 目录扫描缓存版本（结构变了就 +1，旧缓存自动失效）
-_CATALOG_CACHE_VERSION = 1
+_CATALOG_CACHE_VERSION = 2
 
 
 def _dir_fingerprint(roots: Iterable[str | Path]) -> list[list]:
-    """所有目录的 (路径, mtime_ns)。文件增删/改名都会改父目录 mtime。
+    """目录 + SAC 文件的 (路径, size, mtime_ns) 指纹。
 
-    只走目录、不读文件内容；8341 条记录约 0.5 s，远小于逐条 open 头段。
+    ⚠ 只看目录 mtime：文件增删/改名会变，**同名原地覆盖不会**。
+    这是启动速度（0.2 s）与极端场景正确性的取舍；遇到原地覆盖点「重新扫描」
+    （force=True）即可重建缓存。
     """
     fp: list[list] = []
     for root in roots:
@@ -493,13 +506,16 @@ def _dir_fingerprint(roots: Iterable[str | Path]) -> list[list]:
         if not root.exists():
             fp.append([str(root), -1])
             continue
-        for dirpath, dirnames, _filenames in os.walk(root):
+        for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
             try:
                 st = os.stat(dirpath)
             except OSError:
                 continue
             fp.append([dirpath, st.st_mtime_ns])
+            # 不逐文件 stat：8341 条 × 3 分量在机械盘上要 1.1 s，直接把启动缓存
+            # 优势吃光。同名原地覆盖（cp/重切）检测不到 ⇒ 用「重新扫描」强制重读；
+            # 常规 workflow 的 cut 产物按目录落盘，增删会改目录 mtime。
     return fp
 
 
@@ -510,7 +526,8 @@ def _catalog_cache_path(cache_dir: Path, roots: list[str], verify_sizes: bool) -
     return Path(cache_dir) / f"catalog_{key}.json"
 
 
-def _load_catalog_cache(path: Path, roots: list[str], verify_sizes: bool):
+def _load_catalog_cache(path: Path, roots: list[str], verify_sizes: bool,
+                        fingerprint: list[list] | None = None):
     if not path.is_file():
         return None
     try:
@@ -519,7 +536,8 @@ def _load_catalog_cache(path: Path, roots: list[str], verify_sizes: bool):
         return None
     if data.get("v") != _CATALOG_CACHE_VERSION:
         return None
-    if data.get("fingerprint") != _dir_fingerprint(roots):
+    fp = fingerprint if fingerprint is not None else _dir_fingerprint(roots)
+    if data.get("fingerprint") != fp:
         return None
     out: list[Record] = []
     for d in data.get("records", []):
@@ -535,10 +553,11 @@ def _load_catalog_cache(path: Path, roots: list[str], verify_sizes: bool):
     return out
 
 
-def _save_catalog_cache(path: Path, roots: list[str], records: list[Record]) -> None:
+def _save_catalog_cache(path: Path, roots: list[str], records: list[Record],
+                        fingerprint: list[list] | None = None) -> None:
     payload = {
         "v": _CATALOG_CACHE_VERSION,
-        "fingerprint": _dir_fingerprint(roots),
+        "fingerprint": fingerprint if fingerprint is not None else _dir_fingerprint(roots),
         "records": [{
             "id": r.id, "station": r.station, "basename": r.basename,
             "paths": {k: str(v) for k, v in r.paths.items()},
@@ -546,13 +565,20 @@ def _save_catalog_cache(path: Path, roots: list[str], records: list[Record]) -> 
             "s_pick": r.s_pick, "meta": r.meta, "source": r.source,
         } for r in records],
     }
+    tmp_name = ""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                       encoding="utf-8")
-        tmp.replace(path)
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                        prefix=path.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        os.replace(tmp_name, path)
     except OSError:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
         LOG.warning("目录扫描缓存写入失败：%s", path, exc_info=True)
 
 
@@ -578,8 +604,10 @@ def scan_workspace(
                   if use_cache and cache_dir else None)
     records: list[Record] = []
     errors = 0
+    fp_before = _dir_fingerprint(roots) if cache_path is not None else None
     if cache_path is not None:
-        cached = _load_catalog_cache(cache_path, roots, verify_sizes)
+        cached = _load_catalog_cache(cache_path, roots, verify_sizes,
+                                     fingerprint=fp_before)
         if cached:
             LOG.info("目录扫描缓存命中：%s（%d 条）", cache_path.name, len(cached))
             records = cached
@@ -593,6 +621,8 @@ def scan_workspace(
                 continue
             try:
                 batch = _scan(root, progress=progress, verify_sizes=verify_sizes)
+            except ScanCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("扫描失败 %s: %s", root, exc)
                 errors += 1
@@ -603,7 +633,11 @@ def scan_workspace(
                 seen.add(rec.id)
                 records.append(rec)
         if cache_path is not None and records:
-            _save_catalog_cache(cache_path, roots, records)
+            # 扫描期间数据若被改动，fingerprint 会变：此时不写缓存，
+            # 免得把「旧记录 + 新指纹」写进去造成下次误命中。
+            fp_after = _dir_fingerprint(roots)
+            if fp_before == fp_after:
+                _save_catalog_cache(cache_path, roots, records, fingerprint=fp_after)
     n_mfast = 0
     if mfast_root or all_grades_tsv:
         index = build_index(Path(mfast_root) if mfast_root else None,

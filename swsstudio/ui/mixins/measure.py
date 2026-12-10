@@ -1,7 +1,7 @@
 """测量链：频带/内核选择、自动测量与后台线程、测量结果合并、判定写库。"""
 from __future__ import annotations
 
-from . import (LOG, MODE_CHECK, MODE_EV, MODE_MEASURE)
+from . import (LOG, MODE_ANNOTATE, MODE_CHECK, MODE_EV, MODE_MEASURE)
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMessageBox
@@ -118,7 +118,7 @@ class MeasureMixin:
         if not hist:
             return 0
         base = [m for m in self._latest_by_record.get(rec.id, []) if m.mode != "history"]
-        self._latest_by_record[rec.id] = hist + base
+        self._remember_measurements(rec.id, hist + base)
         self._history_record_id = rec.id
         self._show_measurements(self._latest_by_record[rec.id])
         self.status_left.setText(summarize_history(rows, prod_row=self.best_mfast(rec)))
@@ -185,7 +185,7 @@ class MeasureMixin:
         if not self.auto_ev_check.isChecked():
             return
         # 检查 MFAST 模式：不自动跑 EV（要看的是生产解 + 窗口稳定性 + 目标函数）
-        if getattr(self, "_mode", MODE_MEASURE) == MODE_CHECK:
+        if getattr(self, "_mode", MODE_MEASURE) in (MODE_CHECK, MODE_ANNOTATE):
             return
         # 已经有历史 MFAST 结果时不自动跑 EV —— 否则「快速预览」会把 MFAST 结果顶掉，
         # 审核时反而看不到真结果（要 EV 预览就手动按「测量」并选 EV）
@@ -307,6 +307,10 @@ class MeasureMixin:
         except (TypeError, ValueError):
             return True
 
+    def _snr2_all_ok(self) -> bool:
+        chk = getattr(self, "hide_snr2_check", None)
+        return chk is None or not chk.isChecked()
+
     def _snr2_hidden_count(self) -> int:
         chk = getattr(self, "hide_snr2_check", None)
         if chk is None or not chk.isChecked():
@@ -385,6 +389,20 @@ class MeasureMixin:
         else:
             self.status_left.setText(f"完成：{rows[0].status} — {rows[0].note[:120]}")
 
+    def _remember_measurements(self, record_id: str, rows: list) -> None:
+        """内存里只保留最近 N 条记录的测量（带 artifacts 数组，无界会吃内存）。"""
+        self._latest_by_record[record_id] = rows
+        order = getattr(self, "_latest_order", None)
+        if order is None:
+            order = self._latest_order = []
+        if record_id in order:
+            order.remove(record_id)
+        order.append(record_id)
+        cap = int(getattr(self, "_latest_cap", 160))
+        while len(order) > cap:
+            old = order.pop(0)
+            self._latest_by_record.pop(old, None)
+
     def _restore_measurements(self, record_id: str) -> list:
         """从 SQLite 恢复最近一次测量摘要（无波形 artifacts），供「测量」页显示。"""
         store = getattr(self, "store", None)
@@ -408,7 +426,7 @@ class MeasureMixin:
                 note=d.get("note") or "", runtime_s=d.get("runtime_s") or 0.0,
                 created_at=d.get("created_at") or ""))
         if out:
-            self._latest_by_record[record_id] = out
+            self._remember_measurements(record_id, out)
         return out
 
     def _merge_rows(self, record_id: str, rows: list) -> list:
@@ -429,7 +447,7 @@ class MeasureMixin:
         else:
             kept = old
         out = sorted(kept + list(rows), key=lambda m: (m.created_at or ""))
-        self._latest_by_record[record_id] = out
+        self._remember_measurements(record_id, out)
         return out
 
     _GRADE_ORDER_UI = {"A": 0, "B": 1, "C": 2, "D": 3, "N": 9}
@@ -492,8 +510,11 @@ class MeasureMixin:
         if meas is not None and getattr(meas, "artifacts", None):
             wins = meas.artifacts.get("mfast_windows") or []
         # 画的是**当前选中那条**测量的 MFAST 自选窗（不是"第一条带窗的"）
-        if not wins and meas is None:
+        if not wins:
             self.wave_panel.clear_mfast_windows()
+            if meas is not None:
+                self.measure_hint.setText(
+                    "当前测量没有 MFAST 自选窗（EV/失败测量）；橙色窗已清除。")
             return
         self.wave_panel.set_mfast_windows(wins)
         if wins:
@@ -565,7 +586,7 @@ class MeasureMixin:
             if rows:
                 pos = rows.index(rec.id) if rec.id in rows else -1
                 next_id = rows[(pos + 1) % len(rows)]
-            self._apply_filter()          # 刚判的那条移出列表
+            self._apply_filter(fallback=False)   # 刚判的那条移出列表；别先跳第一行
             # _ensure_current_visible 会退回第一条；这里显式选原来的“下一条”
             if next_id in getattr(self, "_row_index", {}):
                 self.table.selectRow(self._row_index[next_id])

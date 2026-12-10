@@ -55,7 +55,7 @@ _SAC_FLOAT_OFFSETS = {
     "sb": 216, "sdelta": 220, "depmen": 224, "cmpaz": 228, "cmpinc": 232,
 }
 _SAC_STRING_OFFSETS = {
-    "kstnm": 440, "kevnm": 448, "knetwk": 600, "kinst": 624,
+    "kstnm": 440, "kevnm": 448, "kcmpnm": 600, "knetwk": 608, "kdatrd": 616, "kinst": 624,
 }
 _NULL_FLOAT = -12345.0
 _NULL_INT = -12345
