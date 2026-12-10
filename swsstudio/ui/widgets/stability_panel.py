@@ -110,8 +110,8 @@ class StabilityPanel(QWidget):
         layout.setSpacing(2)
 
         # 体检结论（稳/可疑/不可信）；没有 qc_level 时隐藏（EV 兜底/无生产表）
-        self.verdict_label = QLabel("")
-        self.verdict_label.setWordWrap(True)
+        self.verdict_label = HintLabel("")
+        self.verdict_label.setFixedHeight(24)     # 固定高度：换记录时图区不上下跳
         self.verdict_label.setVisible(False)
         layout.addWidget(self.verdict_label)
 
@@ -138,9 +138,22 @@ class StabilityPanel(QWidget):
             # 底轴标签：pyqtgraph 把标签画在轴框**外侧**（底部往下 5 px），而固定轴高时
             # 并不会自动给标签留位（与文档说的不一致）⇒ 手动留够「刻度字 + 标签字」的高度，
             # 否则窄面板里标签会压在刻度数字上。
-            plot.getAxis("bottom").setHeight(30)
+            plot.getAxis("bottom").setHeight(38)
+            # 固定视口：不让滚轮/拖拽改范围（用户要求“固定住”）
+            plot.setMouseEnabled(x=False, y=False)
+            plot.disableAutoRange()
         # 行距要容得下上幅图探出来的轴标签，否则会压到下一幅图的标题
         self.glw.ci.layout.setSpacing(20)
+        # 上幅不重复画 x 刻度/标签（两幅共用“窗起点/终点”，避免窄面板里标签压刻度）
+        self.p_phi.getAxis("bottom").setStyle(showValues=False)
+        self.p_phi.getAxis("bottom").setHeight(4)
+        self.p_phi.setLabel("bottom", "")
+        self.p_phi.setLimits(xMin=0, xMax=30, yMin=-90, yMax=90)
+        self.p_dt.setLimits(xMin=0, xMax=30, yMin=0, yMax=1.0)
+        self.p_phi.setXRange(0, 30, padding=0)
+        self.p_phi.setYRange(-90, 90, padding=0)
+        self.p_dt.setXRange(0, 30, padding=0)
+        self.p_dt.setYRange(0, 1.0, padding=0)
 
         # 散点（φ 用快波色、δt 用慢波色，与波形面板一致）
         self.scatter_phi = pg.ScatterPlotItem(size=8, pen=pg.mkPen(T.BG2, width=0.6),
@@ -254,9 +267,9 @@ class StabilityPanel(QWidget):
         else:
             self.prod_window_dt.setData([], [])
 
-        # 纵轴范围：把参考线/星标一起算进去
-        self._set_y_range_symmetric(self.p_phi, phi_y, min_span=20.0)
-        self._set_y_range(self.p_dt, dt_y, prod_dt, min_span=0.02)
+        # 固定坐标：换记录/换数据时不再自动缩放（稳定性图要能直接对比）
+        self.p_phi.setYRange(-90, 90, padding=0)
+        self.p_dt.setYRange(0, 1.0, padding=0)
         self._set_verdict(self._summary.get("qc_level"),
                           self._summary.get("qc_reasons") or [])
 

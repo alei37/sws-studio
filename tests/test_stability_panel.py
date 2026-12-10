@@ -192,3 +192,24 @@ def test_verdict_and_axial_relative_plot(panel):
     assert min(y) == pytest.approx(-3.0)
     assert max(y) == pytest.approx(0.0)
     assert "可疑" in panel.verdict_label.text()
+
+
+def test_stability_axes_are_fixed(qtbot):
+    """检查 MFAST 的稳定性图：鼠标不可缩放/平移，换数据坐标范围不变。"""
+    from swsstudio.ui.widgets.stability_panel import StabilityPanel
+
+    panel = StabilityPanel()
+    qtbot.addWidget(panel)
+    assert panel.p_phi.vb.state["mouseEnabled"] == [False, False]
+    assert panel.p_dt.vb.state["mouseEnabled"] == [False, False]
+    rows = [{"i": i, "wbeg": 8.0 + 0.1 * i, "wend": 9.4 + 0.1 * i,
+             "phi": 20.0, "dphi": 2.0, "dt": 0.1, "ddt": 0.01}
+            for i in range(20)]
+    panel.set_data(rows, {"prod_phi": 20.0, "prod_dt": 0.1}, "x")
+    r1 = panel.p_phi.viewRange()
+    panel.set_data([{"i": 1, "wbeg": 2.0, "wend": 3.0, "phi": -80.0,
+                     "dphi": 1.0, "dt": 0.9, "ddt": 0.01}],
+                   {"prod_phi": -80.0, "prod_dt": 0.9}, "y")
+    r2 = panel.p_phi.viewRange()
+    assert r1 == r2
+    assert r2[0][0] <= 0.0 and r2[0][1] >= 30.0

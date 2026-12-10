@@ -488,3 +488,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.50 v0.35.1（2026-12-10）
 
 - 快慢波缩放按 record_id 保留：同记录切测量不跳，换记录回全窗。
+
+## 2.53 v0.35.2（2026-12-10）
+
+- 检查 MFAST 稳定性图：禁止鼠标缩放/平移，坐标固定 0–30 s / ±90° / 0–1 s。
