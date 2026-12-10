@@ -135,7 +135,8 @@ class ScanThread(QThread):
 
     def __init__(self, roots: list[str], mfast_root: str | None, parent=None,
                  all_grades_tsv: str | None = None, table_tsv: str | None = None,
-                 cache_dir: str | None = None, force: bool = False):
+                 cache_dir: str | None = None, force: bool = False,
+                 nograde_tsv: str | None = None):
         super().__init__(parent)
         self.roots = roots
         self.mfast_root = mfast_root
@@ -143,6 +144,7 @@ class ScanThread(QThread):
         self.table_tsv = table_tsv
         self.cache_dir = cache_dir
         self.force = force
+        self.nograde_tsv = nograde_tsv
 
     def _on_progress(self, n: int, total: int) -> None:
         if self.isInterruptionRequested():
@@ -158,6 +160,7 @@ class ScanThread(QThread):
                 table_tsv=self.table_tsv,
                 cache_dir=self.cache_dir,
                 use_cache=bool(self.cache_dir) and not self.force,
+                nograde_tsv=self.nograde_tsv,
             )
             if self.isInterruptionRequested():
                 return              # 已取消：保持旧表，不覆盖

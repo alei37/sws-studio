@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 APP_NAME = "SWS Studio"
-APP_VERSION = "0.29.0"
+APP_VERSION = "0.30.0"
 #: 配置 schema 版本（v0.16 起 3 = 仅 snr3；旧配置在 MainWindow 启动时迁移）
 CONFIG_VERSION = 3
 
@@ -108,6 +108,8 @@ class AppConfig:
     # 扫描时核对「SAC 字节数 == 632 + 4×npts」（用已打开句柄 fstat ⇒ 零额外 I/O）。
     # 截断文件会**静默少数据**，是新数据到手必查项之一（AGENTS.md 硬规则）。
     verify_sac_size: bool = True
+    # 启动即隐藏 MFAST 最大 SNR<2 的记录（只影响显示；文件一个不动）
+    hide_snr_below2: bool = True
     demo_workspace: str = str(DEMO_DATA_DIR)
     db_path: str = str(DEFAULT_CONFIG_DIR / "review.sqlite")
     cache_dir: str = str(DEFAULT_CACHE_DIR)

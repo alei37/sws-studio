@@ -454,3 +454,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 
 - 快慢波按 MFAST plot_fs 风格：共比例归一化 ±1、fast 实线/slow 蓝虚线、S 竖线；
 - 质点运动改用 fast–slow 平面（与 MFAST pm/pmc 一致）。
+
+## 2.43 v0.30.0（2026-12-10）
+
+- 左栏「隐藏 SNR<2」默认勾选；max_snr 来自历史测量或 nograde 表；只过滤显示。

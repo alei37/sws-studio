@@ -291,6 +291,40 @@ class MeasureMixin:
     # ------------------------------------------------------------------
     # 判定筛选 / 下一条未判（v0.17）
     # ------------------------------------------------------------------
+    def _snr2_ok(self, rec) -> bool:
+        """隐藏 MFAST 最大 SNR<2 的记录（只影响显示；未知 SNR 不隐藏）。"""
+        chk = getattr(self, "hide_snr2_check", None)
+        if chk is None or not chk.isChecked():
+            return True
+        try:
+            s = rec.meta.get("max_snr") if rec is not None else None
+        except AttributeError:
+            return True
+        if s is None:
+            return True
+        try:
+            return float(s) >= 2.0
+        except (TypeError, ValueError):
+            return True
+
+    def _snr2_hidden_count(self) -> int:
+        chk = getattr(self, "hide_snr2_check", None)
+        if chk is None or not chk.isChecked():
+            return 0
+        n = 0
+        for rec in self.records:
+            try:
+                s = rec.meta.get("max_snr")
+            except AttributeError:
+                continue
+            if s is None:
+                continue
+            try:
+                n += 1 if float(s) < 2.0 else 0
+            except (TypeError, ValueError):
+                pass
+        return n
+
     def _decision_ok(self, rec) -> bool:
         combo = getattr(self, "decision_combo", None)
         mode = combo.currentData() if combo is not None else "all"

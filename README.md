@@ -526,6 +526,16 @@ v0.12 的 code review 留了三件事，这版做完：
 ![快慢波（MFAST 风格）](docs/images/fs_mfast_style.png)
 ![质点运动 fast–slow](docs/images/motion_fastslow.png)
 
+### 3.36 v0.30.0：默认隐藏 MFAST 最大 SNR<2 的记录（2026-12-10）
+
+- 左栏新增「隐藏 SNR<2」，**默认勾选**，只影响显示，**不删任何 SAC 文件**。
+- 判定依据：有历史测量取所有滤波带最大 SNR；没有测量（MFAST 闸门拒绝）取
+  `nograde_diagnosis.tsv` 的 `max_snr`；两者都未知的不隐藏。
+- 全量 `cut_m95` 实测：8341 条里隐藏 **1891 条**；勾着去重后显示 3265 个事件。
+- 取消勾选立即恢复全部记录；配置项 `hide_snr_below2`。
+
+![默认隐藏 SNR<2（统计条显示隐藏数）](docs/images/gui_snr2_hidden.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -879,6 +889,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.29.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.30.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

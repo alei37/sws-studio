@@ -254,3 +254,23 @@ def test_catalog_cache_hit_skips_rescan(tmp_path, monkeypatch):
     assert calls == []
     assert [r.id for r in recs2] == [r.id for r in recs1]
     assert st2["n_records"] == st1["n_records"]
+
+
+def test_annotate_max_snr_from_rows_and_nograde(tmp_path):
+    from swsstudio.core.catalog import annotate_max_snr
+    from swsstudio.core.models import Record
+
+    ng = tmp_path / "nograde.tsv"
+    ng.write_text("lineage\tstation\trecord\tmax_snr\n"
+                  "real\tAAA\t2023.001.AAA\t1.5\n", encoding="utf-8")
+    r1 = Record(id="a", station="AAA", basename="2023.001.AAA", paths={},
+                event="2023.001.AAA", lineage="real",
+                mfast=[{"snr": 4.5}, {"snr": 2.5}])
+    r2 = Record(id="b", station="AAA", basename="2023.001.AAA", paths={},
+                event="2023.001.AAA", lineage="real")
+    r3 = Record(id="c", station="BBB", basename="2023.002.BBB", paths={},
+                event="2023.002.BBB", lineage="real")
+    annotate_max_snr([r1, r2, r3], nograde_tsv=str(ng))
+    assert r1.meta["max_snr"] == 4.5
+    assert r2.meta["max_snr"] == 1.5
+    assert r3.meta["max_snr"] is None

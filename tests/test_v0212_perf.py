@@ -719,3 +719,17 @@ def test_fs_and_motion_follow_mfast_style(win, qtbot):
     p.tabs.setCurrentIndex(p._motion_tab_index)
     x, y = p.motion_raw.curve.getData()
     assert float(np.max(np.abs(x))) <= 1.0 and float(np.max(np.abs(y))) <= 1.0
+
+
+def test_hide_snr_below2_filter_only_affects_display(win, qtbot):
+    """「隐藏 SNR<2」只过滤显示；取消勾选立即恢复，不碰任何文件。"""
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
+    rid = win.records[0].id
+    win.records[0].meta["max_snr"] = 1.2
+    win.hide_snr2_check.setChecked(True)
+    win._apply_filter()
+    assert rid not in getattr(win, "_row_ids", [])
+    win.hide_snr2_check.setChecked(False)
+    win._apply_filter()
+    assert rid in getattr(win, "_row_ids", [])
+    win.records[0].meta.pop("max_snr", None)

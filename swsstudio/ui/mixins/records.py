@@ -80,7 +80,8 @@ class RecordsMixin:
                         all_grades_tsv=getattr(self.cfg, "mfast_all_tsv", None),
                         table_tsv=table_tsv,
                         cache_dir=getattr(self.cfg, "cache_dir", None),
-                        force=force)
+                        force=force,
+                        nograde_tsv=getattr(self.cfg, "mfast_nograde_tsv", None))
         th.progress.connect(lambda n, total: self.status_left.setText(
             f"扫描中：{label} … 已收录 {n} 条 / 文件名 {total}"))
         th.ok.connect(lambda recs, stats: self._on_scanned(recs, stats, label))
@@ -309,6 +310,8 @@ class RecordsMixin:
             if self.queue_priority_check.isChecked() and rid not in self._queue_priority_ids:
                 continue
             if not self._grade_ok(rec):
+                continue
+            if not self._snr2_ok(rec):
                 continue
             if not self._nograde_ok(rec):
                 continue
@@ -602,6 +605,9 @@ class RecordsMixin:
         if self.queue_items:
             groups = len({it.group_key for it in self.queue_items})
             text += f" | 队列 {len(self.queue_items)}/{groups}"
+        hidden = self._snr2_hidden_count()
+        if hidden:
+            text += f" · 隐藏SNR<2 {hidden}"
         done = (counts[DECISION_PASS] + counts[DECISION_FAIL] + counts[DECISION_FLAG]
                 + counts[DECISION_CYCLE])
         text += f" | 已判 {done}/{total}"

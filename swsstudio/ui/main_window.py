@@ -491,6 +491,14 @@ class MainWindow(LifecycleMixin, NavMixin, RenderMixin, RecordsMixin, MeasureMix
         self.decision_combo.setToolTip("按人工判定筛选；「未判定」用于一条条走完")
         self.decision_combo.currentIndexChanged.connect(lambda _: self._apply_filter())
         opts2.addWidget(self.decision_combo)
+        self.hide_snr2_check = QCheckBox("隐藏 SNR<2")
+        self.hide_snr2_check.setToolTip(
+            "隐藏 MFAST 最大 SNR<2 的记录（这些是 snrmax 闸门拒绝、没有测量的记录）；"
+            "只过滤显示，不删除任何 SAC 文件")
+        self.hide_snr2_check.setChecked(bool(getattr(
+            self.cfg, "hide_snr_below2", True)))
+        self.hide_snr2_check.toggled.connect(lambda _: self._apply_filter())
+        opts2.addWidget(self.hide_snr2_check)
         self.next_unjudged_btn = QPushButton("下一条未判")
         self.next_unjudged_btn.setToolTip("跳到当前可见记录里下一条还没判定的（快捷键 N）")
         self.next_unjudged_btn.clicked.connect(self.next_unjudged)

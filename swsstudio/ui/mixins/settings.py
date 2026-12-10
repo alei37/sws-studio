@@ -20,6 +20,9 @@ class SettingsMixin:
         if band:
             self.cfg.default_band = (float(band[0]), float(band[1]))
         self.cfg.tlag_max = float(self.tlag_spin.value())
+        chk = getattr(self, "hide_snr2_check", None)
+        if chk is not None:
+            self.cfg.hide_snr_below2 = bool(chk.isChecked())
         kind = self.dataset_combo.currentData()
         if kind in ("demo", "config"):
             self.cfg.last_dataset = kind

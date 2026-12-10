@@ -418,6 +418,40 @@ def build_index(mfast_root: Optional[Path],
     return index
 
 
+def annotate_max_snr(records: list[Record], nograde_tsv: Optional[str | Path] = None) -> None:
+    """给每条记录算一个 max_snr（用于「隐藏 SNR<2」过滤）。
+
+    有历史测量 ⇒ 取所有滤波带行里的最大 SNR；
+    没有测量（MFAST 闸门拒绝）⇒ 取 nograde_diagnosis.tsv 的 max_snr；
+    两者都没有 ⇒ ``meta["max_snr"] = None``（未知，界面不隐藏）。
+    """
+    ng: dict[tuple[str, str, str], float] = {}
+    path = Path(nograde_tsv) if nograde_tsv else None
+    if path is not None and path.is_file():
+        try:
+            with path.open("r", encoding="utf-8", newline="") as f:
+                for row in csv.DictReader(f, delimiter="\t"):
+                    try:
+                        key = (str(row.get("lineage") or ""), str(row.get("station") or ""),
+                               str(row.get("record") or ""))
+                        ng[key] = float(row.get("max_snr") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+        except OSError as exc:
+            LOG.warning("读无评级表失败 %s: %s", path, exc)
+    for rec in records:
+        vals: list[float] = []
+        for r in rec.mfast or []:
+            try:
+                vals.append(float(r.get("snr") or 0.0))
+            except (TypeError, ValueError):
+                continue
+        if vals:
+            rec.meta["max_snr"] = max(vals)
+        else:
+            rec.meta["max_snr"] = ng.get((rec.lineage or "", rec.station, rec.event))
+
+
 def attach_mfast(records: list[Record], index: dict[tuple[str, str, str], list[dict]]) -> int:
     """把历史 MFAST 测量挂到 records 上，返回命中数。"""
     n = 0
@@ -531,6 +565,7 @@ def scan_workspace(
     table_tsv: Optional[str | Path] = None,
     cache_dir: Optional[str | Path] = None,
     use_cache: bool = False,
+    nograde_tsv: Optional[str | Path] = None,
 ) -> tuple[list[Record], dict]:
     """扫描多个数据根目录并关联历史 MFAST，返回 (records, stats)。
 
@@ -575,6 +610,7 @@ def scan_workspace(
                             Path(all_grades_tsv) if all_grades_tsv else None,
                             Path(table_tsv) if table_tsv else None)
         n_mfast = attach_mfast(records, index)
+    annotate_max_snr(records, nograde_tsv)
     grades: dict[str, int] = {}
     for rec in records:
         g = best_grade(rec)

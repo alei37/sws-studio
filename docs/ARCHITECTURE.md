@@ -725,3 +725,10 @@ mfast_ab_measurements.tsv
 
 - `core/history.build_measurements`：窗口去均值后按行内 `band_lo/band_hi` 调
   `butter_bandpass` 再 `_align`；`e_raw/n_raw/z_raw` 保持原始。
+
+### 3.36 v0.30.0：max_snr 注释与显示过滤
+
+- `catalog.annotate_max_snr(records, nograde_tsv)`：测量行取 max SNR，无测量取
+  nograde_diagnosis.tsv；写 `Record.meta["max_snr"]`；缓存命中后也会重算。
+- `ScanThread(..., nograde_tsv=)`；GUI 复选框 `hide_snr2_check` + `_snr2_ok`，
+  默认值 `cfg.hide_snr_below2=True`。
