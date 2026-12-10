@@ -196,7 +196,10 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
                               -float(r.get("snr") or 0.0)))
     for r in clean[:max_rows]:
         wbeg, wend = float(r["wbeg"]), float(r["wend"])
-        phi, dt = float(r["phi"]), abs(float(r["tlag"]))
+        phi, tlag = float(r["phi"]), float(r["tlag"])
+        if tlag < 0:                       # MFAST 约定 tlag>0；退化解按 90° 模糊翻转
+            phi, tlag = (phi + 90.0) % 180.0, -tlag
+        dt = tlag
         is_prod = _is_prod_row(r, prod_row)
         i0, i1 = window_indices(wf, wbeg, wend)
         t = wf.t0 + np.arange(i1 - i0) / wf.fs
@@ -209,8 +212,9 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             lo = float(r.get("band_lo") or 0.0)
             hi = float(r.get("band_hi") or 0.0)
             if 0 < lo < hi < 0.5 * wf.fs:
-                ew = butter_bandpass(ew, wf.fs, lo, hi)
-                nw = butter_bandpass(nw, wf.fs, lo, hi)
+                from scipy.signal import detrend as _detrend
+                ew = _detrend(butter_bandpass(ew, wf.fs, lo, hi), type="linear")
+                nw = _detrend(butter_bandpass(nw, wf.fs, lo, hi), type="linear")
         except (TypeError, ValueError):
             pass
         art: dict = dict(t=t, e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(),

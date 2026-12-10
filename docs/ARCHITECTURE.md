@@ -732,3 +732,11 @@ mfast_ab_measurements.tsv
   nograde_diagnosis.tsv；写 `Record.meta["max_snr"]`；缓存命中后也会重算。
 - `ScanThread(..., nograde_tsv=)`；GUI 复选框 `hide_snr2_check` + `_snr2_ok`，
   默认值 `cfg.hide_snr_below2=True`。
+
+### 3.37 v0.31.0：快慢波两幅布局与对齐校验
+
+- `result_panel`：`p_fs_raw`（原始）+ `p_fs`（校正后），x 轴 link；两幅共用比例因子。
+- `MotionPlot` 用 `setTitle`，隐藏 top/right 轴。
+- `history.build_measurements`：带通后 `scipy.signal.detrend`；负 tlag 按 90° 翻转。
+- 测试 `test_align_direction_and_shift_recover_known_fast_wave`：φ=30°、δt=60 ms
+  合成波，fast r>0.999、slow_aligned r>0.995。

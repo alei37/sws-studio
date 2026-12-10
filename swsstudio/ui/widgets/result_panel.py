@@ -71,6 +71,10 @@ class MotionPlot(pg.PlotItem):
         self.setMenuEnabled(False)
         self.setLabel("bottom", "slow rel. amp.")
         self.setLabel("left", "fast rel. amp.")
+        self.getAxis("top").setVisible(False)
+        self.getAxis("right").setVisible(False)
+        self.showAxis("bottom")
+        self.showAxis("left")
         self.getAxis("left").setWidth(34)
         self.getAxis("bottom").setHeight(28)
         self.setAspectLocked(True)
@@ -118,8 +122,8 @@ class ResultPanel(QWidget):
         self.motion_glw = pg.GraphicsLayoutWidget()
         self.motion_raw = MotionPlot()
         self.motion_corr = MotionPlot()
-        self.motion_raw.setLabel("top", "原始 fast–slow")
-        self.motion_corr.setLabel("top", "校正后 fast–slow")
+        self.motion_raw.setTitle("原始 fast–slow")
+        self.motion_corr.setTitle("校正后 fast–slow")
         self.motion_glw.addItem(self.motion_raw, row=0, col=0)
         self.motion_glw.addItem(self.motion_corr, row=0, col=1)
         lay.addWidget(self.motion_glw)
@@ -134,22 +138,34 @@ class ResultPanel(QWidget):
         lay = QVBoxLayout(page_fs)
         lay.setContentsMargins(4, 4, 4, 4)
         self.fs_glw = pg.GraphicsLayoutWidget()
-        self.p_fs = self.fs_glw.addPlot(row=0, col=0)
-        _style(self.p_fs, "time (s)", "relative amplitude")
-        self.p_fs.addLegend(offset=(-8, 8))
+        # MFAST plot_fs 布局：上=原始，下=校正后；两图共用 x 轴
+        self.p_fs_raw = self.fs_glw.addPlot(row=0, col=0)
+        self.p_fs = self.fs_glw.addPlot(row=1, col=0)
+        self.p_fs.setXLink(self.p_fs_raw)
+        _style(self.p_fs_raw, "", "rel. amp.")
+        _style(self.p_fs, "time (s)", "rel. amp.")
+        self.p_fs_raw.getAxis("bottom").setStyle(showValues=False)
+        self.p_fs_raw.setTitle("原始：fast(白实线) / slow(蓝虚线)", size="9pt")
+        self.p_fs.setTitle("校正后：fast / slow(δt)(浅蓝)", size="9pt")
         # 与 MFAST plot_fs.gmt 一致：fast 实线、slow 蓝虚线、纵轴归一化到 ±1
+        self.fast_raw_curve = self.p_fs_raw.plot(
+            [], [], pen=pg.mkPen("#e8e8e8", width=2.0), name="fast")
+        self.slow_raw_curve = self.p_fs_raw.plot(
+            [], [], pen=pg.mkPen("#4a90e2", width=1.6, style=Qt.DashLine), name="slow")
+        self.slow_curve = self.slow_raw_curve    # 兼容旧测试/外部代码
         self.fast_curve = self.p_fs.plot([], [], pen=pg.mkPen("#e8e8e8", width=2.0),
                                          name="fast")
-        self.slow_curve = self.p_fs.plot([], [], pen=pg.mkPen("#4a90e2", width=1.6,
-                                                              style=Qt.DashLine),
-                                         name="slow (原始)")
-        self.slow_aligned_curve = self.p_fs.plot([], [], pen=pg.mkPen("#8fd3ff", width=2.0),
-                                                 name="slow (δt 校正)")
+        self.slow_aligned_curve = self.p_fs.plot(
+            [], [], pen=pg.mkPen("#8fd3ff", width=2.2), name="slow (δt 校正)")
+        self.p_fs.addLegend(offset=(-8, 8))
         self.s_line = pg.InfiniteLine(angle=90, movable=False,
                                       pen=pg.mkPen("#bbbbbb", width=1, style=Qt.DashLine))
         self.s_line.setVisible(False)
+        for _p in (self.p_fs_raw, self.p_fs):
+            _p.addItem(pg.InfiniteLine(pos=0, angle=0, movable=False,
+                                       pen=pg.mkPen("#666666", width=0.8)))
+            _p.setYRange(-1.08, 1.08, padding=0)
         self.p_fs.addItem(self.s_line)
-        self.p_fs.setYRange(-1.08, 1.08, padding=0)
         lay.addWidget(self.fs_glw)
         self.fs_hint = HintLabel(FS_HINT)
         self.fs_hint.setStyleSheet(f"color:{T.FG_DIM}; font-size:11px;")
@@ -239,9 +255,10 @@ class ResultPanel(QWidget):
                 ax.setTextPen(pg.mkPen(T.FG_DIM))
         for mp in (self.motion_raw, self.motion_corr):
             mp.curve.setPen(pg.mkPen(T.ACCENT, width=1))
-        self.fast_curve.setPen(pg.mkPen(T.COLOR_FAST, width=1.4))
-        self.slow_curve.setPen(pg.mkPen(T.COLOR_SLOW, width=1.0, style=Qt.DashLine))
-        self.slow_aligned_curve.setPen(pg.mkPen(T.ACCENT, width=1.6))
+        self.fast_curve.setPen(pg.mkPen("#e8e8e8", width=2.0))
+        self.fast_raw_curve.setPen(pg.mkPen("#e8e8e8", width=2.0))
+        self.slow_raw_curve.setPen(pg.mkPen("#4a90e2", width=1.6, style=Qt.DashLine))
+        self.slow_aligned_curve.setPen(pg.mkPen("#8fd3ff", width=2.2))
         self.surf_marker.setBrush(pg.mkBrush(T.FG))
         self.surf_marker.setPen(pg.mkPen(T.BG0, width=1))
         self.prod_marker.setPen(pg.mkPen(T.BAD, width=2))
@@ -261,7 +278,8 @@ class ResultPanel(QWidget):
         self._dirty_tabs.clear()
         self.motion_raw.set_motion(None, None)
         self.motion_corr.set_motion(None, None)
-        for c in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
+        for c in (self.fast_curve, self.slow_aligned_curve,
+                  self.fast_raw_curve, self.slow_raw_curve):
             c.setData([], [])
         self.surf_img.clear()
         self.surf_marker.setData([], [])
@@ -483,13 +501,22 @@ class ResultPanel(QWidget):
                 # 保留快/慢波之间的振幅比，同时让纵轴可比。
                 scale = max(float(np.max(np.abs(fast))), float(np.max(np.abs(slow))),
                             float(np.max(np.abs(aligned))), 1e-12)
+                self.fast_raw_curve.setData(t, fast / scale)
+                self.slow_raw_curve.setData(t, slow / scale)
                 self.fast_curve.setData(t, fast / scale)
-                self.slow_curve.setData(t, slow / scale)
                 self.slow_aligned_curve.setData(t, aligned / scale)
-                self.p_fs.setYRange(-1.08, 1.08, padding=0)
-                self.p_fs.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+                for _plot in (self.p_fs_raw, self.p_fs):
+                    _plot.setYRange(-1.08, 1.08, padding=0)
+                    _plot.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+                sp = art.get("s_pick")
+                if sp is not None and float(t[0]) <= float(sp) <= float(t[-1]):
+                    self.s_line.setPos(float(sp))
+                    self.s_line.setVisible(True)
+                else:
+                    self.s_line.setVisible(False)
             else:
-                for c in (self.fast_curve, self.slow_curve, self.slow_aligned_curve):
+                for c in (self.fast_curve, self.slow_aligned_curve,
+                          self.fast_raw_curve, self.slow_raw_curve):
                     c.setData([], [])
                 self.s_line.setVisible(False)
         elif idx == self._surface_tab_index:

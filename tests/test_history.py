@@ -176,3 +176,21 @@ def test_history_fast_slow_bandpassed_like_mfast(tmp_path: Path):
     rough_filt = float(np.mean(np.abs(np.diff(filt))))
     assert rough_filt < 0.35 * rough_raw
     assert np.all(np.isfinite(art["fast"])) and np.all(np.isfinite(art["slow_aligned"]))
+
+
+def test_align_direction_and_shift_recover_known_fast_wave():
+    """φ 从北顺时针、δt>0 表示 slow 晚到：旋转+移位后 slow 必须追平 fast。"""
+    from swsstudio.core.engines.ev_fast import _align
+
+    fs = 100.0
+    t = np.arange(0, 2.0, 1 / fs)
+    fast = np.exp(-((t - 0.8) ** 2) / 0.002) * np.sin(2 * np.pi * 5 * (t - 0.8))
+    dt = 0.06
+    slow = np.interp(t - dt, t, fast, left=0.0, right=0.0)
+    phi = 30.0
+    ew = fast * np.sin(np.deg2rad(phi)) + slow * np.cos(np.deg2rad(phi))
+    nw = fast * np.cos(np.deg2rad(phi)) - slow * np.sin(np.deg2rad(phi))
+    f, s, s_adv, _e_rec, _n_rec = _align(ew, nw, phi, dt, fs)
+    assert np.corrcoef(f, fast)[0, 1] > 0.999
+    assert np.corrcoef(s_adv, fast)[0, 1] > 0.995
+    assert np.corrcoef(s, slow)[0, 1] > 0.995

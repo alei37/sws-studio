@@ -458,3 +458,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.43 v0.30.0（2026-12-10）
 
 - 左栏「隐藏 SNR<2」默认勾选；max_snr 来自历史测量或 nograde 表；只过滤显示。
+
+## 2.44 v0.31.0（2026-12-10）
+
+- 快慢波上下两幅（原始/校正后）；对齐方向有合成波回归测试；历史回放线性去趋势。

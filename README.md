@@ -536,6 +536,19 @@ v0.12 的 code review 留了三件事，这版做完：
 
 ![默认隐藏 SNR<2（统计条显示隐藏数）](docs/images/gui_snr2_hidden.png)
 
+### 3.37 v0.31.0：快慢波改成 MFAST 上下两幅 + 对齐正确性回归（2026-12-10）
+
+- 「快慢波」页改成 MFAST `plot_fs` 的上下布局：**上=原始（未校正）、下=校正后**，
+  共用时间轴；两幅都用同一比例因子归一化到 ±1，零线加粗。
+- fast 白实线、slow 蓝虚线；校正后 slow(δt) 浅蓝实线，和 fast 重合即为对齐正确。
+- 质点运动标题改为 `setTitle`（不再把 x 轴刻度挤到顶部）；标题「原始/校正后 fast–slow」。
+- 历史回放加 **线性去趋势**（对应 MFAST `zdetrend`）；tlag 若出现负值按 90° 模糊翻转。
+- 新增回归：用合成 fast/slow 波验证 `_align` 的 φ 旋转方向 + δt 平移方向，
+  要求旋转后 fast 与真值相关 >0.999、校正后 slow 与真值相关 >0.995。
+
+![快慢波（上原始 / 下校正）](docs/images/fs_mfast_style.png)
+![质点运动 fast–slow](docs/images/motion_fastslow.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -889,6 +902,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.30.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.31.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。
