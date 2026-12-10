@@ -340,9 +340,13 @@ class StabilityPanel(QWidget):
     def _rescale_six(self) -> None:
         if self._six_pixmap is None:
             return
-        w = max(240, self.six_scroll.viewport().width() - 4)
-        scaled = self._six_pixmap.scaledToWidth(
-            w, Qt.TransformationMode.SmoothTransformation)
+        vp = self.six_scroll.viewport().size()
+        w = max(240, vp.width() - 4)
+        h = max(240, vp.height() - 4)
+        # 整张图缩到可视区（先看全貌）；细节用「放大查看」原分辨率看
+        scaled = self._six_pixmap.scaled(
+            w, h, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
         self.six_label.setPixmap(scaled)
         self.six_label.resize(scaled.size())
 

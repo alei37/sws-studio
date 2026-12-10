@@ -645,6 +645,13 @@ S 拾取竖线终于能落在图内。
   里找 `all6_*.ps`，不依赖生产表列；
 - 渲染失败/无 Ghostscript 都只 warning，不影响检查结果。
 
+### 3.46 v0.36.1：六联图默认整图缩放（2026-12-10）
+
+- 稳定性页默认把整张 `all6` 缩到可视区，先看全貌；细节点「放大查看」按原分辨率弹出；
+- 之前按宽度缩放会只看到上半张，需要滚动。
+
+![检查 MFAST：稳定性页直接显示 MFAST 原生六联图](docs/images/mfast_six_in_gui.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -998,6 +1005,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.36.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.36.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。
