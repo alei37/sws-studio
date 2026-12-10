@@ -1,6 +1,7 @@
 """交互式事件地图：灰点集合、选中星标、筛选联动。"""
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from swsstudio.config import DEMO_DATA_DIR
@@ -28,13 +29,13 @@ def test_live_map_gray_points_follow_filter(qtbot, demo_records, tmp_path):
     qtbot.addWidget(dlg)
     dlg.show()
     # 默认画全部事件；勾选后才只看筛选
-    assert len(dlg._events_reg.get_offsets()) == len(demo_records)
+    assert dlg._event_count() == len(demo_records)
     dlg.only_filtered.setChecked(True)
-    assert len(dlg._events_reg.get_offsets()) == 3
+    assert dlg._event_count() == 3
     dlg.set_visible_ids([r.id for r in demo_records])
-    assert len(dlg._events_reg.get_offsets()) == len(demo_records)
+    assert dlg._event_count() == len(demo_records)
     dlg.only_filtered.setChecked(False)      # 全部事件
-    assert len(dlg._events_reg.get_offsets()) == len(demo_records)
+    assert dlg._event_count() == len(demo_records)
     dlg.close()
 
 
@@ -66,4 +67,20 @@ def test_live_map_white_background(qtbot, demo_records, tmp_path):
     qtbot.addWidget(dlg)
     assert not hasattr(dlg, "terrain_check")     # 不再提供地形开关
     assert dlg.ax_reg.get_facecolor()[:3] == (1.0, 1.0, 1.0)
+    dlg.close()
+
+
+def test_live_map_event_bars_follow_phi(qtbot, demo_records, tmp_path):
+    from swsstudio.ui.event_map_live import LiveEventMapDialog
+
+    dirs = {demo_records[0].id: (30.0, 0.05)}
+    dlg = LiveEventMapDialog(None, records=demo_records,
+                             visible_ids=[r.id for r in demo_records],
+                             current=demo_records[0], stations=_stations(demo_records),
+                             cache_dir=str(tmp_path), directions=dirs)
+    qtbot.addWidget(dlg)
+    seg = dlg._bars_reg.get_segments()[0]
+    dx, dy = seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]
+    assert np.degrees(np.arctan2(dx, dy)) == pytest.approx(30.0, abs=1e-6)
+    assert len(dlg._bars_reg.get_segments()) == 1
     dlg.close()

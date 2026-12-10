@@ -429,3 +429,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.36 v0.24.3（2026-12-09）
 
 - 事件图固定白底（无地形、无 GMT 依赖）；网格/断层/事件仍清晰。
+
+## 2.37 v0.25.0（2026-12-10）
+
+- 事件图：灰点是没 φ 的事件，灰色短棒是事件快波方向；红星当前事件外再加红色粗线。

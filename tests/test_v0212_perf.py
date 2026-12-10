@@ -663,12 +663,12 @@ def test_live_map_follows_filter_and_selection(win, qtbot):
     qtbot.waitUntil(lambda: getattr(win, "_event_map_dialog", None) is not None,
                     timeout=8000)
     dlg = win._event_map_dialog
-    assert len(dlg._events_reg.get_offsets()) == len(win.records)
+    assert dlg._event_count() == len(win.records)
     dlg.only_filtered.setChecked(True)
     win.filter_edit.setText("BAS")
     win._apply_filter()
     qtbot.wait(50)
-    assert len(dlg._events_reg.get_offsets()) == len(win._row_ids)
+    assert dlg._event_count() == len(win._row_ids)
     if len(win._row_ids) > 1:
         win.table.selectRow(1)
         qtbot.wait(50)

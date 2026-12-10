@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from PySide6.QtCore import Qt
@@ -25,9 +26,9 @@ from . import theme as T
 LOG = logging.getLogger("swsstudio.ui.event_map_live")
 
 _NOTE = (
-    "灰点=数据集中全部事件（可切换只看筛选结果）　红星=当前事件　蓝色三角=当前台站　灰色三角=其他台站　"
-    "红色粗线=快波方向 φ（轴向）　红虚线框=右侧局部放大范围　深灰线=活动断层。"
-    "白底，不画地形。"
+    "灰色短棒=事件快波方向 φ（轴向，长度固定）　灰点=没有 φ 的事件　红星=当前事件　"
+    "蓝色三角=当前台站　灰色三角=其他台站　红色粗线=当前事件的 φ　"
+    "红虚线框=右侧局部放大范围　深灰线=活动断层。白底，不画地形。"
 )
 
 
@@ -35,7 +36,7 @@ class LiveEventMapDialog(QDialog):
     """区域图 + 局部放大；``set_current`` 只更新选中要素，毫秒级。"""
 
     def __init__(self, parent=None, *, records, visible_ids, current,
-                 stations, cache_dir, phi=None, dt=None):
+                 stations, cache_dir, phi=None, dt=None, directions=None):
         super().__init__(parent)
         self._all_records = list(records or [])
         self._visible_ids = None if visible_ids is None else set(visible_ids)
@@ -43,6 +44,7 @@ class LiveEventMapDialog(QDialog):
         self._stations = list(stations or [])
         self._phi = phi
         self._dt = dt
+        self._directions = dict(directions or {})
         self._cache_root = str(cache_dir or (Path.home() / ".cache" / "swsstudio"))
         self._bounds = map_bounds(self._all_records, self._stations, current)
         self._bg = None
@@ -114,12 +116,17 @@ class LiveEventMapDialog(QDialog):
                 ax.scatter(arr[:, 0], arr[:, 1], marker="^", s=26,
                            facecolor="#9a9a9a", edgecolor="#555", lw=0.5,
                            zorder=4, label="stations")
-        self._events = None
-        for ax in (self.ax_reg, self.ax_loc):
-            ax.scatter([], [], s=13, c="#777", alpha=0.55, lw=0, zorder=3)
-        # 分开保存两个 axes 的 artist 引用（区域图更新灰点，局部图不画全部）
-        self._events_reg = self.ax_reg.collections[-1]
-        self._events_loc = self.ax_loc.collections[-1]
+        # 事件：有 φ 的画短棒（LineCollection），没有 φ 的退化成小灰点
+        self._bars_reg = LineCollection([], colors="#777", linewidths=0.9,
+                                        alpha=0.65, zorder=3)
+        self._bars_loc = LineCollection([], colors="#777", linewidths=0.9,
+                                        alpha=0.65, zorder=3)
+        self._nodir_reg = self.ax_reg.scatter([], [], s=8, c="#888", alpha=0.5,
+                                             lw=0, zorder=3)
+        self._nodir_loc = self.ax_loc.scatter([], [], s=8, c="#888", alpha=0.5,
+                                             lw=0, zorder=3)
+        self.ax_reg.add_collection(self._bars_reg)
+        self.ax_loc.add_collection(self._bars_loc)
 
         self._sel_reg = self.ax_reg.scatter([], [], marker="*", s=190, c="#d62728",
                                             edgecolor="white", lw=0.6, zorder=7)
@@ -142,17 +149,30 @@ class LiveEventMapDialog(QDialog):
         recs = self._all_records
         if self.only_filtered.isChecked() and self._visible_ids is not None:
             recs = [r for r in recs if r.id in self._visible_ids]
-        pts = event_points(recs)
-        arr = np.array([[p[0], p[1]] for p in pts]) if pts else np.empty((0, 2))
-        n = len(arr)
-        # 全量 8000+ 事件时缩小点，避免糊成一团
-        size = 6 if n > 2000 else (9 if n > 800 else 13)
-        alpha = 0.32 if n > 2000 else 0.55
-        for scatter in (self._events_reg, self._events_loc):
+        segs_reg = []
+        segs_loc = []
+        nodir = []
+        for lon, lat, rid in event_points(recs):
+            d = self._directions.get(rid)
+            if not d:
+                nodir.append((lon, lat))
+                continue
+            phi = float(d[0])
+            ang = np.deg2rad(phi)
+            # 「短棒」按图幅给固定屏长：区域图约 0.03°，局部图约 0.011°
+            for L, out in ((0.015, segs_reg), (0.0055, segs_loc)):
+                dx, dy = np.sin(ang) * L, np.cos(ang) * L
+                out.append([(lon - dx, lat - dy), (lon + dx, lat + dy)])
+        self._bars_reg.set_segments(segs_reg)
+        self._bars_loc.set_segments(segs_loc)
+        arr = np.array(nodir) if nodir else np.empty((0, 2))
+        for scatter in (self._nodir_reg, self._nodir_loc):
             scatter.set_offsets(arr)
-            scatter.set_sizes([size])
-            scatter.set_alpha(alpha)
         self.canvas.draw_idle()
+
+    def _event_count(self) -> int:
+        """当前画在图上的事件数（短棒 + 无 φ 灰点）。"""
+        return len(self._bars_reg.get_segments()) + len(self._nodir_reg.get_offsets())
 
     def set_visible_ids(self, ids) -> None:
         self._visible_ids = set(ids or ())
@@ -188,9 +208,8 @@ class LiveEventMapDialog(QDialog):
             line.set_data([evlo, stlo], [evla, stla])
         if phi is not None:
             ang = np.deg2rad(float(phi))
-            L = 0.085
-            dx, dy = np.sin(ang) * L, np.cos(ang) * L
-            for line in (self._phi_reg, self._phi_loc):
+            for line, L in ((self._phi_reg, 0.06), (self._phi_loc, 0.018)):
+                dx, dy = np.sin(ang) * L, np.cos(ang) * L
                 line.set_data([evlo - dx, evlo + dx], [evla - dy, evla + dy])
                 line.set_visible(True)
         else:

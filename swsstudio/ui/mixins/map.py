@@ -35,17 +35,28 @@ class MapMixin:
         self._station_coords_cache = cache
         return cache
 
-    def _current_phi_dt(self):
-        rec = getattr(self, "current", None)
+    def _phi_dt_for(self, rec):
         if rec is None or not hasattr(self, "best_mfast"):
             return None, None
         row = self.best_mfast(rec)
-        if not row or row.get("source") != "prod_ab":
+        if not row or row.get("phi_deg") is None:
             return None, None
         try:
-            return float(row.get("phi_deg")), abs(float(row.get("dt_s")))
+            return float(row.get("phi_deg")), abs(float(row.get("dt_s") or 0.0))
         except (TypeError, ValueError):
             return None, None
+
+    def _current_phi_dt(self):
+        return self._phi_dt_for(getattr(self, "current", None))
+
+    def _event_directions(self) -> dict:
+        """全部记录的 (φ, δt)；没有生产测量的记录不进 map（画成灰点）。"""
+        out: dict = {}
+        for rec in self.records:
+            phi, dt = self._phi_dt_for(rec)
+            if phi is not None:
+                out[rec.id] = (phi, dt)
+        return out
 
     def show_event_map(self) -> None:
         """打开交互式事件图：灰点=筛选内事件，红星=当前事件；切记录实时跟随。"""
@@ -66,7 +77,7 @@ class MapMixin:
         dlg = LiveEventMapDialog(
             self, records=self.records, visible_ids=ids, current=rec,
             stations=self._station_coords(), cache_dir=self.cfg.cache_dir,
-            phi=phi, dt=dt)
+            phi=phi, dt=dt, directions=self._event_directions())
         self._event_map_dialog = dlg
         dlg.finished.connect(lambda *_: self._forget_event_map(dlg))
         dlg.show()
