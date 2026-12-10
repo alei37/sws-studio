@@ -596,6 +596,12 @@ S 拾取竖线终于能落在图内。
 
 ![快慢波：校正后峰对峰](docs/images/fs_mfast_style.png)
 
+### 3.41 v0.33.1：用真实 MFAST 输出守住慢轴符号（2026-12-10）
+
+- 新增 `tests/test_mfast_convention.py`：直接读 MFAST 写的 `.sf/.ss/.ssc`，
+  断言 `fast~.sf`、`slow~.ss`、`slow(δt)~.ssc` 相关都 >0.99。
+  本机没有该数据时 skip；这是防“合成波按自己错误符号构造、测试假通过”的信任补丁。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -949,6 +955,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.33.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.33.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

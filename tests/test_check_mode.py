@@ -66,12 +66,11 @@ def test_set_check_surface_marks_production_solution(win):
     assert "解唯一" in win.result_panel.surf_hint.text()
 
 
-def test_check_mode_no_production_record_is_explicit(win):
+def test_check_mode_no_production_record_is_explicit(win, qtbot):
     """demo 没有生产表 ⇒ 必须明确 no_prod，不能拿 EV 扫窗冒充稳定性。"""
     from PySide6.QtCore import Qt  # noqa: F401
+    qtbot.waitUntil(lambda: win.current is not None, timeout=8000)
     win.mode_combo.setCurrentIndex(win.mode_combo.findData(MODE_CHECK))
-    if win.current is None:
-        win.table.selectRow(0)
     win._run_check()
     payload = win._last_check_payload
     assert payload.get("state") == "no_prod"

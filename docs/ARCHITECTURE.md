@@ -763,3 +763,8 @@ mfast_ab_measurements.tsv
   `dot(fast, slow_adv)` 自动翻转慢轴符号（φ±90° 轴向自由度）。
 - `history.build_measurements`：t 改绝对时间 `wf.t0 + (i0+arange)/fs`，S 线可见。
 - 验证：对 MFAST `.ss/.ssc` 相关 0.9999/0.9995；合成波反相输入也强制峰对峰。
+
+### 3.41 v0.33.1：MFAST 输出对拍测试
+
+- `tests/test_mfast_convention.py`：真实 `.sf/.ss/.ssc` 与 `_align` 对拍，
+  防慢轴符号回归；无数据时 skip。
