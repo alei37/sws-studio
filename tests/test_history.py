@@ -188,9 +188,27 @@ def test_align_direction_and_shift_recover_known_fast_wave():
     dt = 0.06
     slow = np.interp(t - dt, t, fast, left=0.0, right=0.0)
     phi = 30.0
-    ew = fast * np.sin(np.deg2rad(phi)) + slow * np.cos(np.deg2rad(phi))
-    nw = fast * np.cos(np.deg2rad(phi)) - slow * np.sin(np.deg2rad(phi))
+    # MFAST 慢轴 = φ−90°：S = N·sinφ − E·cosφ ⇒ E = F·sinφ − S·cosφ, N = F·cosφ + S·sinφ
+    ew = fast * np.sin(np.deg2rad(phi)) - slow * np.cos(np.deg2rad(phi))
+    nw = fast * np.cos(np.deg2rad(phi)) + slow * np.sin(np.deg2rad(phi))
     f, s, s_adv, _e_rec, _n_rec = _align(ew, nw, phi, dt, fs)
     assert np.corrcoef(f, fast)[0, 1] > 0.999
     assert np.corrcoef(s_adv, fast)[0, 1] > 0.995
     assert np.corrcoef(s, slow)[0, 1] > 0.995
+
+
+def test_align_flips_slow_sign_to_keep_peak_to_peak():
+    """慢轴符号是轴向自由度：即使输入按 φ+90° 构造，校正后也必须峰对峰。"""
+    from swsstudio.core.engines.ev_fast import _align
+
+    fs = 100.0
+    t = np.arange(0, 2.0, 1 / fs)
+    fast = np.exp(-((t - 0.8) ** 2) / 0.002) * np.sin(2 * np.pi * 5 * (t - 0.8))
+    dt = 0.06
+    slow = np.interp(t - dt, t, fast, left=0.0, right=0.0)
+    phi = 30.0
+    # 故意用 φ+90° 的慢轴（旧实现）：E = F sin + S cos, N = F cos − S sin
+    ew = fast * np.sin(np.deg2rad(phi)) + slow * np.cos(np.deg2rad(phi))
+    nw = fast * np.cos(np.deg2rad(phi)) - slow * np.sin(np.deg2rad(phi))
+    f, _s, s_adv, _e, _n = _align(ew, nw, phi, dt, fs)
+    assert np.corrcoef(f, s_adv)[0, 1] > 0.995

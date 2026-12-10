@@ -754,3 +754,12 @@ mfast_ab_measurements.tsv
 - `result_panel`：clear 清 S 线；restyle 含 p_fs_raw。
 - `event_map_live._clear_current_artists`；`map` 空 `_row_ids` 不再退化成全部。
 - `sacio` kcmpnm/knetwk 偏移修正。
+
+### 3.40 v0.33.0：慢轴符号修正
+
+- MFAST `zrotate2d` 的慢轴 = φ−90°：`slow = N sinφ − E cosφ`；旧实现用 φ+90°，
+  形状相同但反号 ⇒ `slow(t+δt)` 与 fast 反相（峰对谷）。
+- `ev_fast._align`（history/stability 共用）：慢轴改 MFAST 口径，并按校正后
+  `dot(fast, slow_adv)` 自动翻转慢轴符号（φ±90° 轴向自由度）。
+- `history.build_measurements`：t 改绝对时间 `wf.t0 + (i0+arange)/fs`，S 线可见。
+- 验证：对 MFAST `.ss/.ssc` 相关 0.9999/0.9995；合成波反相输入也强制峰对峰。

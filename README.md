@@ -578,6 +578,24 @@ v0.12 的 code review 留了三件事，这版做完：
   `δt 顶到 tlag_max ⚠`：这是搜索边界，多半是伪分裂，不能当真值用。
 - 「δt=500 ms」本身是延迟时间；顶到上限时请缩短 tlag max 或换窗/换 MFAST 重测。
 
+### 3.40 v0.33.0：修正快慢波“峰对谷”——慢轴符号与 MFAST 对齐（2026-12-10）
+
+对着 MFAST 的 `.sf/.ss/.ssc` 逐点比对后找到根因：
+
+- MFAST 的慢轴是 **φ−90°（顺时针）**：`slow = N·sinφ − E·cosφ`；
+  我们原来用 `E·cosφ − N·sinφ`（φ+90°），两者形状相同但**整体反号**；
+- 于是 `slow(t+δt)` 与 fast **反相** ⇒ 校正后图上“波峰对波谷”，看起来像半周期跳跃；
+- 而 `.res` 的 φ/δt 本身是对的（`.sf` 与我们的 fast 相关 0.9999）。
+
+修复：`_align` 的慢轴改用 MFAST 口径，并按“校正后与 fast 正相关”自动选慢轴符号
+（φ±90° 是轴向自由度，不同解可能落在两支之一）；实测 `slow` 与 MFAST `.ss`
+相关 0.9999、`slow(δt)` 与 `.ssc` 相关 0.9995。
+
+同时把历史快慢波的 x 轴改成**绝对时间**（8.0–9.5 s，与 MFAST 一致），
+S 拾取竖线终于能落在图内。
+
+![快慢波：校正后峰对峰](docs/images/fs_mfast_style.png)
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -931,6 +949,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.32.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.33.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

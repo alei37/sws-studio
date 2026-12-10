@@ -202,7 +202,9 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
         dt = tlag
         is_prod = _is_prod_row(r, prod_row)
         i0, i1 = window_indices(wf, wbeg, wend)
-        t = wf.t0 + np.arange(i1 - i0) / wf.fs
+        # 绝对时间轴（与 MFAST plot_fs 的 Seconds 一致）：t = wf.t0 + i0/fs + …
+        # 原来从 0 开始，导致 S 拾取（如 8.33 s）永远落在图外、S 线不显示。
+        t = wf.t0 + (i0 + np.arange(i1 - i0)) / wf.fs
         ew = wf.e[i0:i1] - np.mean(wf.e[i0:i1])
         nw = wf.n[i0:i1] - np.mean(wf.n[i0:i1])
         # 历史 .res 的 wbeg/wend 是 MFAST 在**滤波后**数据上选的窗；直接拿原始波形

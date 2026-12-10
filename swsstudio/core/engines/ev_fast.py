@@ -92,12 +92,27 @@ def _measure_core(ew: np.ndarray, nw: np.ndarray, fs: float, phi_step: float,
 
 
 def _align(ew: np.ndarray, nw: np.ndarray, phi: float, dt: float, fs: float):
-    """按 (φ, δ) 旋转并校正慢波延迟，返回快/慢与反旋转后的 E/N。"""
+    """按 (φ, δ) 旋转并校正慢波延迟，返回快/慢与反旋转后的 E/N。
+
+    ⚠ slow 的符号必须与 MFAST 的 ``.ss`` 一致：
+      MFAST ``zrotate2d`` 的慢轴 = φ−90°（顺时针），即
+      ``slow = N·sinφ − E·cosφ``；若写成 ``E·cosφ − N·sinφ``（φ+90°），
+      曲线形状相同但整体反号，``slow(t+δt)`` 会与 fast **反相**——
+      于是画出来“波峰对波谷”（实测 MFAST .ss/.ssc 逐点比对的结论）。
+    """
     s, c = np.sin(np.deg2rad(phi)), np.cos(np.deg2rad(phi))
     fast = ew * s + nw * c
-    slow = ew * c - nw * s
+    slow = nw * s - ew * c
     t = np.arange(ew.size) / fs
     slow_adv = np.interp(t + dt, t, slow, left=slow[0], right=slow[-1])
+    # 慢轴符号是轴向自由度：不同 .res 解可能落在 φ−90° 或 φ+90°（两者只差整体符号）。
+    # 选“校正后与 fast 正相关”的那一支，保证快慢波图是峰对峰（MFAST .ssc 口径）；
+    # 不选这一支就会出现“峰对谷”的伪半周期。
+    fast0 = fast - np.mean(fast)
+    adv0 = slow_adv - np.mean(slow_adv)
+    if float(np.dot(fast0, adv0)) < 0.0:
+        slow = -slow
+        slow_adv = -slow_adv
     e_rec = fast * s + slow_adv * c
     n_rec = fast * c - slow_adv * s
     return fast, slow, slow_adv, e_rec, n_rec
