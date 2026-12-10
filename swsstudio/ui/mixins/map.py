@@ -47,7 +47,16 @@ class MapMixin:
             return None, None
 
     def _current_phi_dt(self):
-        return self._phi_dt_for(getattr(self, "current", None))
+        phi, dt = self._phi_dt_for(getattr(self, "current", None))
+        if phi is None:
+            # 没有历史 MFAST 时，退回当前正在显示的测量（EV/手动）
+            m = getattr(getattr(self, "result_panel", None), "_active_measurement", None)
+            try:
+                if m is not None and m.phi_deg is not None:
+                    return float(m.phi_deg), (None if m.dt_s is None else abs(float(m.dt_s)))
+            except (TypeError, ValueError):
+                pass
+        return phi, dt
 
     def _event_directions(self) -> dict:
         """全部记录的 (φ, δt)；没有生产测量的记录不进 map（画成灰点）。"""

@@ -436,6 +436,8 @@ def _fake_old(engine_id="ev_fast"):
 
 def test_ev_request_does_not_interrupt_mfast_thread(win, qtbot, monkeypatch):
     """MFAST 正在跑时点 EV：排队（_auto_pending），绝不打断 MFAST。"""
+    qtbot.waitUntil(lambda: win.current is not None and win.current_wf is not None,
+                    timeout=8000)
     old = _fake_old("mfast")
     win._measure_thread = old
     win.measure_btn.setEnabled(True)

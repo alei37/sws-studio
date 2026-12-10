@@ -700,3 +700,9 @@ mfast_ab_measurements.tsv
 
 - `LiveEventMapDialog`：`terrain_check` 默认关；`_apply_terrain()` 按需增删 `imshow` 底图；
   默认浅色网格 + 断层/台站/事件。打开不再等 GMT。
+
+### 3.32 v0.25.1：选中 φ 显示
+
+- `LiveEventMapDialog` 增 `_phi_halo_reg/_loc`，`set_current` 的 phi 缺失时从
+  `self._directions[rec.id]` 回退。
+- `MapMixin._current_phi_dt`：生产行 → 任意 `best_mfast` φ → 当前显示测量 φ。

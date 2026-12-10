@@ -433,3 +433,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 ## 2.37 v0.25.0（2026-12-10）
 
 - 事件图：灰点是没 φ 的事件，灰色短棒是事件快波方向；红星当前事件外再加红色粗线。
+
+## 2.38 v0.25.1（2026-12-10）
+
+- 当前事件 φ 用白色描边红粗线；无 phi 时从 directions/当前测量回退。

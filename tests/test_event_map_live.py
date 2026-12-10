@@ -84,3 +84,20 @@ def test_live_map_event_bars_follow_phi(qtbot, demo_records, tmp_path):
     assert np.degrees(np.arctan2(dx, dy)) == pytest.approx(30.0, abs=1e-6)
     assert len(dlg._bars_reg.get_segments()) == 1
     dlg.close()
+
+
+def test_live_map_selected_phi_falls_back_to_directions(qtbot, demo_records, tmp_path):
+    from swsstudio.ui.event_map_live import LiveEventMapDialog
+
+    dirs = {demo_records[0].id: (45.0, 0.05)}
+    dlg = LiveEventMapDialog(None, records=demo_records,
+                             visible_ids=[r.id for r in demo_records],
+                             current=demo_records[0], stations=_stations(demo_records),
+                             cache_dir=str(tmp_path), directions=dirs)
+    qtbot.addWidget(dlg)
+    # 调用方没传 phi 时，set_current 应从 directions 回退，红线仍可见
+    dlg.set_current(demo_records[0], phi=None)
+    assert dlg._phi_reg.get_visible() is True
+    xs, _ys = dlg._phi_reg.get_data()
+    assert len(xs) == 2
+    dlg.close()

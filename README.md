@@ -483,6 +483,12 @@ v0.12 的 code review 留了三件事，这版做完：
 
 ![主界面](docs/images/gui_main.png)
 
+### 3.31 v0.25.1：选中事件 φ 更醒目（2026-12-10）
+
+- 当前事件的快波方向改为**白色描边 + 红色粗线**，不再被灰棒/红星淹没。
+- `set_current` 没拿到 phi 时从 `directions` 回退；`_current_phi_dt` 再退回当前显示测量。
+- 无 φ 的事件保持只有红星（没有可画的方向）。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -835,6 +841,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.25.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.25.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。

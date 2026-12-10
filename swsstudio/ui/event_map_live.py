@@ -138,8 +138,11 @@ class LiveEventMapDialog(QDialog):
                                                 edgecolor="white", lw=0.6, zorder=8)
         self._line_reg, = self.ax_reg.plot([], [], "--", color="#d62728", lw=1.0, zorder=6)
         self._line_loc, = self.ax_loc.plot([], [], "--", color="#d62728", lw=1.0, zorder=6)
-        self._phi_reg, = self.ax_reg.plot([], [], "-", color="#d62728", lw=2.2, zorder=6)
-        self._phi_loc, = self.ax_loc.plot([], [], "-", color="#d62728", lw=2.2, zorder=6)
+        # 当前事件的 φ：白色描边 + 红色粗线，保证在白底/灰棒背景上够醒目
+        for ax, name in ((self.ax_reg, "_phi_halo_reg"), (self.ax_loc, "_phi_halo_loc")):
+            setattr(self, name, ax.plot([], [], "-", color="white", lw=5.5, zorder=5)[0])
+        self._phi_reg, = self.ax_reg.plot([], [], "-", color="#d62728", lw=3.0, zorder=6)
+        self._phi_loc, = self.ax_loc.plot([], [], "-", color="#d62728", lw=3.0, zorder=6)
         self._zoom = Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False,
                                ec="#d62728", ls="--", lw=1.0, zorder=5)
         self.ax_reg.add_patch(self._zoom)
@@ -182,6 +185,10 @@ class LiveEventMapDialog(QDialog):
     # ------------------------------------------------------------------
     def set_current(self, rec, phi=None, dt=None) -> None:
         self._current = rec
+        if phi is None and rec is not None:
+            d = self._directions.get(rec.id)
+            if d:
+                phi, dt = d
         self._phi, self._dt = phi, dt
         if rec is None:
             self._sel_reg.set_offsets(np.empty((0, 2)))
@@ -208,12 +215,18 @@ class LiveEventMapDialog(QDialog):
             line.set_data([evlo, stlo], [evla, stla])
         if phi is not None:
             ang = np.deg2rad(float(phi))
-            for line, L in ((self._phi_reg, 0.06), (self._phi_loc, 0.018)):
+            for line, halo, L in ((self._phi_reg, self._phi_halo_reg, 0.085),
+                                  (self._phi_loc, self._phi_halo_loc, 0.028)):
                 dx, dy = np.sin(ang) * L, np.cos(ang) * L
-                line.set_data([evlo - dx, evlo + dx], [evla - dy, evla + dy])
+                xs = [evlo - dx, evlo + dx]
+                ys = [evla - dy, evla + dy]
+                line.set_data(xs, ys)
+                halo.set_data(xs, ys)
                 line.set_visible(True)
+                halo.set_visible(True)
         else:
-            for line in (self._phi_reg, self._phi_loc):
+            for line in (self._phi_reg, self._phi_loc,
+                         self._phi_halo_reg, self._phi_halo_loc):
                 line.set_visible(False)
 
         x0, x1, y0, y1 = local_bounds(evlo, evla, stlo, stla)
