@@ -828,3 +828,25 @@ def test_plot_mouse_interaction_constraints(qtbot):
     qtbot.addWidget(wave)
     for p in wave.plots.values():
         assert p.vb.state["mouseEnabled"] == [True, False]
+
+
+def test_fs_view_kept_within_record_reset_on_new_record(qtbot):
+    from swsstudio.core.models import Measurement
+    from swsstudio.ui.widgets.result_panel import ResultPanel
+
+    panel = ResultPanel()
+    qtbot.addWidget(panel)
+    t = np.linspace(8.0, 9.5, 300)
+    art = {"t": t, "fast": np.sin(t * 20), "slow": np.sin(t * 20 - 0.1),
+           "slow_aligned": np.sin(t * 20)}
+    m1 = Measurement(engine="mfast", variant="x", mode="history", phi_deg=10.0,
+                     dt_s=0.05, runtime_s=0.1, artifacts=art)
+    m2 = Measurement(engine="ev_fast", variant="EV", mode="manual", phi_deg=10.0,
+                     dt_s=0.05, runtime_s=0.1, artifacts=art)
+    panel.tabs.setCurrentIndex(panel._fs_tab_index)
+    panel.set_active(m1, record_id="A")
+    panel.p_fs_raw.setXRange(8.2, 8.6, padding=0)
+    panel.set_active(m2, record_id="A")          # 同记录换测量：保留缩放
+    assert abs(panel.p_fs_raw.viewRange()[0][0] - 8.2) < 1e-6
+    panel.set_active(m1, record_id="B")          # 换记录：回到全窗
+    assert panel.p_fs_raw.viewRange()[0][0] < 8.2

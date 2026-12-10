@@ -484,3 +484,7 @@ measure_phi_deg, measure_dt_s, measure_window_s, measure_band_hz, measure_runtim
 
 - 波形/快慢波只允许横向缩放，纵向锁定；质点运动固定视口。
 - 拖窗松手才触发测量；同一记录内切测量保留 X 视图；主题切换减少重绘。
+
+## 2.50 v0.35.1（2026-12-10）
+
+- 快慢波缩放按 record_id 保留：同记录切测量不跳，换记录回全窗。

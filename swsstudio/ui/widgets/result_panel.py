@@ -244,6 +244,8 @@ class ResultPanel(QWidget):
         # 按 Tab 懒渲染（v0.22.3）：只画当前可见页，其余标 dirty
         self._active_measurement: Measurement | None = None
         self._dirty_tabs: set[int] = set()
+        self._view_record_id: str | None = None
+        self._fs_view_record_changed = False
         self.tabs.currentChanged.connect(self._render_tab)
         # 按当前主题上色（见 WaveformPanel 同名注释）
         self.restyle()
@@ -481,7 +483,10 @@ class ResultPanel(QWidget):
             parts.append("δt 顶到 tlag_max ⚠")
         return " · ".join(parts)
 
-    def set_active(self, m: Measurement | None) -> None:
+    def set_active(self, m: Measurement | None, record_id: str | None = None) -> None:
+        if record_id is not None and record_id != self._view_record_id:
+            self._view_record_id = record_id
+            self._fs_view_record_changed = True
         if m is not None and m is self._active_measurement:
             # 同一对象重复 set_active（表格刷新/切页回调）不再重建曲线，避免闪烁
             self.source_label.setText(self._describe(m))
@@ -550,8 +555,11 @@ class ResultPanel(QWidget):
                                     yMin=-1.08, yMax=1.08)
                 # 用户在同一记录内缩放/平移过就保留；换记录（新 t 范围）才重置
                 cur = self.p_fs_raw.viewRange()[0]
-                if not (float(t[0]) - 1e-6 <= cur[0] and cur[1] <= float(t[-1]) + 1e-6):
+                if (self._fs_view_record_changed
+                        or not (float(t[0]) - 1e-6 <= cur[0]
+                                and cur[1] <= float(t[-1]) + 1e-6)):
                     self.p_fs_raw.setXRange(float(t[0]), float(t[-1]), padding=0.02)
+                self._fs_view_record_changed = False
                 sp = art.get("s_pick")
                 if sp is not None and float(t[0]) <= float(sp) <= float(t[-1]):
                     self.s_line.setPos(float(sp))

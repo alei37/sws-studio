@@ -503,14 +503,14 @@ class MeasureMixin:
     def _show_measurements(self, rows: list, active=None) -> None:
         self.result_panel.set_measurements(rows)
         active = active if active is not None else self._pick_active(rows)
-        self.result_panel.set_active(active)
+        self.result_panel.set_active(active, record_id=self.current.id if self.current else None)
         self._show_mfast_windows(active)
 
     def _on_measurement_activated(self, m) -> None:
         """用户单击测量行：只切换显示，不重跑、不改历史。"""
         if m is None:
             return
-        self.result_panel.set_active(m)
+        self.result_panel.set_active(m, record_id=self.current.id if self.current else None)
         self._show_mfast_windows(m)
         # 当前看的是历史 MFAST ⇒ 拖窗不自动跑 EV（避免顶掉历史）；
         # 切到 EV/重测 ⇒ 放开自动预览，交互拖窗就能继续比。

@@ -628,6 +628,12 @@ S 拾取竖线终于能落在图内。
   pyqtgraph 面板 restyle 期间 `setUpdatesEnabled(False)` 合并重绘。
 - **MFAST 自选窗清空**时同时清掉顶部“橙色虚线带”标签，不再残留。
 
+### 3.44 v0.35.1：快慢波视图按“记录”保留（2026-12-10）
+
+- 同一记录内切换 EV/MFAST 测量：保留你缩放/平移后的快慢波 X 范围；
+- 换到另一条记录：自动回到整窗（不会把上一条的缩放带到新事件上）；
+- 内部用 `record_id` 区分，不再靠“时间范围是否重叠”猜。
+
 ## 4. 交互（实际快捷键）
 
 | 键 | 动作 |
@@ -981,6 +987,6 @@ cd /home/ljl/dsh/dsh_workflow && python3 scripts/mfast_review_apply.py \
 
 ---
 
-**版本**：v0.35.0（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
+**版本**：v0.35.1（2026-12-10）· 作者：ljl + DSH agent · 许可：私有项目（内部使用，见 [LICENSE](LICENSE)）
 
 数据来源与第三方许可见 [NOTICE.md](NOTICE.md)。
