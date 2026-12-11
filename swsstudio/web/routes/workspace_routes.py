@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ...core.preprocess import VIEW_MODES, normalize_view_mode
+from ...core.preprocess import DEFAULT_VIEW_MODE, VIEW_MODES, normalize_view_mode
 from ..filters import FilterSpec, apply_filter
 from ..serialize import record_row
 from .deps import svc_of
@@ -91,7 +91,7 @@ def workspace(request: Request):
             "windowPost": cfg.default_window_post,
             "tlagMax": cfg.tlag_max,
         },
-        "viewPre": getattr(cfg, "view_preprocess", "bp_0.02_20"),
+        "viewPre": getattr(cfg, "view_preprocess", DEFAULT_VIEW_MODE),
         "viewPreModes": [{"id": k, "label": v["label"]} for k, v in VIEW_MODES.items()],
         "reviewDecisions": ["pass", "fail", "flag", "cycle"],
     }

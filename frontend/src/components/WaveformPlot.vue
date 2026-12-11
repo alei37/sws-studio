@@ -72,16 +72,6 @@ function build() {
   applyData()
 }
 
-/** 按 [a,b] 窗内的最大值归一化；窗内全零时回落到整条记录的最大值。 */
-function normIn(a: number[], t: number[], lo: number, hi: number) {
-  const i0 = Math.max(0, Math.min(a.length - 1, Math.round((lo - t[0]) * props.waveform.fs)))
-  const i1 = Math.max(i0 + 1, Math.min(a.length, Math.round((hi - t[0]) * props.waveform.fs)))
-  let m = 0
-  for (let i = i0; i < i1; i++) m = Math.max(m, Math.abs(a[i]))
-  if (m <= 0) for (const v of a) m = Math.max(m, Math.abs(v))
-  return m > 0 ? a.map(v => v / m) : a
-}
-
 function applyData() {
   const wf = props.waveform
   if (!plot || !wf) return
@@ -92,12 +82,11 @@ function applyData() {
     for (const v of a) m = Math.max(m, Math.abs(v))
     return m > 0 ? a.map(v => v / m) : a
   }
-  // 三分量各自按**当前测量窗内**的幅度归一化：去趋势/带通后整条记录的极值看着很吓人，
-  // 用全局最大值归一化会把窗里的波形压成一条直线（v1.3 之前是"整条记录"归一化）
-  const [a, b] = props.window
-  const e = normIn(wf.e, t, a, b), n = normIn(wf.n, t, a, b), z = normIn(wf.z, t, a, b)
+  // 后端已把数据裁到 S 附近 span 秒，整段归一化即可（这一段就是用户要看的）
+  const e = norm(wf.e), n = norm(wf.n), z = norm(wf.z)
   plot.setData([t, e.map((v: number) => v + 1.15), n, z.map((v: number) => v - 1.15)] as any, true)
-  plot.setScale('x', { min: wf.fullT[0], max: wf.fullT[1] })
+  const vt = wf.viewT || wf.fullT
+  plot.setScale('x', { min: vt[0], max: vt[1] })
   plot.setScale('y', { min: -2.1, max: 2.1 })
 }
 
@@ -157,10 +146,13 @@ function drawOverlay(u: uPlot) {
   }
   // 预处理标注（去均值/带通后**不是原始数据**，必须显式写出来）
   const pre = props.waveform?.pre
-  if (pre && pre !== 'raw') {
+  const wf: any = props.waveform
+  if (wf) {
     ctx.fillStyle = css('--dim')
     ctx.font = '10px ' + css('--font')
-    ctx.fillText(`显示：${props.waveform.preLabel || pre}（仅显示，测量仍用原始数据）`, x1 - 210, y0 + 11)
+    const span = wf.span != null ? `${Number(wf.span).toFixed(0)} s` : ''
+    const preTxt = wf.pre && wf.pre !== 'raw' ? ` · ${wf.preLabel || wf.pre}` : ' · 原始'
+    ctx.fillText(`S 附近 ${span}${preTxt}（仅显示，测量仍用原始数据）`, x1 - 250, y0 + 11)
   }
   // 分量标签
   ctx.fillStyle = css('--dim')
@@ -206,8 +198,10 @@ function bindDrag(el: HTMLElement) {
     const v = dragStartRange[0] + t * (dragStartRange[1] - dragStartRange[0])
     const dpx = px - dragStartX
     const dval = dpx / rect.width * (dragStartRange[1] - dragStartRange[0])
-    const tmin = props.waveform?.fullT?.[0] ?? 0
-    const tmax = props.waveform?.fullT?.[1] ?? 1
+    // 拖窗不能拖出**绘制范围**（S 附近 span 秒）；绝对记录范围只用于测量窗本身
+    const vt = props.waveform?.viewT || props.waveform?.fullT
+    const tmin = vt?.[0] ?? 0
+    const tmax = vt?.[1] ?? 1
     let [a, b] = dragOrig
     if (drag === 1) a = Math.min(v, b - 0.05)
     else if (drag === 2) b = Math.max(v, a + 0.05)
@@ -264,7 +258,8 @@ function restyle() {
   if (plot) { build() }
 }
 
-watch(() => props.window, () => { applyData() }, { deep: true })
+// 只看窗位置变化重绘遮罩（数据不变，不重算归一化）
+watch(() => props.window, () => { plot?.redraw() }, { deep: true })
 watch(() => props.waveform, () => { applyData() }, { deep: false })
 watch(() => props.sPick, () => { plot?.redraw() })
 </script>

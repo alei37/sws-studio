@@ -168,6 +168,10 @@
               <button class="btn sm ghost" @click="store.prevRecord()">←</button>
               <button class="btn sm ghost" @click="store.nextRecord()">→</button>
             </div>
+            <div v-if="winOutside" class="wave-hint">
+              测量窗 {{ store.window[0].toFixed(1) }}–{{ store.window[1].toFixed(1) }} s 不在当前显示范围
+              （S 附近 {{ store.viewSpan }} s）—— 测量仍按这个窗算，只是图上看不到
+            </div>
             <WaveformPlot :waveform="store.waveform" :window="store.window"
                           :s-pick="sPick" :mfast-win="mfastWin"
                           @windowChange="(w) => (store.window = w)"
@@ -189,7 +193,17 @@
               <input class="input mono" style="width:58px" type="number" step="0.5"
                      :value="store.band[1]" @change="setBand(1, $event)" />
               <span class="dim nowrap">Hz</span>
-              <span class="dim nowrap" style="font-size:11px">显示</span>
+              <span class="dim nowrap" style="font-size:11px">跨度</span>
+              <select class="select" style="width:auto" :value="store.viewSpan"
+                      title="波形只画 S 拾取附近这么多秒（不改测量窗）"
+                      @change="store.setViewSpan(Number(($event.target as HTMLSelectElement).value))">
+                <option :value="6">S ±3 s</option>
+                <option :value="10">S ±5 s</option>
+                <option :value="20">S ±10 s（20 s）</option>
+                <option :value="30">S ±15 s</option>
+                <option :value="60">S ±30 s</option>
+              </select>
+              <span class="dim nowrap" style="font-size:11px">滤波</span>
               <select class="select" style="width:auto" :value="store.viewPre"
                       :title="'波形预处理（只影响画图，不参与测量）'"
                       @change="store.setViewPre(($event.target as HTMLSelectElement).value)">
@@ -427,6 +441,14 @@ function onTextInput() {
 }
 
 const pos = computed(() => Math.max(0, store.rows.findIndex(r => r.id === store.currentId)) + 1)
+
+/** 测量窗是否落在波形绘制范围之外（是的话提示：波形上看不到你在测哪段）。 */
+const winOutside = computed(() => {
+  const vt = store.waveform?.viewT
+  if (!vt) return false
+  const [a, b] = store.window
+  return b <= vt[0] || a >= vt[1]
+})
 
 /** 该行的体检结果（只有生产测量行才有；没有就返回 null，不显示徽标）。 */
 function healthOf(r: RecordRow) {

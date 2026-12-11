@@ -112,6 +112,10 @@ export interface WaveformJson {
   n: number[]
   z: number[]
   fullT: [number, number]
+  /** 实际绘制范围（S 附近 span 秒，或整条记录） */
+  viewT: [number, number]
+  /** 实际跨度（秒） */
+  span: number
   /** 画图用的预处理模式 id（raw / demean / linear / bp_*） */
   pre?: string
   preLabel?: string
@@ -181,8 +185,8 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ ...filter, offset, limit }) },
       20000),
   record: (id: string) => req<any>(`/api/records/${encodeURIComponent(id)}`),
-  waveform: (id: string, maxpts = 20000, pre?: string) =>
-    req<WaveformJson>(`/api/records/${encodeURIComponent(id)}/waveform?maxpts=${maxpts}` +
+  waveform: (id: string, maxpts = 20000, pre?: string, span = 20) =>
+    req<WaveformJson>(`/api/records/${encodeURIComponent(id)}/waveform?maxpts=${maxpts}&span=${span}` +
       (pre ? `&pre=${encodeURIComponent(pre)}` : '')),
   setViewPre: (mode: string) =>
     req<{ viewPre: string; label: string; modes: { id: string; label: string }[] }>(

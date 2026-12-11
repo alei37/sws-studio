@@ -234,6 +234,8 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
 
 /* ---------------------------------------------------------------- 中区 */
 .wave-wrap { position: relative; background: var(--panel); border-bottom: 1px solid var(--line); }
+.wave-hint { padding: 3px 12px; font-size: 11px; color: var(--warn);
+             background: var(--warn-soft); border-bottom: 1px solid var(--line); }
 .wave-tools { position: absolute; right: 10px; top: 8px; display: flex; gap: 6px;
               z-index: 3; }
 .tabs { display: flex; gap: 2px; padding: 0 10px; background: var(--panel);

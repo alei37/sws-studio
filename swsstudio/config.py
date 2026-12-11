@@ -150,8 +150,8 @@ class AppConfig:
     last_mode: str = "measure"
     auto_health_check: bool = True
     # 看波形的预处理（**只影响画图**，不参与测量）：见 core.preprocess.VIEW_MODES
-    #   raw / demean / linear / bp_0.02_20 / bp_0.1_20 / bp_1_8
-    view_preprocess: str = "bp_0.02_20"
+    #   auto（按显示跨度自适应，推荐）/ raw / demean / linear / bp_0.02_20 / …
+    view_preprocess: str = "auto"
 
     # ------------------------------------------------------------------
     def __post_init__(self) -> None:

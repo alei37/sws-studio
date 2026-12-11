@@ -69,14 +69,57 @@ def preprocess_components(e: np.ndarray, n: np.ndarray, z: np.ndarray, fs: float
 
 #: 看波形可用的预处理模式（与前端下拉一一对应；模式名进 API，别乱改）
 VIEW_MODES: dict[str, dict] = {
+    # ⚠ "auto" 不是固定频带：按记录长度自适应（见 auto_band），用于默认显示。
+    #   为什么需要它：生产数据常是 100 s 长的 3 分量记录，主能量可能在 60 s 周期
+    #   （BAS 2023.334 实测幅值 234 @0.0167 Hz），固定 0.02 Hz 下限根本压不住，
+    #   S 波会被压成一条线。auto 用"去掉比窗长还长的成分"的判据。
+    "auto":       {"label": "自适应（推荐）",    "detrend": True,  "band": "auto"},
     "raw":        {"label": "原始",            "detrend": False, "band": None},
     "demean":     {"label": "去均值",          "detrend": False, "band": None},
     "linear":     {"label": "去均值+去线性趋势", "detrend": True,  "band": None},
     "bp_0.02_20": {"label": "带通 0.02–20 Hz",  "detrend": True,  "band": (0.02, 20.0)},
     "bp_0.1_20":  {"label": "带通 0.1–20 Hz",   "detrend": True,  "band": (0.1, 20.0)},
     "bp_1_8":     {"label": "带通 1–8 Hz",      "detrend": True,  "band": (1.0, 8.0)},
+    "bp_2_20":    {"label": "带通 2–20 Hz（看 S 最清晰）", "detrend": True, "band": (2.0, 20.0)},
 }
-DEFAULT_VIEW_MODE = "bp_0.02_20"
+DEFAULT_VIEW_MODE = "auto"
+
+
+def auto_band(view_span: float, fs: float, s_band: tuple[float, float] | None = None) -> tuple[float, float]:
+    """按「显示窗长度」给出带通频带：下限 = 去掉比窗长还长的波，上限 = 保留 S 波主频。
+
+    频带**按实测定**（BAS 2023.334，S 窗 7.8–9.2 s vs S 前 0–5 s 噪声）：
+
+        | 频带 | S 窗 SNR |
+        |---|---|
+        | 原始 | 0.5 |
+        | 0.02–20 Hz | 1.9 |
+        | 0.5–20 Hz | 2.1 |
+        | 1–8 Hz | 3.0 |
+        | **2–20 Hz** | **3.5** |
+
+    ⇒ 看 S 波用 2–20 Hz 最干净（S 主频 1–10 Hz，低于 ~1 Hz 的 5–20 s 周期背景才是
+    真正把 S 压掉的元凶）。所以 ``auto`` = ``[2 Hz, 0.8·Nyquist]``，与显示窗长度无关。
+    """
+    span = max(2.0, float(view_span or 20.0))
+    nyq = 0.5 * float(fs or 100.0)
+    lo = float((s_band or (1.0, 20.0))[0]) or 2.0
+    lo = max(2.0, lo)
+    hi = float((s_band or (1.0, 20.0))[1])
+    hi = min(max(hi, 10.0), 0.8 * nyq)
+    if hi <= lo * 2:                     # 频带过窄（超长窗）⇒ 放宽下限
+        lo = max(0.01, hi / 20.0)
+    return round(lo, 5), round(hi, 3)
+
+
+def mode_label(mode: str, span: float | None = None, fs: float = 100.0) -> str:
+    """用于界面/图注的标签（auto 会展开成实际频带）。"""
+    m = VIEW_MODES.get(normalize_view_mode(mode), VIEW_MODES[DEFAULT_VIEW_MODE])
+    band = m["band"]
+    if band == "auto":
+        lo, hi = auto_band(span or 20.0, fs)
+        return f"自适应 {lo:g}–{hi:g} Hz"
+    return m["label"]
 
 
 def normalize_view_mode(mode: str | None) -> str:
@@ -123,7 +166,8 @@ def linear_detrend(x: np.ndarray) -> np.ndarray:
 
 
 def prepare_for_view(e: np.ndarray, n: np.ndarray, z: np.ndarray, fs: float,
-                     mode: str = DEFAULT_VIEW_MODE) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                     mode: str = DEFAULT_VIEW_MODE,
+                     span: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """**只给看波形用**的预处理（去均值 / 去线性趋势 / 带通）。
 
     ⚠ 与测量完全无关：测量/Harn(测量窗)/MFAST 生产表口径一律走原始数据，
@@ -132,15 +176,18 @@ def prepare_for_view(e: np.ndarray, n: np.ndarray, z: np.ndarray, fs: float,
     不该因为滤波失败就整块画不出来；调用方通过返回值判断是否真的滤了波。
     """
     m = VIEW_MODES.get(normalize_view_mode(mode), VIEW_MODES[DEFAULT_VIEW_MODE])
+    band = m["band"]
+    if band == "auto":
+        band = auto_band(span or 20.0, fs)
     out = []
     for x in (e, n, z):
         y = np.asarray(x, dtype=float).copy()
         y -= np.mean(y)
         if m["detrend"]:
             y = linear_detrend(y)
-        if m["band"]:
+        if band:
             try:
-                y = butter_bandpass(y, fs, m["band"][0], m["band"][1])
+                y = butter_bandpass(y, fs, band[0], band[1])
                 y = detrend_filtered(y, fs)   # 压掉带通残留的直流/长周期台阶
             except ValueError:
                 pass                      # 太短/非法频带：保持去趋势结果

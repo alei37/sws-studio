@@ -209,12 +209,12 @@ def test_waveform_preprocess_modes(app_client):
 
     ws = app_client.get("/api/workspace").json()
     modes = {m["id"] for m in ws["viewPreModes"]}
-    assert {"raw", "demean", "linear", "bp_0.02_20"} <= modes
+    assert {"auto", "raw", "demean", "linear", "bp_0.02_20", "bp_2_20"} <= modes
     assert ws["viewPre"] in modes
 
     import statistics as st
     raws, bps = {}, {}
-    for mode in ("raw", "demean", "linear", "bp_0.02_20", "bp_1_8"):
+    for mode in ("raw", "demean", "linear", "auto", "bp_0.02_20", "bp_1_8"):
         r = app_client.get(f"/api/records/{q}/waveform?pre={mode}")
         assert r.status_code == 200, r.text
         d = r.json()
@@ -225,9 +225,9 @@ def test_waveform_preprocess_modes(app_client):
         assert all(isinstance(x, float) for x in d["e"][:5])
     for mode, mean in bps.items():
         assert abs(mean) < 1.0, f"{mode} 后的直流台阶没压掉：均值 {mean}"
-    # 未知模式回落默认，不报错
+    # 未知模式回落默认（auto），不报错
     r = app_client.get(f"/api/records/{q}/waveform?pre=whatever")
-    assert r.status_code == 200 and r.json()["pre"] == "bp_0.02_20"
+    assert r.status_code == 200 and r.json()["pre"] == "auto"
 
 
 def test_view_preprocess_setting_persists(app_client):
@@ -236,5 +236,28 @@ def test_view_preprocess_setting_persists(app_client):
     assert r.status_code == 200, r.text
     assert r.json()["viewPre"] == "linear"
     assert app_client.get("/api/workspace").json()["viewPre"] == "linear"
-    r = app_client.patch("/api/workspace/preprocess", json={"mode": "bp_0.02_20"})
-    assert r.json()["viewPre"] == "bp_0.02_20"
+    r = app_client.patch("/api/workspace/preprocess", json={"mode": "auto"})
+    assert r.json()["viewPre"] == "auto"
+
+
+def test_waveform_window_is_s_centered(app_client):
+    """波形只给 S 附近 span 秒（用户 2026-12-12 定）：viewT 必须以 S 拾取为中心。
+
+    生产数据常是 100 s 长记录，S 窗只占 2 s；整条画出来时主能量（实测有 60 s 周期的）
+    会把纵轴撑爆、把 S 压成直线。
+    """
+    _scan(app_client)
+    import urllib.parse as up
+    q = up.quote(_first_id(app_client), safe='')
+    d = app_client.get(f"/api/records/{q}/waveform?span=20").json()
+    a, b = d["viewT"]
+    assert b - a <= 20.0 + 1e-6, f"跨度没裁到 20 s：{b - a}"
+    if d["sPick"] is not None:
+        # S 应大致居中（记录边界会截断，所以只要求落在窗口内且不在最边上）
+        assert a - 1e-6 <= d["sPick"] <= b + 1e-6
+        assert d["sPick"] - a >= 0.5
+    # 绝对范围仍然完整（拖窗不能越界）
+    assert d["fullT"][1] - d["fullT"][0] >= b - a
+    # span 参数生效
+    d2 = app_client.get(f"/api/records/{q}/waveform?span=6").json()
+    assert d2["viewT"][1] - d2["viewT"][0] <= min(6.0, d["fullT"][1] - d["fullT"][0]) + 1e-6
