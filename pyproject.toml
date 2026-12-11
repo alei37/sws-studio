@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "swsstudio"
-version = "0.35.2"
-description = "SWS Studio — 剪切波分裂人眼筛查工作台（近源 S，MFAST 生产链 + 快速 EV）"
+version = "1.0.0"
+description = "SWS Studio — 剪切波分裂人眼筛查工作台（Web 版；MFAST 生产链 + 快速 EV）"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "ljl" }]
@@ -14,16 +14,15 @@ dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
     "obspy>=1.4",
-    # 6.12.0 在 Python 3.10 下 QTableWidget 大量 item 时解释器退出崩溃（none_dealloc），
-    # 详见 README「已知限制」；升级前先跑 scripts/selfcheck.py 与 pytest。
-    "PySide6==6.9.2",
-    "pyqtgraph>=0.13,<0.15",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "matplotlib>=3.7",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
-    "pytest-qt>=4.4",
+    "httpx>=0.27",
 ]
 
 [project.scripts]
@@ -33,7 +32,7 @@ swsstudio = "swsstudio.app:main"
 include = ["swsstudio*"]
 
 [tool.setuptools.package-data]
-swsstudio = ["resources/*"]
+swsstudio = ["resources/*", "web/static/*", "web/static/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -73,10 +73,12 @@ def stable_key(station: str, basename: str) -> str:
 
 
 class ReviewStore:
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, check_same_thread: bool = True):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.path))
+        # check_same_thread=False：Web 版（FastAPI 线程池）与后台 job 线程共用同一个
+        # 连接；写操作由调用方的锁串行化（桌面版保持默认 True 不受影响）。
+        self.conn = sqlite3.connect(str(self.path), check_same_thread=check_same_thread)
         self.conn.row_factory = sqlite3.Row
         # 扫描入库是写多读少：WAL 降低写锁竞争，NORMAL 在 WAL 下仍能保证一致性
         try:
@@ -286,9 +288,20 @@ class ReviewStore:
         self.conn.commit()
 
     # ------------------------------------------------------------ 测量
-    def add_measurements(self, record_id: str, meas: Iterable[Measurement]) -> int:
+    def add_measurements(self, record_id: str, meas: Iterable[Measurement],
+                         *, skip_history: bool = False,
+                         skip_existing: bool = False) -> int:
+        """写入测量行。
+
+        ``skip_history``：跳过 ``mode == "history"`` 的行（Web 版每次回放历史都会
+        调到这里 ⇒ 不跳过会把判定库撑成 7000+ 行垃圾；桌面版历史上已写入的保留）。
+        ``skip_existing``：同一 (engine, variant, mode, window, band, φ, δt) 已存在则跳过
+        （EV 自动预览反复跑同一窗时不重复插入）。
+        """
         rows = []
         for m in meas:
+            if skip_history and m.mode == "history":
+                continue
             pre, post = (m.window if m.window else (None, None))
             band = m.band or (None, None)
             rows.append((
@@ -298,6 +311,17 @@ class ReviewStore:
                 json.dumps(m.quality or {}, ensure_ascii=False), m.note or "",
                 m.runtime_s, m.created_at or iso_now(),
             ))
+        if skip_existing and rows:
+            keep = []
+            for r in rows:
+                hit = self.conn.execute(
+                    "SELECT 1 FROM measurements WHERE record_id=? AND engine=? AND variant=? "
+                    "AND mode=? AND window_pre IS ? AND window_post IS ? AND band_lo IS ? "
+                    "AND band_hi IS ? AND phi_deg IS ? AND dt_s IS ? LIMIT 1",
+                    (r[0], r[1], r[2], r[3], r[8], r[9], r[10], r[11], r[5], r[6])).fetchone()
+                if hit is None:
+                    keep.append(r)
+            rows = keep
         self.conn.executemany(
             "INSERT INTO measurements(record_id,engine,variant,mode,status,phi_deg,dt_s,grade,"
             "window_pre,window_post,band_lo,band_hi,quality_json,note,runtime_s,created_at) "

@@ -1,60 +1,40 @@
-# SWS Studio — 常用任务入口
-#
-#   make run          启动 GUI（demo 数据）
-#   make run-real     启动 GUI（真实数据目录，读 AppConfig）
-#   make test         全部测试（core/engines/GUI/queue/标注/历史回放/交互/表格模型/检查模式，245 项）
-#   make selfcheck    离屏自检 + 截图到 docs/screenshots/
-#   make realcheck    真实数据 GUI 内 MFAST 验收（与历史 tsv 对比）
-#   make scan         真实目录扫描性能基准
-#   make queue-check  核验队列对接自检（主项目两张核验表能否全部对到）
-#   make clean        清理缓存
-
-PY   := .venv/bin/python
-PIP  := .venv/bin/pip
-
-.PHONY: all venv install run run-real test selfcheck realcheck scan queue-check screenshots clean distclean
-
-all: help
+# SWS Studio —— 常用入口（Web 版）
+.PHONY: help web web-lan build dev test test-fast scan install lint
 
 help:
-	@sed -n '2,13p' Makefile
+	@echo "make web       启动 Web 服务（仅本机 127.0.0.1:8765，自动开浏览器）"
+	@echo "make web-lan   启动 Web 服务并允许局域网访问（自动生成 token，看日志）"
+	@echo "make build     构建前端 → swsstudio/web/static/"
+	@echo "make dev       前端热更新（vite dev，代理到 :8765）"
+	@echo "make test      全量测试（含真实数据对拍）"
+	@echo "make test-fast 跳过慢测试"
+	@echo "make scan      只扫描工作区并打印统计"
 
-venv:
-	@if [ ! -x "$(PY)" ]; then \
-		echo ">> 创建 venv（继承系统站点包）"; \
-		/home/ljl/miniforge3/envs/swsbench/bin/python -m venv --system-site-packages .venv; \
-	fi
+web:
+	.venv/bin/python -m swsstudio web --dataset config
 
-install: venv
-	$(PIP) install -r requirements.txt
+web-lan:
+	.venv/bin/python -m swsstudio web --lan --port 8765 --dataset config
 
-run: venv
-	./run.sh
+build:
+	bash scripts/build_web.sh
 
-run-real: venv
-	./run.sh --dataset config
+dev:
+	cd frontend && pnpm run dev
 
-test: venv
-	$(PY) -m pytest -q
+test:
+	.venv/bin/python -m pytest -q
 
-selfcheck: venv
-	$(PY) scripts/selfcheck.py
+test-fast:
+	.venv/bin/python -m pytest -q -m "not slow"
 
-realcheck: venv
-	$(PY) scripts/realcheck.py
+scan:
+	.venv/bin/python -m swsstudio scan
 
-scan: venv
-	$(PY) scripts/scan_bench.py
+install:
+	.venv/bin/pip install -e ".[dev]"
+	bash scripts/build_web.sh
 
-queue-check: venv
-	$(PY) scripts/queue_check.py
-
-screenshots: selfcheck
-
-clean:
-	find . -name '__pycache__' -type d -prune -exec rm -rf {} +
-	rm -rf .pytest_cache build dist *.egg-info
-	rm -f docs/screenshots/.tmp/*.png 2>/dev/null || true
-
-distclean: clean
-	rm -rf .venv
+lint:
+	cd frontend && pnpm exec vue-tsc -b --noEmit
+	.venv/bin/python -m ruff check swsstudio tests scripts 2>/dev/null || true

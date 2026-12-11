@@ -1,0 +1,27 @@
+# SWS Studio Web — systemd user unit（XPS-8930 常开主机用）
+#
+# 安装：
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/sws-studio-web.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now sws-studio-web
+# 查看：systemctl --user status sws-studio-web ; journalctl --user -u sws-studio-web -f
+#
+# ⚠ 局域网访问必须带 token（首次启动时从日志里抄，或用 Environment 固定）：
+#   journalctl --user -u sws-studio-web | grep 访问令牌
+[Unit]
+Description=SWS Studio Web (剪切波分裂人眼筛查)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ljl/wkflow/sws_gui
+# 固定令牌（改成本人的随机串；不设则每次随机生成，从日志里取）
+# Environment=SWSSTUDIO_TOKEN=change-me
+Environment=SWSSTUDIO_DATASET=config
+ExecStart=/home/ljl/wkflow/sws_gui/.venv/bin/python -m swsstudio web --lan --port 8765 --no-browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

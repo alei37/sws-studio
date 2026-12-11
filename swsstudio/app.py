@@ -33,57 +33,13 @@ def _qt_app():
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="SWS Studio — 剪切波分裂人眼筛查")
-    parser.add_argument("--dataset", choices=["demo", "config"], default=None,
-                        help="不指定 = 用上次用的数据集（配置里记着）")
-    parser.add_argument("--screenshot", default=None, help="离屏截图输出路径（不进入事件循环）")
-    parser.add_argument("--quit-after", type=float, default=None,
-                        help="截图前等待秒数（等待后台测量完成）")
-    parser.add_argument("--log", default="INFO")
-    args = parser.parse_args(argv)
-
-    logging.basicConfig(level=getattr(logging, args.log.upper(), logging.INFO), format=LOG_FORMAT)
-    if args.screenshot:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-    from .ui.main_window import MainWindow
-
-    app = _qt_app()
-    win = MainWindow(dataset=args.dataset)
-    win.show()
-
-    if args.screenshot:
-        from PySide6.QtCore import QTimer
-
-        # 记录表就绪后选第一条，触发自动 EV 测量；等待若干秒后截图退出。
-        # 真实数据扫描要几十秒 ⇒ 轮询等待，不能只试一次。
-        def _pick_first() -> None:
-            if win.table.rowCount() > 0:
-                win.table.selectRow(0)
-                win.move_record(0)
-                return True
-            return False
-
-        def _poll() -> None:
-            if not _pick_first():
-                QTimer.singleShot(500, _poll)
-
-        QTimer.singleShot(300, _poll)
-
-        delay_ms = int((args.quit_after or 3.0) * 1000)
-
-        def _grab() -> None:
-            path = Path(args.screenshot)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            pm = win.grab()
-            pm.save(str(path))
-            logging.getLogger(__name__).info("截图已保存: %s (%d×%d)", path, pm.width(), pm.height())
-            app.quit()
-
-        QTimer.singleShot(max(600, delay_ms), _grab)
-        return app.exec()
-
-    return app.exec()
+    """旧入口兼容：全部转到 Web 版（桌面端已在 v1.0 下线）。"""
+    from .__main__ import main as cli_main
+    argv = list(argv or [])
+    if not argv or argv[0].startswith('-'):
+        argv = ['web'] + argv
+    print("提示：桌面版已下线，SWS Studio v1.0 起统一使用 Web 界面（swsstudio web）。")
+    return cli_main(argv)
 
 
 if __name__ == "__main__":

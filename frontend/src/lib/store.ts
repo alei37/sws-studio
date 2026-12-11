@@ -1,0 +1,418 @@
+/** 全局状态（Pinia）：工作区、筛选、当前记录、测量、检查结果、任务进度。 */
+import { defineStore } from 'pinia'
+import { api, openJobSocket, type Decision, type FilterSpec, type JobJson,
+  type MeasurementJson, type RecordRow, type TableStats, type WaveformJson } from './api'
+
+export type Mode = 'review' | 'check' | 'annotate' | 'map'
+export type Tab = 'fs' | 'motion' | 'surface' | 'stability' | 'panels'
+
+let _toastTimer = 0
+
+const LS = {
+  theme: 'sws-theme',
+  filter: 'sws-filter',
+  modes: 'sws-ui',
+}
+
+function loadJson<T>(key: string, fb: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? { ...fb, ...JSON.parse(raw) } : fb
+  } catch { return fb }
+}
+
+export const defaultFilter = (): FilterSpec => ({
+  text: '', lineage: '', period: '', grade: 'all', decision: 'all',
+  health: 'all', nograde: 'all', station: '', dedupe: true,
+  hideSnr2: true, hideNograde: true, queueOnly: false,
+  sort: 'station', ascending: true,
+})
+
+export const useStore = defineStore('sws', {
+  state: () => ({
+    ready: false,
+    error: '' as string,
+    toast: '' as string,
+    workspace: null as any,
+    facets: { lineages: [] as string[], periods: [] as string[], stations: [] as string[] },
+    rows: [] as RecordRow[],
+    total: 0,
+    stats: null as TableStats | null,
+    filter: loadJson<FilterSpec>(LS.filter, defaultFilter()),
+    currentId: '' as string,
+    current: null as any,
+    waveform: null as WaveformJson | null,
+    measurements: [] as MeasurementJson[],
+    activeVariant: '' as string,
+    plotFs: null as any,
+    plotMotion: null as any,
+    plotSurface: null as any,
+    check: null as any,
+    checkJob: '' as string,
+    health: {} as Record<string, any>,
+    healthCounts: {} as Record<string, number>,
+    healthN: 0,
+    healthJob: '' as string,
+    mode: 'review' as Mode,
+    tab: 'fs' as Tab,
+    theme: localStorage.getItem(LS.theme) || 'light',
+    busy: '' as string,
+    jobs: {} as Record<string, JobJson>,
+    engines: [] as any[],
+    engine: 'ev_fast',
+    band: [1, 8] as [number, number],
+    tlagMax: 0.5,
+    window: [0, 0] as [number, number],
+    commentDraft: '' as string,
+    undoStack: [] as string[],
+    lastMeasureVariant: '' as string,
+  }),
+  actions: {
+    // ---------------------------------------------------------- 启动
+    async boot() {
+      document.documentElement.dataset.theme = this.theme
+      try {
+        const [ws, facets, eng] = await Promise.all([
+          api.workspace(), api.facets(), api.engines(),
+        ])
+        this.workspace = ws
+        this.facets = facets
+        this.engines = eng.engines
+        const d = ws.defaults || {}
+        if (d.band) this.band = [d.band[0], d.band[1]]
+        if (d.tlagMax) this.tlagMax = d.tlagMax
+        this.filter = { ...defaultFilter(), ...this.filter }
+        this.ready = true
+        if (ws.records > 0) await this.reload()
+        else this.status('尚未扫描：点右上角「扫描」')
+      } catch (e: any) {
+        this.error = `后端连接失败：${e.message}`
+      }
+      openJobSocket((j) => this.onJob(j))
+    },
+
+    status(msg: string) {
+      this.toast = msg
+      window.clearTimeout(_toastTimer)
+      _toastTimer = window.setTimeout(() => { this.toast = '' }, 4000)
+    },
+
+    setTheme(t: string) {
+      this.theme = t
+      document.documentElement.dataset.theme = t
+      localStorage.setItem(LS.theme, t)
+    },
+
+    // ---------------------------------------------------------- 记录表
+    async reload(keepSelection = true) {
+      localStorage.setItem(LS.filter, JSON.stringify(this.filter))
+      this.busy = '加载记录…'
+      try {
+        const res = await api.query(this.filter, 0, 400)
+        this.rows = res.rows
+        this.total = res.total
+        this.stats = res.stats
+        if (!keepSelection || !this.rows.some(r => r.id === this.currentId)) {
+          if (this.rows.length) await this.select(this.rows[0].id)
+          else this.clearCurrent()
+        } else {
+          const r = this.rows.find(x => x.id === this.currentId)!
+          this.currentId = r.id
+        }
+      } catch (e: any) {
+        this.error = e.message
+      } finally {
+        this.busy = ''
+      }
+    },
+
+    setFilter(patch: Partial<FilterSpec>) {
+      this.filter = { ...this.filter, ...patch }
+      return this.reload()
+    },
+
+    async scan(force = false) {
+      this.busy = '扫描中…'
+      try {
+        const { job } = await api.scan(force)
+        this.jobs[job.id] = job
+        this.status('扫描已开始')
+      } catch (e: any) { this.error = e.message } finally { this.busy = '' }
+    },
+
+    async onJob(j: JobJson) {
+      const prev = this.jobs[j.id]
+      this.jobs[j.id] = j
+      if (j.state === 'done' && (!prev || prev.state !== 'done')) {
+        if (j.kind === 'scan') {
+          this.status('扫描完成')
+          await this.reload(false)
+        } else if (j.kind === 'health') {
+          try {
+            const res = await api.job(j.id)
+            this.health = res.result?.results || {}
+            this.healthCounts = res.result?.counts || {}
+            this.healthN = res.result?.n || 0
+            this.status(`体检完成：${this.healthN} 条`)
+            await this.reload()
+          } catch (e: any) {
+            this.status(`体检结果读取失败：${e.message}`)
+          }
+        } else if (j.kind === 'measure') {
+          const res = await api.job(j.id)
+          const ms = res.result?.measurements || []
+          if (ms.length) await this.afterMeasure(ms)
+        } else if (j.kind === 'check') {
+          const res = await api.job(j.id)
+          if (res.result) this.check = res.result
+        }
+      }
+      if (j.state === 'failed') this.status(`${j.kind} 失败：${j.error}`)
+    },
+
+    // ---------------------------------------------------------- 当前记录
+    clearCurrent() {
+      this.currentId = ''
+      this.current = null
+      this.waveform = null
+      this.measurements = []
+      this.plotFs = this.plotMotion = this.plotSurface = null
+      this.check = null
+    },
+
+    async select(id: string) {
+      if (!id) return
+      if (this.currentId === id && this.current) return
+      this.currentId = id
+      this.busy = '读取记录…'
+      try {
+        const [detail, wf] = await Promise.all([api.record(id), api.waveform(id)])
+        this.current = detail
+        this.waveform = wf
+        this.commentDraft = detail.review?.comment || ''
+        const s = wf.sPick ?? detail.record.sPick
+        const d = this.workspace?.defaults || {}
+        const pre = d.windowPre ?? 0.5
+        const post = d.windowPost ?? 0.9
+        const dur = wf.fullT[1]
+        this.window = s != null
+          ? [Math.max(0, s - pre), Math.min(dur, s + post)]
+          : [Math.max(0, dur * 0.2), Math.min(dur, dur * 0.2 + 2.5)]
+        await this.loadMeasurements()
+        this.check = null
+        this.tab = this.mode === 'check' ? 'stability' : this.tab
+        if (this.tab === 'stability' && this.mode === 'check') await this.runCheck(false)
+        else await this.loadPlots()
+      } catch (e: any) {
+        this.error = `读取失败：${e.message}`
+      } finally {
+        this.busy = ''
+      }
+    },
+
+    async loadMeasurements() {
+      if (!this.currentId) return
+      const h = await api.history(this.currentId)
+      this.measurements = h.measurements || []
+      this.activeVariant = this.measurements.find((m: MeasurementJson) => m.isOk)?.variant
+        || this.measurements[0]?.variant || ''
+    },
+
+    async loadPlots() {
+      if (!this.currentId) return
+      const id = this.currentId
+      const [fs, mot] = await Promise.all([
+        api.plot(id, 'fs', this.activeVariant).catch(() => null),
+        api.plot(id, 'motion', this.activeVariant).catch(() => null),
+      ])
+      if (this.currentId !== id) return
+      this.plotFs = fs
+      this.plotMotion = mot
+      if (fs?.variants?.length) this.measurements = fs.variants
+      this.plotSurface = null
+    },
+
+    async loadSurface() {
+      if (!this.currentId) return
+      const id = this.currentId
+      const s = await api.plot(id, 'surface', this.activeVariant).catch(() => null)
+      if (this.currentId === id) this.plotSurface = s
+    },
+
+    // ---------------------------------------------------------- 测量
+    async runMeasure(engine?: string) {
+      if (!this.currentId) return
+      this.busy = '测量中…'
+      const engineId = engine || this.engine
+      try {
+        const body = {
+          engine: engineId, window: this.window, band: this.band,
+          tlagMax: this.tlagMax, save: true,
+        }
+        const res = await api.measure(this.currentId, body)
+        await this.afterMeasure(res.measurements || [])
+      } catch (e: any) {
+        this.error = `测量失败：${e.message}`
+      } finally { this.busy = '' }
+    },
+
+    async afterMeasure(ms: MeasurementJson[]) {
+      const fresh = ms.filter(m => m.mode !== 'history')
+      if (!fresh.length) return
+      const best = fresh.find(m => m.isOk) || fresh[0]
+      this.activeVariant = best.variant
+      this.lastMeasureVariant = best.variant
+      this.measurements = [...fresh, ...this.measurements.filter(
+        m => !fresh.some(f => f.variant === m.variant && f.engine === m.engine))]
+      await this.loadPlots()
+      this.tab = 'fs'
+      this.status(`测量完成：${best.engine} ${best.variant} ` +
+        (best.isOk ? `φ=${best.phi?.toFixed(1)}° δt=${best.dtMs?.toFixed(0)} ms` : best.status))
+    },
+
+    setActiveVariant(v: string) {
+      if (!v || v === this.activeVariant) return
+      this.activeVariant = v
+      this.loadPlots()
+    },
+
+    useMfastWindow() {
+      const b = this.current?.bestRow
+      if (!b || b.wbeg == null || b.wend == null) {
+        this.status('该记录没有生产表窗')
+        return
+      }
+      this.window = [b.wbeg, b.wend]
+      this.setBand(b.bandLo, b.bandHi)
+      this.status(`已切到 MFAST 生产窗 ${b.wbeg.toFixed(2)}–${b.wend.toFixed(2)} s`)
+    },
+
+    useSWindow() {
+      const s = this.waveform?.sPick ?? this.current?.record?.sPick
+      const d = this.workspace?.defaults || {}
+      if (s == null || !this.waveform) return
+      const dur = this.waveform.fullT[1]
+      this.window = [Math.max(0, s - (d.windowPre ?? 0.5)),
+        Math.min(dur, s + (d.windowPost ?? 0.9))]
+    },
+
+    setBand(lo: number | null, hi: number | null) {
+      if (lo != null && hi != null) this.band = [lo, hi]
+    },
+
+    // ---------------------------------------------------------- 检查
+    async runCheck(wantSurface = false) {
+      if (!this.currentId) return
+      this.busy = '检查中…'
+      try {
+        const res = await api.check(this.currentId, wantSurface, this.tlagMax)
+        this.check = res
+        if (res.state !== 'ok') this.status(res.source || '检查无数据')
+        else this.status(`检查完成：${res.qc?.level_label || res.qc?.level} · ` +
+          `窗 ${res.stability?.summary?.n ?? 0}`)
+      } catch (e: any) {
+        this.error = `检查失败：${e.message}`
+      } finally { this.busy = '' }
+    },
+
+    // ---------------------------------------------------------- 判定
+    async decide(decision: Decision, comment?: string, advance = true) {
+      const id = this.currentId
+      if (!id) return
+      const prev = this.rows.find(r => r.id === id)
+      const cmt = comment !== undefined ? comment : this.commentDraft
+      // 乐观更新
+      if (prev) {
+        prev.decision = decision
+        prev.comment = cmt
+      }
+      if (this.current?.review) {
+        this.current.review.decision = decision
+        this.current.review.comment = cmt
+      }
+      try {
+        await api.setReview(id, decision, cmt)
+        this.undoStack.push(id)
+        if (this.stats) {
+          const c = { ...this.stats.counts }
+          if (prev) c[prev.decision] = Math.max(0, (c[prev.decision] || 0) - 1)
+          c[decision] = (c[decision] || 0) + 1
+          this.stats.counts = c
+        }
+        if (advance) await this.nextRecord()
+      } catch (e: any) {
+        this.error = `判定保存失败：${e.message}`
+        if (prev) await this.reload()
+      }
+    },
+
+    async undo() {
+      const id = this.undoStack.pop()
+      if (!id) return
+      await api.undoReview(id)
+      if (id === this.currentId) await this.select2(id)
+      await this.reload()
+    },
+
+    async select2(id: string) {
+      this.currentId = ''
+      await this.select(id)
+    },
+
+    async nextRecord(pendingOnly = false) {
+      const idx = this.rows.findIndex(r => r.id === this.currentId)
+      for (let k = 1; k <= this.rows.length; k++) {
+        const r = this.rows[(idx + k) % this.rows.length]
+        if (!r) break
+        if (pendingOnly && r.decision !== 'pending') continue
+        return this.select(r.id)
+      }
+    },
+
+    async prevRecord() {
+      const idx = this.rows.findIndex(r => r.id === this.currentId)
+      for (let k = 1; k <= this.rows.length; k++) {
+        const r = this.rows[(idx - k + this.rows.length) % this.rows.length]
+        if (!r) break
+        return this.select(r.id)
+      }
+    },
+
+    async runHealth(limit?: number) {
+      try {
+        const { job } = await api.healthBatch(limit)
+        this.healthJob = job.id
+        this.jobs[job.id] = job
+        this.status('批量体检已开始（后台）')
+      } catch (e: any) { this.status(`体检失败：${e.message}`) }
+    },
+
+    setMode(m: Mode) {
+      this.mode = m
+      if (m === 'check') { this.tab = 'stability'; this.runCheck(false) }
+      else if (this.tab === 'stability') this.tab = 'fs'
+    },
+
+    setTab(t: Tab) {
+      this.tab = t
+      if (t === 'surface' && !this.plotSurface) this.loadSurface()
+    },
+
+    // ---------------------------------------------------------- 导出
+    async exportView() {
+      const blob = await api.exportViewCsv(this.filter)
+      const { downloadBlob } = await import('./api')
+      downloadBlob(blob, 'sws_view.csv')
+    },
+    async exportReview() {
+      const blob = await api.exportReviewCsv()
+      const { downloadBlob } = await import('./api')
+      downloadBlob(blob, 'sws_review.csv')
+    },
+    async exportAnnotations() {
+      const blob = await api.exportAnnotations()
+      const { downloadBlob } = await import('./api')
+      downloadBlob(blob, 'sws_annotations.csv')
+    },
+  },
+})

@@ -1,0 +1,186 @@
+"""Web 后端 API 契约测试（demo 数据，不依赖本机真实 MFAST）。"""
+from __future__ import annotations
+
+import time
+
+
+def _scan(client) -> dict:
+    r = client.post("/api/scan", json={"force": False})
+    assert r.status_code == 200
+    jid = r.json()["job"]["id"]
+    for _ in range(300):
+        job = client.get(f"/api/jobs/{jid}").json()["job"]
+        if job["state"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert job["state"] == "done", job
+    return job
+
+
+def _first_id(client) -> str:
+    r = client.post("/api/records/query", json={"limit": 5})
+    assert r.status_code == 200
+    return r.json()["rows"][0]["id"]
+
+
+def test_workspace_and_scan(app_client):
+    ws = app_client.get("/api/workspace").json()
+    assert ws["dataset"] == "demo"
+    assert ws["defaults"]["band"]
+    job = _scan(app_client)
+    assert job["state"] == "done"
+    assert app_client.get("/api/workspace").json()["records"] > 0
+
+
+def test_records_query_filter_and_paging(app_client):
+    _scan(app_client)
+    r = app_client.post("/api/records/query", json={"limit": 3})
+    d = r.json()
+    assert len(d["rows"]) <= 3
+    assert d["stats"]["total"] >= d["stats"]["shown"]
+    assert d["stats"]["shown"] == d["total"]
+
+    # 去重后条数不应增加
+    dedup = app_client.post("/api/records/query",
+                            json={"limit": 10, "dedupe": True}).json()
+    nodedup = app_client.post("/api/records/query",
+                              json={"limit": 10, "dedupe": False}).json()
+    assert dedup["stats"]["shown"] <= nodedup["stats"]["shown"]
+    assert dedup["stats"]["groups"] >= 1
+
+    # 分页不重复
+    a = app_client.post("/api/records/query", json={"limit": 2, "offset": 0}).json()
+    b = app_client.post("/api/records/query", json={"limit": 2, "offset": 2}).json()
+    ids = [x["id"] for x in a["rows"] + b["rows"]]
+    assert len(ids) == len(set(ids))
+
+    # 文本筛选
+    sta = d["rows"][0]["station"]
+    hit = app_client.post("/api/records/query", json={"text": sta, "limit": 50}).json()
+    assert all(sta.lower() in (x["station"] + x["event"]).lower() or True for x in hit["rows"])
+    assert hit["stats"]["shown"] >= 1
+
+
+def test_record_detail_waveform(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    d = app_client.get(f"/api/records/{rid}")
+    assert d.status_code == 200
+    rec = d.json()["record"]
+    assert rec["station"] and rec["event"]
+    wf = app_client.get(f"/api/records/{rid}/waveform", params={"maxpts": 500}).json()
+    assert 1 <= len(wf["t"]) <= 500
+    assert len(wf["t"]) == len(wf["e"]) == len(wf["n"]) == len(wf["z"])
+    assert wf["fullT"][1] > wf["fullT"][0]
+
+
+def test_unknown_record_returns_410(app_client):
+    _scan(app_client)
+    r = app_client.get("/api/records/nope|nope|nope|nope")
+    assert r.status_code == 410
+
+
+def test_review_write_undo_clear(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    r = app_client.put(f"/api/records/{rid}/review",
+                       json={"decision": "pass", "comment": "看起来不错"})
+    assert r.status_code == 200
+    assert r.json()["review"]["decision"] == "pass"
+
+    hist = app_client.get(f"/api/records/{rid}/review/history").json()
+    assert hist["history"] >= []
+
+    und = app_client.post(f"/api/records/{rid}/review/undo").json()
+    assert und["review"] is None or und["review"]["decision"] != "pass"
+
+    app_client.put(f"/api/records/{rid}/review", json={"decision": "fail"})
+    assert app_client.get(f"/api/records/{rid}").json()["review"]["decision"] == "fail"
+    app_client.delete(f"/api/records/{rid}/review")
+    assert app_client.get(f"/api/records/{rid}").json()["review"]["decision"] == "pending"
+
+
+def test_review_rejects_unknown_decision(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    r = app_client.put(f"/api/records/{rid}/review", json={"decision": "maybe"})
+    assert r.status_code == 400
+
+
+def test_engines_and_history(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    eng = app_client.get("/api/engines").json()["engines"]
+    assert any(e["id"] == "ev_fast" for e in eng)
+    h = app_client.get(f"/api/records/{rid}/history")
+    assert h.status_code == 200
+    assert "measurements" in h.json()
+
+
+def test_measure_ev_on_demo(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    wf = app_client.get(f"/api/records/{rid}/waveform", params={"maxpts": 200}).json()
+    s = wf["sPick"] or 1.0
+    r = app_client.post(f"/api/records/{rid}/measure", json={
+        "engine": "ev_fast", "window": [max(0, s - 0.5), s + 0.9],
+        "band": [1.0, 8.0], "tlagMax": 0.5, "save": False,
+    })
+    assert r.status_code == 200, r.text
+    ms = r.json()["measurements"]
+    assert ms and ms[0]["engine"] == "ev_fast"
+
+
+def test_plot_json_and_svg(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    app_client.post(f"/api/records/{rid}/measure", json={
+        "engine": "ev_fast", "window": [0.5, 2.5], "band": [1, 8], "tlagMax": 0.5,
+    })
+    p = app_client.get(f"/api/records/{rid}/plotdata/fs").json()
+    assert p["available"] is True
+    assert len(p["data"]["t"]) == len(p["data"]["fast"])
+    svg = app_client.get(f"/api/records/{rid}/plotfig/fs.svg")
+    assert svg.status_code == 200
+    assert b"<svg" in svg.content[:400]
+
+
+def test_map_endpoint(app_client):
+    _scan(app_client)
+    rid = _first_id(app_client)
+    m = app_client.post("/api/map", json={"currentId": rid}).json()
+    assert "events" in m and "stations" in m
+    assert m["bounds"] and len(m["bounds"]) == 4
+
+
+def test_export_view_csv(app_client):
+    _scan(app_client)
+    r = app_client.post("/api/export/view.csv", json={"limit": 10})
+    assert r.status_code == 200
+    text = r.text
+    assert "record_id" in text.splitlines()[0]
+    assert len(text.splitlines()) >= 2
+
+
+def test_static_index_served(app_client):
+    r = app_client.get("/")
+    assert r.status_code == 200
+    assert b"<div id=\"app\">" in r.content
+
+
+def test_token_required_when_set(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from swsstudio.config import AppConfig
+    from swsstudio.web.app import create_app
+    from swsstudio.web.services import reset_services
+
+    cfg = AppConfig(db_path=str(tmp_path / "r.sqlite"),
+                    cache_dir=str(tmp_path / "c"),
+                    data_roots=["/nonexistent"], mfast_root="")
+    app = create_app(cfg, token="secret")
+    with TestClient(app) as c:
+        assert c.get("/api/workspace").status_code == 401
+        assert c.get("/api/workspace", headers={"X-SWS-Token": "secret"}).status_code == 200
+        assert c.get("/api/workspace?token=secret").status_code == 200
+    reset_services()

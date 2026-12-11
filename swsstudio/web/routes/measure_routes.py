@@ -1,0 +1,108 @@
+"""测量：内核清单 / 启动测量 / 轮询结果 / 历史回放。"""
+from __future__ import annotations
+
+import threading
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from ..measure_service import (engine_listing, history_measurements,
+                               history_summary, persisted_measurements,
+                               run_engine, save_measurements)
+from ..serialize import measurement
+from .deps import record_of, svc_of
+
+router = APIRouter(tags=["measure"])
+
+
+#: 正在跑的内核测量（key = job id）→ cancel Event
+_RUNNING: dict[str, threading.Event] = {}
+
+
+class MeasureReq(BaseModel):
+    engine: str = "ev_fast"
+    window: tuple[float, float]
+    band: tuple[float, float] = (1.0, 8.0)
+    tlagMax: float = 0.5
+    options: dict = Field(default_factory=dict)
+    save: bool = True
+
+
+@router.get("/engines")
+def engines(request: Request):
+    return {"engines": engine_listing(svc_of(request))}
+
+
+def saved_measurements(svc, record_id: str) -> list[dict]:
+    return persisted_measurements(svc, record_id)
+
+
+@router.get("/records/{record_id}/history")
+def history(request: Request, record_id: str):
+    """历史 MFAST 回放（读盘 .res，不重跑）。"""
+    svc = svc_of(request)
+    rec = record_of(request, record_id)
+    wf = svc.waveform(rec)
+    rows = history_measurements(svc, rec, wf)
+    if rows:
+        svc.remember_measurements(rec.id, rows)
+    return {
+        "measurements": [measurement(m) for m in rows],
+        "summary": history_summary(svc, rec),
+        "saved": saved_measurements(svc, record_id),
+    }
+
+
+@router.post("/records/{record_id}/measure")
+def measure(request: Request, record_id: str, body: MeasureReq):
+    """同步跑一次 EV（快核 < 1 s）；MFAST 内核用 ``/measure/job``。"""
+    svc = svc_of(request)
+    rec = record_of(request, record_id)
+    rows, err = run_engine(svc, rec, body.engine, window=body.window, band=body.band,
+                           tlag_max=body.tlagMax, options=body.options)
+    if err:
+        raise HTTPException(422, detail=err)
+    _merge(svc, rec, rows)
+    if body.save and rows:
+        save_measurements(svc, rec.id, rows)
+    return {"measurements": [measurement(m) for m in rows]}
+
+
+@router.post("/records/{record_id}/measure/job")
+def measure_job(request: Request, record_id: str, body: MeasureReq):
+    """后台跑测量（MFAST 可能几秒）；返回 job id，进度走 /api/jobs/{id}。"""
+    svc = svc_of(request)
+    rec = record_of(request, record_id)
+    ev = threading.Event()
+
+    def work(job):
+        def report(frac, msg):
+            svc._update_job(job, frac, msg)
+        rows, err = run_engine(svc, rec, body.engine, window=body.window, band=body.band,
+                               tlag_max=body.tlagMax, options=body.options,
+                               cancel=ev, report=report)
+        if err == "cancelled":
+            return {"cancelled": True, "measurements": []}
+        if err:
+            raise RuntimeError(err)
+        _merge(svc, rec, rows)
+        if body.save and rows:
+            save_measurements(svc, rec.id, rows)
+        return {"measurements": [measurement(m) for m in rows]}
+
+    job = svc.run_job("measure", work)
+    _RUNNING[job.id] = ev
+    return {"job": job.to_dict()}
+
+
+@router.get("/records/{record_id}/saved-measurements")
+def saved(request: Request, record_id: str):
+    svc = svc_of(request)
+    record_of(request, record_id)
+    return {"measurements": saved_measurements(svc, record_id)}
+
+
+def _merge(svc, rec, rows: list) -> None:
+    """把新测量并入该记录的内存列表（保留历史行）。"""
+    cur = [m for m in svc.measurements_for(rec.id) if m.mode == "history"]
+    svc.remember_measurements(rec.id, list(rows) + cur)

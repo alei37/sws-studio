@@ -1,0 +1,183 @@
+"""FastAPI 应用：路由 + 静态前端 + WebSocket 任务进度。
+
+启动：
+    swsstudio web [--host 127.0.0.1] [--port 8765] [--lan] [--token TOKEN] [--dataset config]
+
+安全：默认只绑 127.0.0.1；``--lan``/``--host 0.0.0.0`` 时必须提供 token，
+     请求头 ``X-SWS-Token`` 或查询参数 ``?token=`` 二者其一。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+from pathlib import Path
+
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from ..config import AppConfig
+from .services import get_service, reset_services
+
+LOG = logging.getLogger("swsstudio.web")
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+class WebState:
+    """应用级状态：配置 + 服务 + token。"""
+
+    def __init__(self, cfg: AppConfig, *, token: str | None = None,
+                 dataset: str | None = None):
+        if dataset:
+            cfg.last_dataset = dataset
+        self.cfg = cfg
+        self.token = token or ""
+        self.svc = get_service(cfg)
+
+
+def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
+               dataset: str | None = None) -> FastAPI:
+    cfg = cfg or AppConfig.load()
+    state = WebState(cfg, token=token, dataset=dataset)
+
+    app = FastAPI(title="SWS Studio", version="1.0.0",
+                  docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app.state.sws = state
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    # ---------------------------------------------------------- 鉴权
+    @app.middleware("http")
+    async def _auth(request: Request, call_next):
+        tok = app.state.sws.token
+        if tok and not request.url.path.startswith(("/assets", "/favicon")):
+            given = request.headers.get("x-sws-token") or request.query_params.get("token")
+            if given != tok:
+                return JSONResponse({"detail": "token 无效"}, status_code=401)
+        return await call_next(request)
+
+    from .routes import (check_routes, export_routes, map_routes, measure_routes,
+                         plot_routes, record_routes, review_routes, workspace_routes)
+
+    for r in (workspace_routes.router, record_routes.router, plot_routes.router,
+              measure_routes.router, check_routes.router, review_routes.router,
+              map_routes.router, export_routes.router):
+        app.include_router(r, prefix="/api")
+
+    @app.get("/api/health")
+    def health():
+        svc = app.state.sws.svc
+        return {"ok": True, "version": app.version,
+                "records": len(svc.records), "dataset": svc.dataset_label()}
+
+    # ---------------------------------------------------------- WebSocket 任务
+    @app.websocket("/ws/jobs")
+    async def ws_jobs(ws: WebSocket):
+        import asyncio
+
+        tok = app.state.sws.token
+        if tok:
+            given = ws.headers.get("x-sws-token") or ws.query_params.get("token")
+            if given != tok:              # ⚠ 必须先 accept 再 close，否则握手期就 403
+                await ws.close(code=4401)
+                return
+        await ws.accept()
+        loop = asyncio.get_running_loop()
+        svc = app.state.sws.svc
+
+        def listener(payload: dict) -> None:
+            try:
+                asyncio.run_coroutine_threadsafe(ws.send_json(payload), loop)
+            except Exception:  # noqa: BLE001
+                pass
+
+        svc.add_job_listener(listener)
+        try:
+            while True:
+                msg = await ws.receive_text()
+                if msg == "ping":
+                    await ws.send_json({"type": "pong"})
+        except Exception:  # noqa: BLE001 - 客户端断开
+            pass
+        finally:
+            svc.remove_job_listener(listener)
+
+    # ---------------------------------------------------------- 静态前端
+    if (STATIC_DIR / "index.html").is_file():
+        app.mount("/assets", StaticFiles(directory=str(STATIC_DIR / "assets")), name="assets")
+
+        @app.get("/")
+        def index():
+            return FileResponse(str(STATIC_DIR / "index.html"))
+
+        @app.get("/{path:path}")
+        def spa(path: str):
+            f = STATIC_DIR / path
+            if f.is_file():
+                return FileResponse(str(f))
+            return FileResponse(str(STATIC_DIR / "index.html"))
+    else:
+        @app.get("/")
+        def index_missing():
+            return JSONResponse(
+                {"detail": "前端未构建：运行 scripts/build_web.sh（或 pnpm -C frontend build）"},
+                status_code=503)
+    return app
+
+
+def make_token() -> str:
+    return secrets.token_urlsafe(18)
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8765, *, lan: bool = False,
+               token: str | None = None, dataset: str | None = None,
+               open_browser: bool = True) -> None:
+    """启动 uvicorn（阻塞）。``lan=True`` 绑定 0.0.0.0 并强制 token。"""
+    import socket
+
+    import uvicorn
+
+    if lan:
+        host = "0.0.0.0"
+    exposed = host not in ("127.0.0.1", "localhost")
+    if token is None:
+        token = os.environ.get("SWSSTUDIO_TOKEN") or (make_token() if exposed else "")
+    if dataset is None:
+        dataset = os.environ.get("SWSSTUDIO_DATASET") or None
+    if exposed and not token:
+        raise SystemExit("绑定非本机地址必须提供 token（--token 或 SWSSTUDIO_TOKEN）")
+
+    app = create_app(dataset=dataset, token=token)
+    cfg = app.state.sws.cfg
+    urls = [f"http://127.0.0.1:{port}"]
+    if exposed:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if not ip.startswith("127."):
+                    urls.append(f"http://{ip}:{port}")
+        except OSError:
+            pass
+    print("=" * 72)
+    print("SWS Studio Web")
+    for u in urls:
+        print(f"  本机/局域网访问：{u}" + (f"?token={token}" if token else ""))
+    print(f"  数据根：{cfg.data_roots}  |  MFAST：{cfg.mfast_root}")
+    print(f"  判定库：{cfg.db_path}")
+    if token:
+        print(f"  访问令牌：{token}（请求头 X-SWS-Token 或 ?token=）")
+    print("=" * 72)
+    if open_browser and not exposed:
+        try:
+            import threading
+            import webbrowser
+            url = urls[0]
+            threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        uvicorn.run(app, host=host, port=int(port), log_level="info", access_log=False)
+    finally:
+        reset_services()
