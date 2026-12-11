@@ -319,3 +319,24 @@ def test_health_snapshot_roundtrip(app_client):
     svc.save_health_snapshot()
     svc.health = {}
     assert svc.load_health_snapshot() is False
+
+
+def test_annotation_roundtrip(app_client):
+    """人眼标注：保存后能读回（标注模式此前只有按钮、没有 UI —— 见 v1.10）。"""
+    _scan(app_client)
+    import urllib.parse as up
+    q = up.quote(_first_id(app_client), safe='')
+    body = {"qualityLabel": "weak", "splitConfidence": 2, "note": "单测标注",
+            "winStart": 1.0, "winEnd": 2.5, "decision": "ok"}
+    r = app_client.post(f"/api/records/{q}/annotation", json=body)
+    assert r.status_code == 200, r.text
+    saved = r.json()["annotation"]
+    assert saved["qualityLabel"] == "weak"
+    assert saved["splitConfidence"] == 2
+    got = app_client.get(f"/api/records/{q}/annotation").json()["annotation"]
+    assert got["note"] == "单测标注"
+    assert got["winStart"] == 1.0 and got["winEnd"] == 2.5
+    # 追加式：再存一次应新增一条历史，而不是覆盖
+    r2 = app_client.post(f"/api/records/{q}/annotation", json={**body, "qualityLabel": "good"})
+    assert r2.status_code == 200
+    assert r2.json()["annotation"]["qualityLabel"] == "good"

@@ -84,6 +84,11 @@ export const useStore = defineStore('sws', {
     checkJob: '' as string,
     /** record_id → 精简体检结果（level/标签/窗数/偏离/原因） */
     health: {} as Record<string, HealthJson>,
+    // 人眼标注（标注模式）：quality_label / split_confidence / 备注
+    annotation: null as any,
+    annoQuality: '' as string,
+    annoConfidence: null as number | null,
+    annoNote: '' as string,
     healthCounts: {} as Record<string, number>,
     healthN: 0,
     healthJob: '' as string,
@@ -314,6 +319,11 @@ export const useStore = defineStore('sws', {
         if (b.plot?.variants?.length) this.measurements = b.plot.variants
 
         this.check = null
+        this.annotation = null
+        this.annoQuality = ''
+        this.annoConfidence = null
+        this.annoNote = ''
+        if (this.mode === 'annotate') this.loadAnnotation()
         this.tab = this.mode === 'check' ? 'stability' : this.tab
         if (this.tab === 'stability' && this.mode === 'check') await this.runCheck(false)
         else await this.ensurePlot(this.tab)
@@ -335,6 +345,46 @@ export const useStore = defineStore('sws', {
         || this.measurements[0]?.variant || ''
       this.lastMeasure = null
     },
+
+    /** 读入该记录已有的人眼标注（标注模式用）。 */
+    async loadAnnotation() {
+      const id = this.currentId
+      if (!id) return
+      const gen = _gen
+      try {
+        const r = await api.annotation(id)
+        if (gen !== _gen || id !== this.currentId) return
+        this.annotation = r.annotation || null
+        this.annoQuality = r.annotation?.qualityLabel || ''
+        this.annoConfidence = r.annotation?.splitConfidence ?? null
+        this.annoNote = r.annotation?.note || ''
+      } catch (e: any) {
+        if (gen === _gen) this.error = `读标注失败：${e.message}`
+      }
+    },
+
+    /** 保存人眼标注（追加式，不覆盖历史）。 */
+    async saveAnnotation() {
+      const id = this.currentId
+      if (!id) return
+      try {
+        const r = await api.saveAnnotation(id, {
+          tFast: null, tSlow: null,
+          winStart: this.window[0], winEnd: this.window[1],
+          decision: 'ok',
+          qualityLabel: this.annoQuality,
+          splitConfidence: this.annoConfidence,
+          note: this.annoNote,
+        })
+        this.annotation = r.annotation || null
+        this.status('标注已保存')
+      } catch (e: any) {
+        this.error = `保存标注失败：${e.message}`
+      }
+    },
+
+    setAnnoQuality(q: string) { this.annoQuality = this.annoQuality === q ? '' : q },
+    setAnnoConfidence(n: number) { this.annoConfidence = this.annoConfidence === n ? null : n },
 
     /** 按需加载某张图（同一记录已加载过就不重复请求）。 */
     async ensurePlot(tab: string, force = false) {
@@ -609,6 +659,7 @@ export const useStore = defineStore('sws', {
       } else if (prev === 'check' && this.tab === 'stability') {
         this.tab = 'fs'
       }
+      if (m === 'annotate') this.loadAnnotation()
     },
 
     setTab(t: Tab) {

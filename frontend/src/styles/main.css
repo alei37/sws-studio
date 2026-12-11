@@ -225,6 +225,11 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
 .hl.bad { background: var(--bad-soft); color: var(--bad); }
 .hl.no_data, .hl.no_prod { background: var(--panel-2); color: var(--dim); }
 
+.field-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.field-row > .dim { width: 52px; flex: none; font-size: 11px; }
+.qgrid { display: flex; gap: 4px; flex-wrap: wrap; }
+.qgrid .btn { padding: 2px 8px; font-size: 11px; }
+
 .mtable.checks { margin-top: 6px; }
 .mtable.checks th { font-weight: 500; color: var(--dim); white-space: nowrap; width: 50%; }
 .mtable.checks td { text-align: right; font-variant-numeric: tabular-nums; }

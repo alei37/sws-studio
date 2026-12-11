@@ -309,6 +309,35 @@
           <div v-else class="dim" style="font-size:12px">还没测（空格 / 松手自动测）</div>
         </div>
 
+        <div class="sect" v-if="store.mode === 'annotate'">
+          <h4>人眼标注 <span class="dim" v-if="store.annotation">
+            {{ store.annotation.updatedAt?.slice(0, 16).replace('T', ' ') }}</span></h4>
+          <div class="field-row">
+            <span class="dim">分裂质量</span>
+            <div class="qgrid">
+              <button v-for="q in annoQualities" :key="q.v" class="btn sm"
+                      :class="{ primary: store.annoQuality === q.v }"
+                      :title="q.tip" @click="store.setAnnoQuality(q.v)">{{ q.label }}</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="dim">置信度</span>
+            <div class="qgrid">
+              <button v-for="n in 5" :key="n" class="btn sm"
+                      :class="{ primary: store.annoConfidence === n }"
+                      @click="store.setAnnoConfidence(n)">{{ n }}</button>
+            </div>
+          </div>
+          <textarea class="comment" v-model="store.annoNote"
+                    placeholder="标注备注（例如：快慢轴可能选反 / S 窗偏早）"
+                    style="margin-top:6px"></textarea>
+          <div class="verdict-row">
+            <button class="btn sm primary" @click="store.saveAnnotation()">保存标注</button>
+            <span class="dim" style="font-size:11px; align-self:center">
+              追加式保存，不覆盖历史</span>
+          </div>
+        </div>
+
         <div class="sect" v-if="store.mode === 'check'">
           <h4>检查 MFAST</h4>
           <div class="tagline" v-if="store.check?.state === 'ok'">
@@ -461,6 +490,12 @@ const surfaceData = computed(() => {
   return store.plotSurface
 })
 /** 窗间 φ 离散 = 两两最大差的一半（等效 ±半幅）；>15° 说明窗之间不一致 */
+const annoQualities = [
+  { v: 'good', label: '好', tip: '快慢波分离清晰，可放心使用' },
+  { v: 'weak', label: '弱', tip: '有分裂但拟合不稳' },
+  { v: 'null', label: '无分裂', tip: '看不到明显分裂（null）' },
+  { v: 'unusable', label: '不可用', tip: '数据质量问题，不能用于统计' },
+]
 const spreadPhi = computed(() => {
   const v = store.check?.summary
   if (!v) return null
