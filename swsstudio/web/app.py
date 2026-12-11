@@ -42,8 +42,19 @@ def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
                dataset: str | None = None) -> FastAPI:
     cfg = cfg or AppConfig.load()
     state = WebState(cfg, token=token, dataset=dataset)
+    # 临时目录钉在 cache_dir 下：导出/测量工作目录绝不能落到数据盘（$TMPDIR 被改也不怕）
+    try:
+        import tempfile
+        cache = Path(cfg.cache_dir).expanduser()
+        cache.mkdir(parents=True, exist_ok=True)
+        tempfile.tempdir = str(cache / "tmp")
+        Path(tempfile.tempdir).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
-    app = FastAPI(title="SWS Studio", version="1.0.0",
+    from .. import __version__
+
+    app = FastAPI(title="SWS Studio", version=__version__,
                   docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.state.sws = state
     app.add_middleware(GZipMiddleware, minimum_size=1024)
@@ -78,12 +89,12 @@ def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
         import asyncio
 
         tok = app.state.sws.token
+        await ws.accept()                 # 必须先 accept：握手期直接 close 会变成 HTTP 403
         if tok:
             given = ws.headers.get("x-sws-token") or ws.query_params.get("token")
-            if given != tok:              # ⚠ 必须先 accept 再 close，否则握手期就 403
-                await ws.close(code=4401)
+            if given != tok:
+                await ws.close(code=4401)  # 前端据此提示「token 失效」并停止重连
                 return
-        await ws.accept()
         loop = asyncio.get_running_loop()
         svc = app.state.sws.svc
 
@@ -112,11 +123,17 @@ def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
         def index():
             return FileResponse(str(STATIC_DIR / "index.html"))
 
+        _STATIC_ROOT = STATIC_DIR.resolve()
+
         @app.get("/{path:path}")
         def spa(path: str):
-            f = STATIC_DIR / path
-            if f.is_file():
-                return FileResponse(str(f))
+            # ⚠ 只允许命中静态根内部的真实文件（防路径穿越）；其余一律回 index.html 交给前端路由
+            try:
+                f = (STATIC_DIR / path).resolve()
+                if f.is_file() and (_STATIC_ROOT == f.parent or _STATIC_ROOT in f.parents):
+                    return FileResponse(str(f))
+            except (OSError, ValueError):
+                pass
             return FileResponse(str(STATIC_DIR / "index.html"))
     else:
         @app.get("/")
@@ -168,6 +185,8 @@ def run_server(host: str = "127.0.0.1", port: int = 8765, *, lan: bool = False,
     print(f"  判定库：{cfg.db_path}")
     if token:
         print(f"  访问令牌：{token}（请求头 X-SWS-Token 或 ?token=）")
+        if not os.environ.get("SWSSTUDIO_TOKEN"):
+            print("  ⚠ 本次令牌是随机生成的（重启即变）：要固定就在环境变量 SWSSTUDIO_TOKEN 里设一个。")
     print("=" * 72)
     if open_browser and not exposed:
         try:

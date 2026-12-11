@@ -20,12 +20,14 @@ def _rec(**meta):
                   meta=base)
 
 
+@pytest.mark.slow
 def test_event_time_from_filename():
     assert event_time(_rec()) == datetime(2023, 11, 30, 16, 24)
     assert event_time(Record(id="x", station="X", basename="x", paths={},
                              event="bad")) is None
 
 
+@pytest.mark.slow
 def test_missing_coordinates_raise():
     with pytest.raises(MapError, match="事件坐标"):
         render_event_map(_rec(evla=-12345, evlo=-12345), "/tmp/sws_map_test")
@@ -34,6 +36,7 @@ def test_missing_coordinates_raise():
 
 
 @pytest.mark.skipif(find_gmt() is None, reason="本机没有 GMT")
+@pytest.mark.slow
 def test_render_event_map(tmp_path):
     res = render_event_map(_rec(), tmp_path,
                            all_stations=[("BAS", 25.118, 99.1466),
@@ -43,6 +46,7 @@ def test_render_event_map(tmp_path):
     assert res.info["dist_km"] == pytest.approx(17.5)
 
 
+@pytest.mark.slow
 def test_faults_data_packaged():
     from swsstudio.core.event_map import DEFAULT_FAULTS, faults_path
     assert faults_path() is not None or DEFAULT_FAULTS.is_file() is False
@@ -53,6 +57,7 @@ def test_faults_data_packaged():
 
 
 @pytest.mark.skipif(find_gmt() is None, reason="本机没有 GMT")
+@pytest.mark.slow
 def test_render_with_fast_direction(tmp_path):
     res = render_event_map(_rec(), tmp_path, all_stations=[("BAS", 25.118, 99.1466)],
                            phi_deg=19.0, dt_s=0.055)
@@ -64,6 +69,7 @@ def test_render_with_fast_direction(tmp_path):
     assert other.regional.name != res.regional.name
 
 
+@pytest.mark.slow
 def test_fit_region_clips_to_grid():
     from swsstudio.core.event_map import _fit_region
     box = (97.0, 100.5, 23.5, 26.5)          # 比网格大
@@ -78,6 +84,7 @@ def test_fit_region_clips_to_grid():
 
 
 @pytest.mark.skipif(find_gmt() is None, reason="本机没有 GMT")
+@pytest.mark.slow
 def test_terrain_flag_and_fallback(tmp_path, monkeypatch):
     from swsstudio.core.event_map import terrain_path
     res = render_event_map(_rec(), tmp_path / "a",

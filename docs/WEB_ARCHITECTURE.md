@@ -73,20 +73,28 @@
 
 | 操作 | 耗时 |
 |---|---|
-| 扫描 8341 条（冷） | ~4 s |
-| 扫描（缓存命中） | ~0.2 s |
-| 记录查询（2480 可见行） | ~30 ms |
-| 波形 6000 点 | ~20 ms |
-| 历史 MFAST 回放 | ~70 ms |
-| 检查 MFAST（不含 λ² 面） | ~80 ms |
-| λ² 面 | 1–3 s（按需） |
+| 扫描 8341 条（冷，含目录 stat） | 1.5–9 s（视 cache 新旧与磁盘缓存） |
+| 扫描（同一批再扫一次） | ~0.5 s |
+| 记录查询（400 行 + 全量统计） | ~70 ms |
+| 波形 6000 点 | ~36 ms |
+| 历史 MFAST 回放 | ~7 ms |
+| 检查 MFAST（不含 λ² 面） | ~77 ms |
+| 检查 MFAST（含 λ² 面） | ~82 ms（80×61 网格） |
+
+> 注：以上为 2026-12-11 在 ljl-pc 上 `TestClient` 实测（非线上 HTTP）。冷扫耗时主要花在
+> 目录遍历与 `.summ` 解析，缓存只省解析、不省 stat ⇒ 「缓存命中更快」的说法不成立。
 
 ## 6. 口径对拍（最重要）
 
-`tests/test_parity.py` 抽样真实生产表断言：
+`tests/test_parity.py` + `tests/test_plot_parity.py` 抽样真实生产表断言：
 
 1. 生产表 `phi_deg/dt_s/grade/snr/phi_err_deg` ↔ `catalog.best_row()` ↔ `/api/records/query`；
 2. `/api/records/{id}/plotdata/fs` 的数组 × `scale` == `history.build_measurements` 的 artifacts（相对误差 ~1e-6）；
-3. `/api/records/{id}/check` 的 `summary.n / n_null / phi_median / dt_median` ↔ `stability.summarize_windows()`。
+3. `/api/records/{id}/check` 的 `summary.n / n_null / phi_median / dt_median` ↔ `stability.summarize_windows()`；
+4. 绘图数据的**定标与轴序**：`fs` 的 `scale` 只能由 `|fast|` 决定、三条曲线共用分母；
+   `motion` 的 x=slow / y=fast；`stability` 的 φ 相对生产解 fold180；`surface` 的 NaN 清零。
+
+> 变异测试（注入 1 行口径错误再跑）已验证：φ/δt/评级/fs 曲线/fold180 能被抓到；
+> 早期版本抓不到 fs 分母、motion 轴序、stability 其余字段 ⇒ 已由 `test_plot_parity.py` 补上。
 
 改任何涉及数字的代码前先看这个测试。

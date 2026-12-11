@@ -68,12 +68,13 @@ def _grade_ok(rec, mode: str) -> bool:
         return g == "N"
     if mode == "nonab":
         return g in ("C", "D", "N")
-    if mode == "graded":
+    if mode in ("graded", "has"):
         return bool(g)
     return True
 
 
 def _snr_ok(rec, max_snr: float | None) -> bool:
+    """SNR<2 才隐藏；**未知 SNR 不隐藏**（与旧版一致，别把没数据当坏数据）。"""
     return max_snr is None or max_snr >= 2.0
 
 
@@ -178,7 +179,7 @@ def apply_filter(svc, spec: FilterSpec, *, health: dict | None = None,
         if key == "dt":
             return (best.get("dt_s") if best.get("dt_s") is not None else 999.0,)
         if key == "decision":
-            rv = svc.reviews().get(rid)
+            rv = reviews.get(rid)
             return (rv.decision if rv else DECISION_PENDING, rec.station)
         return (rec.station or "", rec.event or "")
 
@@ -199,6 +200,17 @@ def apply_filter(svc, spec: FilterSpec, *, health: dict | None = None,
             reasons[r] = reasons.get(r, 0) + 1
 
     done_visible = sum(1 for rid in ids if rid in reviews)
+
+    # ---- 全库口径（与旧桌面版 _refresh_stats 一致：这些数字不随筛选变化）
+    global_hidden_snr = 0
+    global_hidden_nograde = 0
+    global_groups = len({group_key(r) for r in svc.records})
+    for rec in svc.records:
+        if not _snr_ok(rec, svc.max_snr(rec)):
+            global_hidden_snr += 1
+        if (svc.nograde_info(rec) or {}).get("reason"):
+            global_hidden_nograde += 1
+
     return {
         "ids": ids,
         "groups": groups,
@@ -206,6 +218,14 @@ def apply_filter(svc, spec: FilterSpec, *, health: dict | None = None,
         "counts": counts,
         "grades": grades,
         "reasons": reasons,
+        # 视图内（当前筛选结果里被隐藏的条数）
         "hidden": {"snr2": hidden_snr, "nograde": hidden_nograde},
         "total": len(svc.records),
+        # 全库（与旧桌面版一致，不随筛选变化）
+        "global": {
+            "total": len(svc.records),
+            "groups": global_groups,
+            "hidden": {"snr2": global_hidden_snr, "nograde": global_hidden_nograde},
+            "counts": counts,
+        },
     }

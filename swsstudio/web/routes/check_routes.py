@@ -1,13 +1,12 @@
 """检查 MFAST 模式：稳定性 / λ² 面 / 六联图 / 批量体检。"""
 from __future__ import annotations
 
-import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 from .. import plotdata, plotting
-from ..check_service import batch_health, cross_group, run_check
+from ..check_service import JobCancelled, batch_health, cross_group_cached, run_check
 from .deps import record_of, svc_of
 
 router = APIRouter(tags=["check"])
@@ -19,16 +18,9 @@ class CheckReq(BaseModel):
 
 
 def _jsonable(obj):
-    """core 结果里可能混有 numpy 标量 → 递归转原生类型。"""
-    if isinstance(obj, dict):
-        return {k: _jsonable(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_jsonable(v) for v in obj]
-    if isinstance(obj, np.ndarray):
-        return np.round(obj, 6).tolist()
-    if isinstance(obj, (np.floating, np.integer)):
-        return obj.item()
-    return obj
+    """core 结果里可能混有 numpy 标量 → 递归转原生类型（走 services 的同一份实现）。"""
+    from ..services import _jsonable as _conv
+    return _conv(obj)
 
 
 @router.post("/records/{record_id}/check")
@@ -36,7 +28,7 @@ def check(request: Request, record_id: str, body: CheckReq):
     """同步检查（~0.2–1 s；λ² 面打开时更久）。返回稳定性行 + 摘要 + 六联图数据。"""
     svc = svc_of(request)
     rec = record_of(request, record_id)
-    groups = cross_group(svc.records)
+    groups = cross_group_cached(svc)
     try:
         wf = svc.waveform(rec)
     except Exception:  # noqa: BLE001
@@ -68,12 +60,16 @@ def check(request: Request, record_id: str, body: CheckReq):
 def check_job(request: Request, record_id: str, body: CheckReq):
     svc = svc_of(request)
     rec = record_of(request, record_id)
-    groups = cross_group(svc.records)
+    groups = cross_group_cached(svc)
 
     def work(job):
-        res = run_check(svc, rec, want_surface=body.wantSurface,
-                        tlag_max=body.tlagMax, cross_groups=groups,
-                        report=lambda frac, msg: svc._update_job(job, frac, msg))
+        try:
+            res = run_check(svc, rec, want_surface=body.wantSurface,
+                            tlag_max=body.tlagMax, cross_groups=groups,
+                            report=lambda frac, msg: svc._update_job(job, frac, msg),
+                            is_cancelled=job.cancel.is_set)
+        except JobCancelled:
+            return {"cancelled": True}
         if res.get("state") != "ok":
             return _jsonable(res)
         return _jsonable({
@@ -96,12 +92,20 @@ def stability_svg(request: Request, record_id: str,
                   fmt: str = Query(default="svg", pattern="^(svg|png)$")):
     svc = svc_of(request)
     rec = record_of(request, record_id)
-    res = run_check(svc, rec, cross_groups=cross_group(svc.records))
+    res = run_check(svc, rec, cross_groups=cross_group_cached(svc))
     if res.get("state") != "ok":
         raise HTTPException(404, res.get("source") or "无稳定性数据")
     data = plotdata.stability_payload(res.get("rows") or [], res.get("summary") or {})
     return Response(content=plotting.stability_svg(data, fmt),
                     media_type="image/svg+xml" if fmt == "svg" else "image/png")
+
+
+@router.get("/health/results")
+def health_results(request: Request):
+    """最近一次批量体检的结果（按记录 id），供前端筛选与健康列使用。"""
+    svc = svc_of(request)
+    return {"results": _jsonable(svc.health), "counts": svc.health_counts,
+            "n": svc.health_n}
 
 
 @router.post("/health/batch")
@@ -110,10 +114,16 @@ def health_batch(request: Request, limit: int | None = Query(default=None)):
     svc = svc_of(request)
 
     def work(job):
-        res = batch_health(svc, limit=limit,
-                           report=lambda frac, msg: svc._update_job(job, frac, msg))
-        # ⚠ QcResult.to_dict() 可能带 numpy 标量/自定义对象 ⇒ 必须在返回前清洗，
-        # 否则 FastAPI 序列化 500（v1.0-alpha 踩过）
+        try:
+            res = batch_health(svc, limit=limit,
+                               report=lambda frac, msg: svc._update_job(job, frac, msg),
+                               is_cancelled=job.cancel.is_set)
+        except JobCancelled:
+            return {"cancelled": True, "results": {}, "counts": {}, "n": 0}
+        with svc._lock:
+            svc.health = res.get("results") or {}
+            svc.health_counts = res.get("counts") or {}
+            svc.health_n = int(res.get("n") or 0)
         return _jsonable(res)
 
     job = svc.run_job("health", work)

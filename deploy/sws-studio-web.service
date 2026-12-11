@@ -17,10 +17,12 @@ After=network-online.target
 Type=simple
 WorkingDirectory=/home/ljl/wkflow/sws_gui
 # 固定令牌（改成本人的随机串；不设则每次随机生成，从日志里取）
-# Environment=SWSSTUDIO_TOKEN=change-me
+# ⚠ 必须给一个**固定** token：留空时服务每次启动都会随机生成（重启后旧书签全部 401）。
+#   生成：python3 -c "import secrets;print(secrets.token_urlsafe(18))" 然后写进下面这行
+# Environment=SWSSTUDIO_TOKEN=<固定 token>
 Environment=SWSSTUDIO_DATASET=config
 ExecStart=/home/ljl/wkflow/sws_gui/.venv/bin/python -m swsstudio web --lan --port 8765 --no-browser
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

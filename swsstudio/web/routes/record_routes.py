@@ -10,8 +10,12 @@ from .deps import record_of, svc_of
 router = APIRouter(tags=["records"])
 
 
-def _decimate(x: np.ndarray, maxpts: int) -> tuple[list, list]:
-    """按最大点数抽稀（保持波形极值形态：分桶取最大绝对值）。"""
+def _decimate(x: np.ndarray, maxpts: int) -> np.ndarray:
+    """等间隔抽稀到 ``maxpts`` 点（返回索引）。
+
+    ⚠ 这是**等间隔**采样，不是分桶极值：抽稀后可能错过个别尖峰（用于看一眼
+    形状足够；要精确读数请用测量窗或提高 maxpts）。
+    """
     n = x.size
     if maxpts <= 0 or n <= maxpts:
         idx = np.arange(n)
@@ -44,7 +48,7 @@ def record_detail(request: Request, record_id: str):
 
 @router.get("/records/{record_id}/waveform")
 def waveform(request: Request, record_id: str,
-             maxpts: int = Query(default=20000, ge=200, le=200000)):
+             maxpts: int = Query(default=20000, ge=200, le=50000)):
     """三分量波形（降采样；共享时间轴）。"""
     svc = svc_of(request)
     rec = record_of(request, record_id)

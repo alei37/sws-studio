@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable, Optional
@@ -72,12 +73,26 @@ def stable_key(station: str, basename: str) -> str:
     return f"{station or ''}|{basename or ''}"
 
 
+def _locked(fn):
+    """在 ``self._lock`` 下执行（见 ``__init__`` 里的说明）。"""
+    def wrapper(self, *a, **kw):
+        with self._lock:
+            return fn(self, *a, **kw)
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
 class ReviewStore:
     def __init__(self, db_path: str | Path, *, check_same_thread: bool = True):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False：Web 版（FastAPI 线程池）与后台 job 线程共用同一个
         # 连接；写操作由调用方的锁串行化（桌面版保持默认 True 不受影响）。
+        # ⚠ 单连接 + 多线程 ⇒ 必须自带锁：Web 版扫描 job 线程与请求线程会同时写，
+        # 不加锁实测能把事务边界搅乱（"cannot commit - no transaction is active"）。
+        # 桌面版单线程，锁只是零成本。
+        self._lock = threading.RLock()
         self.conn = sqlite3.connect(str(self.path), check_same_thread=check_same_thread)
         self.conn.row_factory = sqlite3.Row
         # 扫描入库是写多读少：WAL 降低写锁竞争，NORMAL 在 WAL 下仍能保证一致性
@@ -100,6 +115,7 @@ class ReviewStore:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     # ------------------------------------------------------------ 记录
+    @_locked
     def upsert_records(self, records: Iterable[Record]) -> int:
         now = iso_now()
         recs = list(records)
@@ -134,6 +150,9 @@ class ReviewStore:
             self.conn.execute(f"UPDATE records SET stale=1 WHERE record_id NOT IN ({q})", ids)
             self.conn.execute(f"UPDATE reviews SET stale=1 WHERE record_id NOT IN ({q})", ids)
         else:
+            # 空批 = 本次一条都没扫到 ⇒ 全部判定标成「孤儿」，但**不删**。
+            # （调用方 ``WorkspaceService.scan`` 会在「一个根目录都读不到」时直接抛错，
+            #   所以真走到这里通常是「路径合法但当天无数据」，标 stale 是正确语义。）
             self.conn.execute("UPDATE records SET stale=1")
             self.conn.execute("UPDATE reviews SET stale=1")
         self.conn.commit()
@@ -190,6 +209,7 @@ class ReviewStore:
         return len(moves)
 
     # ------------------------------------------------------------ 判定
+    @_locked
     def get_reviews(self) -> dict[str, Review]:
         """所有判定（最新一条/记录）。
 
@@ -205,11 +225,13 @@ class ReviewStore:
             )
         return out
 
+    @_locked
     def stale_review_ids(self) -> set[str]:
         """对应的记录本次扫描没出现的判定（孤儿判定）。"""
         return {r["record_id"] for r in self.conn.execute(
             "SELECT record_id FROM reviews WHERE stale=1")}
 
+    @_locked
     def get_review(self, record_id: str) -> Optional[Review]:
         row = self.conn.execute("SELECT * FROM reviews WHERE record_id=?", (record_id,)).fetchone()
         if row is None:
@@ -218,6 +240,7 @@ class ReviewStore:
                       comment=row["comment"] or "", reviewer=row["reviewer"] or "",
                       updated_at=row["updated_at"] or "")
 
+    @_locked
     def set_review(self, record_id: str, decision: str, comment: str = "", reviewer: str = "ljl") -> Review:
         """写判定。⚠ 改判不是无痕覆盖：旧行先归档进 ``reviews_history``（可回滚）。"""
         now = iso_now()
@@ -250,11 +273,13 @@ class ReviewStore:
              row["updated_at"] or "", iso_now()),
         )
 
+    @_locked
     def review_history(self, record_id: str) -> list[dict]:
         """某条记录的判定历史（旧 → 新）。"""
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM reviews_history WHERE record_id=? ORDER BY id ASC", (record_id,))]
 
+    @_locked
     def undo_review(self, record_id: str) -> Optional[Review]:
         """撤销上一次判定：回到 reviews_history 里最近一条；没有历史则删除当前判定。
 
@@ -282,12 +307,14 @@ class ReviewStore:
                       comment=hist["comment"] or "", reviewer=hist["reviewer"] or "",
                       updated_at=hist["updated_at"] or "")
 
+    @_locked
     def clear_review(self, record_id: str) -> None:
         self._archive_review(record_id)
         self.conn.execute("DELETE FROM reviews WHERE record_id=?", (record_id,))
         self.conn.commit()
 
     # ------------------------------------------------------------ 测量
+    @_locked
     def add_measurements(self, record_id: str, meas: Iterable[Measurement],
                          *, skip_history: bool = False,
                          skip_existing: bool = False) -> int:
@@ -331,6 +358,7 @@ class ReviewStore:
         self.conn.commit()
         return len(rows)
 
+    @_locked
     def latest_measurements(self, record_id: str, engine: Optional[str] = None, limit: int = 12) -> list[dict]:
         sql = "SELECT * FROM measurements WHERE record_id=?"
         args: list = [record_id]
@@ -347,6 +375,7 @@ class ReviewStore:
         return out
 
     # ------------------------------------------------------------ 统计 / 导出
+    @_locked
     def stats(self) -> dict:
         total = self.conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
         by: dict[str, int] = {}
@@ -366,6 +395,7 @@ class ReviewStore:
             "review_history": hist,
         }
 
+    @_locked
     def export_csv(self, path: str | Path) -> int:
         """把 records + reviews + 最新一条测量导出成 CSV。
 
@@ -423,6 +453,7 @@ class ReviewStore:
         tmp.replace(path)
         return len(rows)
 
+    @_locked
     def close(self) -> None:
         self.conn.close()
 

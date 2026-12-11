@@ -100,13 +100,22 @@ make build       # 构建前端到 swsstudio/web/static/
 make test        # 全量 pytest（含真实数据对拍）
 ```
 
-后端改动**必须**跑 `make test`：其中 `tests/test_parity.py` 用生产表抽样比对
-φ / δt / 评级 / 快慢波数组 / 检查摘要，任何口径漂移都会红。
+后端改动**必须**跑 `make test`。口径由三个文件共同守住（缺一不可）：
+
+| 文件 | 守什么 |
+|---|---|
+| `tests/test_parity.py` | 生产表的 φ / δt / 评级 / SNR / φ 误差 ↔ `best_row()` ↔ `/api/records/query`；fs 数组乘回 `scale` ↔ core artifacts；检查摘要 ↔ `stability.summarize_windows()` |
+| `tests/test_plot_parity.py` | 绘图的**定标与轴序**：fs 的 `scale` 只能由 `\|fast\|` 决定、三条曲线共用分母；motion x=slow/y=fast；stability 相对生产解 fold180；λ² 面 NaN 清零 |
+| `tests/test_web_api.py` | 端点契约、筛选、判定/撤销、导出 |
+
+⚠ 变异测试（注入 1 行口径错误再跑）是验证「测试真能抓住漂移」的唯一办法：早期版本对
+fs 分母、motion 轴序、stability 其余字段**测不出来**，已由 `test_plot_parity.py` 补上。
 
 ## 与旧桌面版（v0.35.2）的关系
 
 - 桌面端（PySide6）在 v1.0 **下线**，代码已移除；需要回退：`git checkout v0.35.2-pre-web`。
-- `core/` 算法零改动；数字口径经 `tests/test_parity.py` 对拍验证。
+- `core/` **算法口径零改动**（仅 `review_store.py` 加锁/写开关、`mfast_panels.py` 从 ui 迁入）；
+  数字口径经 `tests/test_parity.py` + `tests/test_plot_parity.py` 对拍验证。
 - 旧 GUI 专属测试已删除，其覆盖面由 `tests/test_web_api.py`（接口契约）与
   `tests/test_parity.py`（口径对拍）接手。
 

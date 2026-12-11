@@ -27,6 +27,16 @@ def num(v: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def pair(v: Any) -> list[float | None]:
+    """``(lo, hi)`` → ``[num(lo), num(hi)]``，None/短元组/非序列都安全。"""
+    try:
+        lo = v[0]
+        hi = v[1] if len(v) > 1 else None
+    except (TypeError, IndexError, KeyError):
+        return [None, None]
+    return [num(lo), num(hi)]
+
+
 def int_or_none(v: Any) -> int | None:
     f = num(v)
     return None if f is None else int(round(f))
@@ -114,8 +124,8 @@ def measurement(m: Measurement, *, with_scalars_only: bool = True) -> dict:
         "phiFolded": num(m.phi_folded),
         "dt": num(m.dt_s),
         "dtMs": num(None if m.dt_s is None else float(m.dt_s) * 1000.0),
-        "window": [num(m.window[0]), num(m.window[1])],
-        "band": [num(m.band[0]), num(m.band[1])],
+        "window": pair(m.window),
+        "band": pair(m.band),
         "grade": m.grade or "",
         "note": m.note or "",
         "runtime": num(m.runtime_s),

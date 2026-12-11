@@ -1,14 +1,8 @@
-# 运行依赖（源码方式安装时：.venv/bin/pip install -r requirements.txt）
-# 本机以 --system-site-packages venv 方式安装，obspy/numpy/scipy 继承 swsbench 环境。
+# SWS Studio 运行依赖（与 pyproject.toml 的 [project.dependencies] 对齐）
+# 安装：pip install -r requirements.txt  或  pip install -e .
 numpy>=1.24
 scipy>=1.10
 obspy>=1.4
-# PySide6 6.12.0 在 Python 3.10 下有 QTableWidget 大量 item 时解释器退出
-# "Fatal Python error: none_dealloc" 的崩溃（实测 50 行 OK、100 行必崩）；
-# 6.9.2 正常。固定在 6.9.2，升级前请先跑 scripts/selfcheck.py 与 tests/。
-PySide6==6.9.2
-pyqtgraph>=0.13,<0.15
-
-# 开发/测试（可选）
-pytest>=8
-pytest-qt>=4.4
+fastapi>=0.110
+uvicorn[standard]>=0.29
+matplotlib>=3.7

@@ -98,6 +98,9 @@ class WorkspaceService:
         self._wave_cache: dict[str, tuple[float, Any]] = {}
         self._measure_cache: dict[str, list] = {}
         self.jobs: dict[str, Job] = {}
+        self.health: dict[str, dict] = {}      # record_id → QcResult dict（扫描后自动体检填充）
+        self.health_counts: dict[str, int] = {}
+        self.health_n: int = 0
         self._job_listeners: list[Callable[[dict], None]] = []
 
     @property
@@ -136,6 +139,10 @@ class WorkspaceService:
         if kind:
             self.cfg.last_dataset = kind
         roots = self.roots()
+        readable = [r for r in roots if Path(r).expanduser().is_dir()]
+        if not readable:
+            # ⚠ 一个数据根都读不到（盘没挂 / 路径写错）⇒ 直接报错，别把全库判定标成孤儿
+            raise RuntimeError(f"数据根目录都读不到：{roots}")
         with self._lock:
             self.scan_state = {"running": True, "message": "扫描中…", "progress": 0.0}
         t0 = time.perf_counter()
@@ -180,6 +187,9 @@ class WorkspaceService:
                 self.store.upsert_records(recs)
         except Exception:  # noqa: BLE001
             LOG.warning("判定库 upsert 失败", exc_info=True)
+        if getattr(self.cfg, "auto_health_check", True) and recs:
+            # 扫描完自动体检（旧桌面版行为）：否则「体检=稳/可疑」筛选与健康列全空
+            self.auto_health_async()
         return self.stats
 
     def scan_async(self, *, force: bool = False, kind: str | None = None) -> Job:
@@ -205,7 +215,7 @@ class WorkspaceService:
         now = time.time()
         with self._lock:
             hit = self._wave_cache.get(key)
-            if hit and now - hit[0] < 600 and len(self._wave_cache) <= 64:
+            if hit and now - hit[0] < 600:
                 return hit[1]
         wf = load_record(rec)
         with self._lock:
@@ -226,6 +236,26 @@ class WorkspaceService:
             return list(self._measure_cache.get(record_id) or [])
 
     # ------------------------------------------------------------ 任务
+    def active_job(self, kind: str) -> Job | None:
+        """同类任务里仍在排队/运行的那一个（避免重复点「扫描」起两个）。"""
+        with self._lock:
+            for j in self.jobs.values():
+                if j.kind == kind and j.state in (JobState.QUEUED, JobState.RUNNING):
+                    return j
+        return None
+
+    def cancel_job(self, job_id: str) -> bool:
+        j = self.jobs.get(job_id)
+        if j is None:
+            return False
+        j.cancel.set()
+        # 测量内核注册了自己的 cancel Event（见 measure_routes._RUNNING）
+        ev = _RUNNING_CANCELS.get(job_id)
+        if ev is not None:
+            ev.set()
+        self._update_job(j, j.progress, "取消中…")
+        return True
+
     def run_job(self, kind: str, fn: Callable[[Job], Any]) -> Job:
         job = Job(id=uuid.uuid4().hex[:12], kind=kind)
         with self._lock:
@@ -259,6 +289,7 @@ class WorkspaceService:
                 job.state = JobState.FAILED
                 job.error = f"{type(exc).__name__}: {exc}"
             finally:
+                _RUNNING_CANCELS.pop(job.id, None)
                 job.finished_at = time.time()
                 self._notify(job)
 
@@ -296,6 +327,9 @@ class WorkspaceService:
         return [j.to_dict() for j in jobs[:limit]]
 
 
+#: job id → threading.Event（测量内核的取消信号；由 measure_routes 注册/注销）
+_RUNNING_CANCELS: dict[str, threading.Event] = {}
+
 _SHARED: dict[str, WorkspaceService] = {}
 
 
@@ -316,3 +350,34 @@ def reset_services() -> None:
         except Exception:  # noqa: BLE001
             pass
     _SHARED.clear()
+
+def _install_auto_health() -> None:
+    """扫描后自动体检（旧桌面版行为）。
+
+    实现放这里而不是 ``__init__`` 附近：``scan()`` 里调用 ``auto_health_async``，
+    但用户在 v1.0.1 反馈「扫描完体检列全空」—— 根因就是这个方法漏了定义。
+    """
+    def auto_health_async(self) -> "Job | None":
+        existing = self.active_job("health")
+        if existing is not None:
+            return existing
+        from .check_service import JobCancelled, batch_health
+
+        def work(job: Job) -> dict:
+            try:
+                res = batch_health(self, report=lambda f, m: self._update_job(job, f, m),
+                                   is_cancelled=job.cancel.is_set)
+            except JobCancelled:
+                return {"cancelled": True, "results": {}, "counts": {}, "n": 0}
+            with self._lock:
+                self.health = res.get("results") or {}
+                self.health_counts = res.get("counts") or {}
+                self.health_n = int(res.get("n") or 0)
+            return res
+
+        return self.run_job("health", work)
+
+    WorkspaceService.auto_health_async = auto_health_async
+
+
+_install_auto_health()

@@ -15,8 +15,8 @@ from .deps import record_of, svc_of
 router = APIRouter(tags=["measure"])
 
 
-#: 正在跑的内核测量（key = job id）→ cancel Event
-_RUNNING: dict[str, threading.Event] = {}
+#: 内核测量的全局并发闸（MFAST 会起子进程写临时目录，多标签页连点会拖垮磁盘）
+_ENGINE_LOCK = threading.Semaphore(1)
 
 
 class MeasureReq(BaseModel):
@@ -55,11 +55,16 @@ def history(request: Request, record_id: str):
 
 @router.post("/records/{record_id}/measure")
 def measure(request: Request, record_id: str, body: MeasureReq):
-    """同步跑一次 EV（快核 < 1 s）；MFAST 内核用 ``/measure/job``。"""
+    """同步跑一次 EV（快核 < 1 s）；MFAST 内核用 ``/measure/job``。
+
+    ⚠ 一律过 ``_ENGINE_LOCK``：内核会起子进程/写临时目录，并且要落库，
+    多标签页连点会与扫描/检查抢磁盘。
+    """
     svc = svc_of(request)
     rec = record_of(request, record_id)
-    rows, err = run_engine(svc, rec, body.engine, window=body.window, band=body.band,
-                           tlag_max=body.tlagMax, options=body.options)
+    with _ENGINE_LOCK:
+        rows, err = run_engine(svc, rec, body.engine, window=body.window, band=body.band,
+                               tlag_max=body.tlagMax, options=body.options)
     if err:
         raise HTTPException(422, detail=err)
     _merge(svc, rec, rows)
@@ -78,9 +83,10 @@ def measure_job(request: Request, record_id: str, body: MeasureReq):
     def work(job):
         def report(frac, msg):
             svc._update_job(job, frac, msg)
-        rows, err = run_engine(svc, rec, body.engine, window=body.window, band=body.band,
-                               tlag_max=body.tlagMax, options=body.options,
-                               cancel=ev, report=report)
+        with _ENGINE_LOCK:
+            rows, err = run_engine(svc, rec, body.engine, window=body.window, band=body.band,
+                                   tlag_max=body.tlagMax, options=body.options,
+                                   cancel=ev, report=report)
         if err == "cancelled":
             return {"cancelled": True, "measurements": []}
         if err:
@@ -91,7 +97,9 @@ def measure_job(request: Request, record_id: str, body: MeasureReq):
         return {"measurements": [measurement(m) for m in rows]}
 
     job = svc.run_job("measure", work)
-    _RUNNING[job.id] = ev
+    # 让 /api/jobs/{id}/cancel 能真正打断内核（run_engine 的 cancelled 回调读这个 Event）
+    from ..services import _RUNNING_CANCELS
+    _RUNNING_CANCELS[job.id] = ev
     return {"job": job.to_dict()}
 
 

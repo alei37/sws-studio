@@ -4,7 +4,15 @@
 
 ## 一句话
 
-前端整体重写为浏览器应用，**算法层 `swsstudio/core/` 一行没改**，判定库与数据目录完全兼容。
+前端整体重写为浏览器应用，**算法层 `swsstudio/core/` 的口径一行没改**；只有两处非算法改动：
+
+* `core/review_store.py`（+30 行）：SQLite 连接加 `check_same_thread` 参数 + 实例锁 `RLock`
+  （Web 版扫描线程与请求线程会并发写同一连接，不加锁实测能搅乱事务）、
+  `add_measurements(skip_history=, skip_existing=)` 写入开关；
+* `core/mfast_panels.py`（+139 行，新文件）：从 `ui/` 迁入的 MFAST 原生诊断文件读取器
+  （六联图用），已去掉 matplotlib 依赖。
+
+⇒ 审查时仍需盯这两个文件的口径影响，**别因为这句话跳过**。判定库与数据目录完全兼容。
 桌面端（PySide6）已下线，回退点 `git tag v0.35.2-pre-web`。
 
 ## 对照表

@@ -1,35 +1,14 @@
 """应用入口：``python -m swsstudio`` 或 ``python -m swsstudio.app``。
 
-CLI（也用于自检/截图）::
+桌面版（PySide6）已在 v1.0 下线；本文件只保留向后兼容的入口，
+所有参数原样转交给 ``swsstudio`` CLI（默认是 ``web``）::
 
-    python -m swsstudio.app                 # 交互界面
-    python -m swsstudio.app --dataset demo  # 默认加载 demo
-    python -m swsstudio.app --screenshot out.png --quit-after 4   # 离屏截图
+    python -m swsstudio.app                 # = swsstudio web
+    python -m swsstudio.app --dataset demo  # 指定数据集
 """
 from __future__ import annotations
 
-import argparse
-import logging
-import os
 import sys
-from pathlib import Path
-
-LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
-
-
-def _qt_app():
-    from PySide6.QtWidgets import QApplication
-
-    from .ui.theme import apply_theme
-
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setApplicationName("SWS Studio")
-    app.setOrganizationName("alei37")
-    # 主题来自配置（默认浅色）；坏值在 apply_theme 内部回落到默认
-    from .config import AppConfig
-
-    apply_theme(app, AppConfig.load().theme)
-    return app
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -32,7 +32,7 @@ swsstudio = "swsstudio.app:main"
 include = ["swsstudio*"]
 
 [tool.setuptools.package-data]
-swsstudio = ["resources/*", "web/static/*", "web/static/assets/*"]
+swsstudio = ["data/*", "web/static/*", "web/static/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

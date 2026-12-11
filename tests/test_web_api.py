@@ -1,20 +1,13 @@
 """Web 后端 API 契约测试（demo 数据，不依赖本机真实 MFAST）。"""
 from __future__ import annotations
 
-import time
+from conftest import wait_job
 
 
 def _scan(client) -> dict:
     r = client.post("/api/scan", json={"force": False})
     assert r.status_code == 200
-    jid = r.json()["job"]["id"]
-    for _ in range(300):
-        job = client.get(f"/api/jobs/{jid}").json()["job"]
-        if job["state"] in ("done", "failed"):
-            break
-        time.sleep(0.05)
-    assert job["state"] == "done", job
-    return job
+    return wait_job(client, r.json()["job"]["id"])
 
 
 def _first_id(client) -> str:
@@ -184,3 +177,24 @@ def test_token_required_when_set(tmp_path):
         assert c.get("/api/workspace", headers={"X-SWS-Token": "secret"}).status_code == 200
         assert c.get("/api/workspace?token=secret").status_code == 200
     reset_services()
+
+
+def test_scan_triggers_auto_health(app_client):
+    """扫描后必须自动起体检任务（否则「体检=稳/可疑」筛选与健康列全空 —— 真实回归过）。"""
+    _scan(app_client)
+    jobs = app_client.get("/api/jobs").json()["jobs"]
+    kinds = [j["kind"] for j in jobs]
+    assert "health" in kinds, f"扫描后没有自动体检任务，现有任务：{kinds}"
+    ws = app_client.get("/api/workspace").json()
+    assert "health" in ws and "ready" in ws["health"]
+
+
+def test_query_health_filter_degrades_gracefully(app_client):
+    """还没体检时分母为 0 是正常的，但不能 500，也不能把全部记录静默吞掉成 0 行。"""
+    _scan(app_client)
+    r = app_client.post("/api/records/query", json={"limit": 5, "health": "all"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["stats"]["shown"] >= 1
+    # 全库口径与视图口径都必须在 stats 里
+    assert d["stats"]["global"]["total"] >= d["stats"]["shown"]

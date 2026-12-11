@@ -326,13 +326,26 @@ def annotation_from_row(row: Mapping) -> Annotation:
 # ------------------------------------------------------------------------ 存储
 
 
+def _anno_locked(fn):
+    """在 ``self._lock`` 下执行（多线程/Web 版共用一条连接）。"""
+    def wrapper(self, *a, **kw):
+        with self._lock:
+            return fn(self, *a, **kw)
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
 class AnnotationStore:
     """``annotations`` 表读写（追加式；与 review_store 同一个 db 文件）。"""
 
-    def __init__(self, db_path: Union[str, Path]):
+    def __init__(self, db_path: Union[str, Path], *, check_same_thread: bool = True):
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path)
+        # Web 版：FastAPI 线程池共用一条连接 ⇒ 关掉线程检查，由 _lock 串行化
+        import threading as _threading
+        self._lock = _threading.RLock()
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)
         self.conn.row_factory = sqlite3.Row
         self._migrate()
 
@@ -398,6 +411,7 @@ class AnnotationStore:
         self.conn.commit()
 
     # ---- 写
+    @_anno_locked
     def add(self, ann: Annotation) -> int:
         """追加一行（改标也是追加），返回新行 id。"""
         ann.normalize()
@@ -416,6 +430,7 @@ class AnnotationStore:
         ann.id = int(cur.lastrowid)
         return ann.id
 
+    @_anno_locked
     def clear(self, record_id: str, annotator: str = "") -> int:
         """清除某记录的标注：追加一条 ``decision=cleared`` 的行（历史保留）。"""
         ann = self.latest_for(record_id)
@@ -428,10 +443,12 @@ class AnnotationStore:
         return self.add(ann)
 
     # ---- 读
+    @_anno_locked
     def get(self, ann_id: int) -> Optional[Annotation]:
         row = self.conn.execute("SELECT * FROM annotations WHERE id=?", (ann_id,)).fetchone()
         return annotation_from_row(row) if row else None
 
+    @_anno_locked
     def all(self, record_id: Optional[str] = None) -> list[Annotation]:
         if record_id:
             rows = self.conn.execute(
@@ -442,6 +459,7 @@ class AnnotationStore:
                 "SELECT * FROM annotations ORDER BY updated_at, id").fetchall()
         return [annotation_from_row(r) for r in rows]
 
+    @_anno_locked
     def latest_for(self, record_id: str) -> Optional[Annotation]:
         row = self.conn.execute(
             "SELECT * FROM annotations WHERE record_id=? ORDER BY updated_at DESC, id DESC "
@@ -466,6 +484,7 @@ class AnnotationStore:
         return int(self.conn.execute("SELECT COUNT(*) FROM annotations").fetchone()[0])
 
     # ---- 导出
+    @_anno_locked
     def export_rows(self, record_id: Optional[str] = None,
                     latest_only: bool = True) -> list[dict]:
         if latest_only:

@@ -47,14 +47,9 @@ def client():
     cfg.ensure_dirs()
     app = create_app(cfg, dataset="config")
     with TestClient(app) as c:
+        from conftest import wait_job
         jid = c.post("/api/scan", json={"force": False}).json()["job"]["id"]
-        import time
-        for _ in range(1200):
-            job = c.get(f"/api/jobs/{jid}").json()["job"]
-            if job["state"] in ("done", "failed"):
-                break
-            time.sleep(0.1)
-        assert job["state"] == "done", job
+        wait_job(c, jid, timeout=180)
         yield c
     reset_services()
 

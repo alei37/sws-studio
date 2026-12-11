@@ -45,9 +45,10 @@ def _anno_key(rec) -> str:
 
 
 def _anno_store(svc) -> AnnotationStore:
-    store = getattr(svc, "_anno_store", None)
+    """进程内唯一实例（多线程共用连接 ⇒ 必须带锁，见 AnnotationStore）。"""
+    store = svc.__dict__.get("_anno_store")
     if store is None:
-        store = AnnotationStore(svc.cfg.db_path)
+        store = AnnotationStore(svc.cfg.db_path, check_same_thread=False)
         svc._anno_store = store
     return store
 

@@ -76,11 +76,8 @@ def export_view(request: Request, spec: dict):
 @router.get("/export/annotations.csv")
 def export_annotations(request: Request):
     svc = svc_of(request)
-    store = getattr(svc, "_anno_store", None)
-    if store is None:
-        from ...core.annotation import AnnotationStore
-        store = AnnotationStore(svc.cfg.db_path)
-        svc._anno_store = store
+    from .review_routes import _anno_store
+    store = _anno_store(svc)
     rows = store.export_rows()
     if not rows:
         raise HTTPException(404, "还没有标注")
@@ -93,28 +90,46 @@ def export_annotations(request: Request):
 
 @router.post("/export/queue.tsv")
 def export_queue(request: Request, payload: dict):
-    """把判定回写进核验队列 TSV（复用 ``core.queue``，绝不覆盖原件）。"""
+    """把判定回写进核验队列 TSV（复用 ``core.queue``，绝不覆盖原件）。
+
+    body：``{"path": "<源队列 TSV>"}``。返回的 TSV 里 ``review`` 列 =
+    本判定库里的人工判定（pass→ok / fail→bad / flag→unsure / cycle→bad），
+    空值才填、已有的不覆盖（``core.queue.export_queue`` 的约定）。
+    """
     svc = svc_of(request)
     src = str(payload.get("path") or "")
     if not src:
-        raise HTTPException(400, "缺少队列路径")
-    from ...core.queue import export_queue as _export, load_queue, resolve_to_records
-    items = load_queue(src)
+        raise HTTPException(400, "缺少队列路径 path")
+    from ...core.queue import export_queue as _export
+    from ...core.queue import load_queue, resolve_to_records
+
+    try:
+        items = load_queue(src)
+    except OSError as exc:
+        raise HTTPException(400, f"读不到队列文件：{exc}") from exc
+    if not items:
+        raise HTTPException(400, "队列里没有可解析的行")
     items = resolve_to_records(items, svc.records)
     reviews = svc.reviews()
-    for it in items:
-        rid = getattr(it, "record_id", "") or getattr(it, "id", "")
-        rev = reviews.get(rid)
-        if rev is not None:
-            it.review = {"pass": "ok", "fail": "bad",
-                         "flag": "unsure", "cycle": "bad"}.get(rev.decision, "")
+    word = {"pass": "ok", "fail": "bad", "flag": "unsure", "cycle": "bad"}
+    decisions = {
+        rid: word[rev.decision] for rid, rev in reviews.items()
+        if rid in {it.record_id for it in items} and rev.decision in word
+    }
     with tempfile.TemporaryDirectory() as td:
-        out = Path(td) / "queue_out.tsv"
-        _export(items, out)
+        out = Path(td) / "queue_reviewed.tsv"
+        try:
+            n = _export(items, out, decisions)
+        except ValueError as exc:      # 原地覆盖保护
+            raise HTTPException(400, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(422, f"写回失败：{exc}") from exc
+        if n == 0:
+            raise HTTPException(404, "没有可回写的行")
         data = out.read_bytes()
+    name = Path(src).stem + ".reviewed.tsv"
     return StreamingResponse(io.BytesIO(data), media_type="text/tab-separated-values",
-                             headers={"Content-Disposition":
-                                      'attachment; filename="sws_queue.tsv"'})
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/export/figure.svg")

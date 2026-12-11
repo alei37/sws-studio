@@ -63,6 +63,8 @@ def workspace(request: Request):
         "theme": getattr(cfg, "theme", "light"),
         "records": len(svc.records),
         "stats": svc.stats,
+        "health": {"n": svc.health_n, "counts": svc.health_counts,
+                   "ready": bool(svc.health_n)},
         "scan": svc.scan_state,
         "defaults": {
             "band": list(cfg.default_band),
@@ -82,10 +84,13 @@ def health(request: Request):
 
 @router.post("/scan")
 def scan(request: Request, body: ScanReq):
-    """启动后台扫描（单写者：同一时刻只有一个）。"""
+    """启动后台扫描；已有扫描在跑/排队时直接复用那一个（不叠加）。"""
     svc = svc_of(request)
+    existing = svc.active_job("scan")
+    if existing is not None and not body.force:
+        return {"job": existing.to_dict(), "reused": True}
     job = svc.scan_async(force=body.force, kind=body.dataset)
-    return {"job": job.to_dict()}
+    return {"job": job.to_dict(), "reused": False}
 
 
 @router.get("/jobs")
@@ -103,10 +108,10 @@ def job(request: Request, job_id: str):
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel(request: Request, job_id: str):
-    j = svc_of(request).get_job(job_id)
-    if j is None:
+    svc = svc_of(request)
+    if svc.get_job(job_id) is None:
         raise HTTPException(404, "任务不存在")
-    j.cancel.set()
+    svc.cancel_job(job_id)      # 同时置位测量内核自己的 Event
     return {"ok": True}
 
 
@@ -115,10 +120,15 @@ def query_records(request: Request, body: FilterReq):
     """记录表：过滤 + 去重 + 排序 + 分页（口径同桌面版）。"""
     svc = svc_of(request)
     if not svc.records:
-        return {"ids": [], "rows": [], "stats": {"total": 0}, "offset": 0,
-                "limit": body.limit, "message": "尚未扫描，请先 POST /api/scan"}
+        empty = {"total": 0, "shown": 0, "groups": 0,
+                 "counts": {"pending": 0, "pass": 0, "fail": 0, "flag": 0, "cycle": 0},
+                 "grades": {}, "reasons": {}, "hidden": {"snr2": 0, "nograde": 0},
+                 "doneVisible": 0, "dedupe": body.dedupe,
+                 "global": {"total": 0, "groups": 0, "counts": {}, "hidden": {}}}
+        return {"rows": [], "offset": 0, "limit": body.limit, "total": 0,
+                "stats": empty, "message": "尚未扫描，请先扫描"}
     reviews = svc.reviews()
-    res = apply_filter(svc, _spec(body), queue_ids=None)
+    res = apply_filter(svc, _spec(body), health=svc.health, queue_ids=None)
     ids = res["ids"]
     page = ids[body.offset: body.offset + body.limit]
     rows = []
@@ -141,6 +151,8 @@ def query_records(request: Request, body: FilterReq):
             "hidden": res["hidden"],
             "doneVisible": res["doneVisible"],
             "dedupe": body.dedupe,
+            # 全库口径（不随筛选变化，与旧桌面版 _refresh_stats 一致）
+            "global": res.get("global") or {},
         },
     }
 

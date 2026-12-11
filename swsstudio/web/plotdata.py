@@ -18,9 +18,15 @@ import numpy as np
 from .serialize import num
 
 
+def _clean(a):
+    """NaN/Inf → 0（前端 JSON.parse 遇到 NaN 会直接报错，必须在这里挡掉）。"""
+    a = np.asarray(a, dtype=float)
+    return np.where(np.isfinite(a), a, 0.0)
+
+
 def _downsample_xy(x, y, maxpts: int) -> tuple[list, list]:
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
+    x = _clean(x)
+    y = _clean(y)
     n = x.size
     if maxpts > 0 and n > maxpts:
         idx = np.linspace(0, n - 1, int(maxpts)).round().astype(np.int64)
@@ -72,9 +78,9 @@ def motion_payload(art: dict, maxpts: int = 4000) -> dict | None:
         out["raw"] = {"slow": sx, "fast": sy}
     aligned = art.get("slow_aligned")
     if aligned is not None and fast_raw is not None:
-        _, sy2 = _downsample_xy(aligned, fast_raw, maxpts)
-        out["corrected"] = {"slow": np.round(np.asarray(aligned[:len(sy2)]), 5).tolist(),
-                            "fast": sy2}
+        n = min(len(aligned), len(fast_raw))
+        sx2, sy2 = _downsample_xy(np.asarray(aligned)[:n], np.asarray(fast_raw)[:n], maxpts)
+        out["corrected"] = {"slow": sx2, "fast": sy2}   # 两条曲线同精度
     if not out:
         e_raw, n_raw = art.get("e_raw"), art.get("n_raw")
         if e_raw is not None and n_raw is not None:
@@ -96,11 +102,15 @@ def surface_payload(art: dict, max_cells: int = 90000) -> dict | None:
     lag = art.get("lag_s")
     if surf is None or phis is None or lag is None:
         return None
-    z = np.asarray(surf, dtype=float)
-    step_r = max(1, int(np.ceil(np.sqrt(z.size / max(1, max_cells)))))
-    zs = z[::step_r, ::step_r]
-    ph = np.asarray(phis, dtype=float)[::step_r]
-    lg = np.asarray(lag, dtype=float)[::step_r]
+    z = _clean(surf)
+    phis = _clean(phis)
+    lag = _clean(lag)
+    # 行=φ、列=lag，两个方向分别算抽稀步长（否则悬殊网格会一边抽过头）
+    step_r = max(1, int(np.ceil(z.shape[0] / max(1, int(np.sqrt(max_cells))))))
+    step_c = max(1, int(np.ceil(z.shape[1] / max(1, int(np.sqrt(max_cells))))))
+    zs = z[::step_r, ::step_c]
+    ph = phis[::step_r]
+    lg = lag[::step_c]
     flat = int(np.nanargmin(z))
     pi, li = np.unravel_index(flat, z.shape)
     return {
@@ -110,8 +120,16 @@ def surface_payload(art: dict, max_cells: int = 90000) -> dict | None:
         "vmin": num(np.nanmin(z)),
         "vmax": num(np.nanmax(z)),
         "best": {"phi": num(phis[pi]), "lag": num(lag[li]), "relMin": num(z[pi, li])},
-        "step": int(step_r),
+        "step": [int(step_r), int(step_c)],
     }
+
+
+def _is_null(r: dict) -> bool:
+    try:
+        from ..core.stability import _is_null_window
+        return bool(_is_null_window(r))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def stability_payload(rows: list[dict], summary: dict) -> dict:
@@ -138,7 +156,8 @@ def stability_payload(rows: list[dict], summary: dict) -> dict:
             "phi": phi, "phiRel": rel,
             "dphi": num(r.get("dphi")),
             "dt": dt, "ddt": num(r.get("ddt")),
-            "null": bool(r.get("null")) if "null" in r else False,
+            # null 窗判据与 core.stability 同一处（.clustxy 行本身没有 null 键）
+            "null": _is_null(r),
         })
     return {
         "rows": pts,

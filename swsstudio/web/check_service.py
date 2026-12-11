@@ -24,6 +24,17 @@ from ..core.qc import cross_max
 LOG = logging.getLogger("swsstudio.web.check")
 
 
+def cross_group_cached(svc) -> dict:
+    """按扫描版本缓存跨血缘分组（全量 8341 条不必每次检查都重建）。"""
+    stamp = (svc.loaded_at, len(svc.records))
+    cached = getattr(svc, "_cross_cache", None)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    groups = cross_group(svc.records)
+    svc._cross_cache = (stamp, groups)
+    return groups
+
+
 def cross_group(records) -> dict:
     """(台站, 期, 事件) → 该组所有生产表行（跨血缘一致性用）。"""
     groups: dict[tuple, list] = {}
@@ -34,12 +45,19 @@ def cross_group(records) -> dict:
     return groups
 
 
+class JobCancelled(Exception):
+    """任务被用户取消（各 job 函数在检查点抛出）。"""
+
+
 def run_check(svc, rec, *, want_surface: bool = False, tlag_max: float = 0.5,
               health: HealthService | None = None,
               cross_groups: dict | None = None,
               wf=None,
-              report: Callable[[float, str], None] | None = None) -> dict:
+              report: Callable[[float, str], None] | None = None,
+              is_cancelled: Callable[[], bool] | None = None) -> dict:
     def _rep(frac: float, msg: str) -> None:
+        if is_cancelled is not None and is_cancelled():
+            raise JobCancelled()
         if report:
             report(frac, msg)
 
@@ -173,7 +191,8 @@ def _prod_info(prod: dict | None, entry=None) -> dict:
 
 
 def batch_health(svc, *, limit: int | None = None,
-                 report: Callable[[float, str], None] | None = None) -> dict:
+                 report: Callable[[float, str], None] | None = None,
+                 is_cancelled: Callable[[], bool] | None = None) -> dict:
     """批量体检（``core.health.HealthService.batch``）；返回逐条结果 + 汇总。"""
     service = HealthService(svc.cfg, namespace="web")
     groups = cross_group(svc.records)
@@ -181,6 +200,8 @@ def batch_health(svc, *, limit: int | None = None,
     out: dict[str, dict] = {}
     total = max(1, len(recs))
     for i, rec in enumerate(recs):
+        if is_cancelled is not None and is_cancelled():
+            raise JobCancelled()
         if report and i % 40 == 0:
             report(i / total, f"体检 {i}/{total}")
         try:
