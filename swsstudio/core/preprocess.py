@@ -67,6 +67,87 @@ def preprocess_components(e: np.ndarray, n: np.ndarray, z: np.ndarray, fs: float
     return out[0], out[1], out[2]
 
 
+#: 看波形可用的预处理模式（与前端下拉一一对应；模式名进 API，别乱改）
+VIEW_MODES: dict[str, dict] = {
+    "raw":        {"label": "原始",            "detrend": False, "band": None},
+    "demean":     {"label": "去均值",          "detrend": False, "band": None},
+    "linear":     {"label": "去均值+去线性趋势", "detrend": True,  "band": None},
+    "bp_0.02_20": {"label": "带通 0.02–20 Hz",  "detrend": True,  "band": (0.02, 20.0)},
+    "bp_0.1_20":  {"label": "带通 0.1–20 Hz",   "detrend": True,  "band": (0.1, 20.0)},
+    "bp_1_8":     {"label": "带通 1–8 Hz",      "detrend": True,  "band": (1.0, 8.0)},
+}
+DEFAULT_VIEW_MODE = "bp_0.02_20"
+
+
+def normalize_view_mode(mode: str | None) -> str:
+    """未知模式一律回落默认（宁可显示默认滤波，也不要把坏参数当合法值传下去）。"""
+    m = str(mode or "").strip()
+    return m if m in VIEW_MODES else DEFAULT_VIEW_MODE
+
+
+_FILTER_CACHE: dict[tuple[int, float, str], np.ndarray] = {}
+
+
+def detrend_filtered(x: np.ndarray, fs: float) -> np.ndarray:
+    """对**已带通**的数据做分块去趋势（每 20 s 一段线性趋势）。
+
+    ⚠ 普通 ``sosfiltfilt`` 是零相位，但它对常数/线性项只会衰减、不会消除：
+    DPZ 速度记录里带通后仍会留下 2 units 级的直流台阶（实测 0.02–20 Hz：均值 2.4，
+    原来去均值只有 4e-7）⇒ 画出来波形整体上下偏移。分块去趋势把台阶压掉，
+    段长取 20 s（远大于 0.02 Hz 的 50 s 周期之外的高频主体，不会削掉有效信号）。
+    """
+    x = np.asarray(x, dtype=float)
+    n = x.size
+    if n < 8:
+        return x - np.mean(x) if n else x
+    seg = max(64, int(round(20.0 * fs)))
+    nseg = int(np.ceil(n / seg))
+    edges = np.linspace(0, n, nseg + 1).round().astype(int)
+    for k in range(nseg):
+        i0, i1 = int(edges[k]), int(edges[k + 1])
+        if i1 - i0 >= 3:
+            x[i0:i1] = linear_detrend(x[i0:i1])
+    return x
+
+
+def linear_detrend(x: np.ndarray) -> np.ndarray:
+    """最小二乘去线性趋势（scipy.signal.detrend 等价，这里自己写省一个依赖点）。"""
+    x = np.asarray(x, dtype=float)
+    n = x.size
+    if n < 3:
+        return x - np.mean(x) if n else x
+    i = np.arange(n, dtype=float)
+    a = np.vstack([i, np.ones(n)]).T
+    coef, *_ = np.linalg.lstsq(a, x, rcond=None)
+    return x - a @ coef
+
+
+def prepare_for_view(e: np.ndarray, n: np.ndarray, z: np.ndarray, fs: float,
+                     mode: str = DEFAULT_VIEW_MODE) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """**只给看波形用**的预处理（去均值 / 去线性趋势 / 带通）。
+
+    ⚠ 与测量完全无关：测量/Harn(测量窗)/MFAST 生产表口径一律走原始数据，
+    这里算出来的数组只进前端画图，不参与任何数字计算。
+    带通失败（数据太短/频带非法）时**回落到去线性趋势**而不是抛错 —— 看波形
+    不该因为滤波失败就整块画不出来；调用方通过返回值判断是否真的滤了波。
+    """
+    m = VIEW_MODES.get(normalize_view_mode(mode), VIEW_MODES[DEFAULT_VIEW_MODE])
+    out = []
+    for x in (e, n, z):
+        y = np.asarray(x, dtype=float).copy()
+        y -= np.mean(y)
+        if m["detrend"]:
+            y = linear_detrend(y)
+        if m["band"]:
+            try:
+                y = butter_bandpass(y, fs, m["band"][0], m["band"][1])
+                y = detrend_filtered(y, fs)   # 压掉带通残留的直流/长周期台阶
+            except ValueError:
+                pass                      # 太短/非法频带：保持去趋势结果
+        out.append(y)
+    return out[0], out[1], out[2]
+
+
 def window_indices(wf: Waveform, t_start: float, t_end: float,
                    min_samples: int = 20) -> tuple[int, int]:
     i0, i1, _ = window_indices_clipped(wf, t_start, t_end, min_samples)

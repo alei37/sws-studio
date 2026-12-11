@@ -112,6 +112,9 @@ export interface WaveformJson {
   n: number[]
   z: number[]
   fullT: [number, number]
+  /** 画图用的预处理模式 id（raw / demean / linear / bp_*） */
+  pre?: string
+  preLabel?: string
   sPick: number | null
   meta: Record<string, number | string | null>
 }
@@ -178,8 +181,12 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ ...filter, offset, limit }) },
       20000),
   record: (id: string) => req<any>(`/api/records/${encodeURIComponent(id)}`),
-  waveform: (id: string, maxpts = 20000) =>
-    req<WaveformJson>(`/api/records/${encodeURIComponent(id)}/waveform?maxpts=${maxpts}`),
+  waveform: (id: string, maxpts = 20000, pre?: string) =>
+    req<WaveformJson>(`/api/records/${encodeURIComponent(id)}/waveform?maxpts=${maxpts}` +
+      (pre ? `&pre=${encodeURIComponent(pre)}` : '')),
+  setViewPre: (mode: string) =>
+    req<{ viewPre: string; label: string; modes: { id: string; label: string }[] }>(
+      '/api/workspace/preprocess', { method: 'PATCH', body: JSON.stringify({ mode }) }),
   history: (id: string) => req<any>(`/api/records/${encodeURIComponent(id)}/history`),
   plot: (id: string, which: 'fs' | 'motion' | 'surface', variant?: string) =>
     req<any>(`/api/records/${encodeURIComponent(id)}/plotdata/${which}` +

@@ -4,8 +4,12 @@ from __future__ import annotations
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
 
+import logging
+
 from ..serialize import measurement, mfast_row, num, record_row, review
 from .deps import record_of, svc_of
+
+LOG = logging.getLogger("swsstudio.web.record_routes")
 
 router = APIRouter(tags=["records"])
 
@@ -48,14 +52,32 @@ def record_detail(request: Request, record_id: str):
 
 @router.get("/records/{record_id}/waveform")
 def waveform(request: Request, record_id: str,
-             maxpts: int = Query(default=20000, ge=200, le=50000)):
-    """三分量波形（降采样；共享时间轴）。"""
+             maxpts: int = Query(default=20000, ge=200, le=50000),
+             pre: str | None = Query(default=None, description="看图预处理模式，见 core.preprocess.VIEW_MODES（缺省=配置里的默认）")):
+    """三分量波形（降采样；共享时间轴）。
+
+    ``pre``：**只影响画图**的预处理（去均值 / 去线性趋势 / 带通）。
+    默认取配置 ``view_preprocess``；传 ``raw`` 可看未处理的原始波形。
+    测量、检查、MFAST 生产表口径**一律用原始数据**，与这里无关。
+    """
+    from ...core.preprocess import (DEFAULT_VIEW_MODE, VIEW_MODES,
+                                    normalize_view_mode, prepare_for_view)
+
     svc = svc_of(request)
     rec = record_of(request, record_id)
     try:
         wf = svc.waveform(rec)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(422, detail=f"波形读取失败：{exc}") from exc
+    mode = normalize_view_mode(pre or getattr(svc.cfg, "view_preprocess", DEFAULT_VIEW_MODE))
+    if mode == "raw":
+        e, n, z = wf.e, wf.n, wf.z
+    else:
+        try:
+            e, n, z = prepare_for_view(wf.e, wf.n, wf.z, wf.fs, mode)
+        except Exception:  # noqa: BLE001  兜底：画图不该因为预处理挂掉
+            LOG.debug("看波形预处理失败，回落原始", exc_info=True)
+            e, n, z = wf.e, wf.n, wf.z
     idx = _decimate(wf.e, maxpts)
     t = (wf.t0 + idx / wf.fs)
     return {
@@ -65,9 +87,12 @@ def waveform(request: Request, record_id: str,
         "npts": int(wf.npts),
         "maxpts": len(idx),
         "t": np.round(t, 5).tolist(),
-        "e": np.round(wf.e[idx], 4).tolist(),
-        "n": np.round(wf.n[idx], 4).tolist(),
-        "z": np.round(wf.z[idx], 4).tolist(),
+        "e": np.round(np.asarray(e)[idx], 4).tolist(),
+        "n": np.round(np.asarray(n)[idx], 4).tolist(),
+        "z": np.round(np.asarray(z)[idx], 4).tolist(),
+        # 画图用的预处理模式（前端显示在标题里，避免"这不是原始数据"的误读）
+        "pre": mode,
+        "preLabel": VIEW_MODES.get(mode, VIEW_MODES[DEFAULT_VIEW_MODE])["label"],
         "fullT": [num(wf.t0), num(wf.t[-1])],
         "sPick": num(rec.s_pick),
         "meta": {k: (num(v) if isinstance(v, (int, float, np.floating)) else v)

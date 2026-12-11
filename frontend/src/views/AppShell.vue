@@ -189,6 +189,12 @@
               <input class="input mono" style="width:58px" type="number" step="0.5"
                      :value="store.band[1]" @change="setBand(1, $event)" />
               <span class="dim nowrap">Hz</span>
+              <span class="dim nowrap" style="font-size:11px">显示</span>
+              <select class="select" style="width:auto" :value="store.viewPre"
+                      :title="'波形预处理（只影响画图，不参与测量）'"
+                      @change="store.setViewPre(($event.target as HTMLSelectElement).value)">
+                <option v-for="m in store.viewPreModes" :key="m.id" :value="m.id">{{ m.label }}</option>
+              </select>
               <button class="btn sm" title="把窗对到 MFAST 生产窗" @click="store.useMfastWindow()">MFAST 窗</button>
               <button class="btn sm" title="回到默认 S 窗" @click="store.useSWindow()">S 窗</button>
               <select class="select" style="width:auto" v-model="store.engine">

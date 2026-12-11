@@ -72,6 +72,16 @@ function build() {
   applyData()
 }
 
+/** 按 [a,b] 窗内的最大值归一化；窗内全零时回落到整条记录的最大值。 */
+function normIn(a: number[], t: number[], lo: number, hi: number) {
+  const i0 = Math.max(0, Math.min(a.length - 1, Math.round((lo - t[0]) * props.waveform.fs)))
+  const i1 = Math.max(i0 + 1, Math.min(a.length, Math.round((hi - t[0]) * props.waveform.fs)))
+  let m = 0
+  for (let i = i0; i < i1; i++) m = Math.max(m, Math.abs(a[i]))
+  if (m <= 0) for (const v of a) m = Math.max(m, Math.abs(v))
+  return m > 0 ? a.map(v => v / m) : a
+}
+
 function applyData() {
   const wf = props.waveform
   if (!plot || !wf) return
@@ -82,8 +92,11 @@ function applyData() {
     for (const v of a) m = Math.max(m, Math.abs(v))
     return m > 0 ? a.map(v => v / m) : a
   }
-  const e = norm(wf.e), n = norm(wf.n), z = norm(wf.z)
-  plot.setData([t, e.map(v => v + 1.15), n, z.map(v => v - 1.15)] as any, true)
+  // 三分量各自按**当前测量窗内**的幅度归一化：去趋势/带通后整条记录的极值看着很吓人，
+  // 用全局最大值归一化会把窗里的波形压成一条直线（v1.3 之前是"整条记录"归一化）
+  const [a, b] = props.window
+  const e = normIn(wf.e, t, a, b), n = normIn(wf.n, t, a, b), z = normIn(wf.z, t, a, b)
+  plot.setData([t, e.map((v: number) => v + 1.15), n, z.map((v: number) => v - 1.15)] as any, true)
   plot.setScale('x', { min: wf.fullT[0], max: wf.fullT[1] })
   plot.setScale('y', { min: -2.1, max: 2.1 })
 }
@@ -141,6 +154,13 @@ function drawOverlay(u: uPlot) {
     ctx.fillStyle = css('--bad')
     ctx.font = '600 10px ' + css('--font')
     ctx.fillText('S', xs + 3, y0 + 11)
+  }
+  // 预处理标注（去均值/带通后**不是原始数据**，必须显式写出来）
+  const pre = props.waveform?.pre
+  if (pre && pre !== 'raw') {
+    ctx.fillStyle = css('--dim')
+    ctx.font = '10px ' + css('--font')
+    ctx.fillText(`显示：${props.waveform.preLabel || pre}（仅显示，测量仍用原始数据）`, x1 - 210, y0 + 11)
   }
   // 分量标签
   ctx.fillStyle = css('--dim')
@@ -244,8 +264,8 @@ function restyle() {
   if (plot) { build() }
 }
 
+watch(() => props.window, () => { applyData() }, { deep: true })
 watch(() => props.waveform, () => { applyData() }, { deep: false })
-watch(() => props.window, () => { plot?.redraw() }, { deep: true })
 watch(() => props.sPick, () => { plot?.redraw() })
 </script>
 

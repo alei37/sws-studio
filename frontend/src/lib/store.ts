@@ -95,6 +95,9 @@ export const useStore = defineStore('sws', {
     resolvedTheme: 'light' as 'light' | 'dark',
     /** 系统是否声明了浅色偏好（auto 循环三态时用来跳过一半） */
     systemDark: false,
+    // 看波形的预处理：只影响画图，不参与测量（raw / demean / linear / bp_0.02_20 …）
+    viewPre: 'bp_0.02_20' as string,
+    viewPreModes: [] as { id: string; label: string }[],
     busy: '' as string,
     jobs: {} as Record<string, JobJson>,
     engines: [] as any[],
@@ -130,6 +133,8 @@ export const useStore = defineStore('sws', {
         const d = ws.defaults || {}
         if (d.band) this.band = [d.band[0], d.band[1]]
         if (d.tlagMax) this.tlagMax = d.tlagMax
+        this.viewPre = ws.viewPre || this.viewPre
+        this.viewPreModes = ws.viewPreModes || []
         this.healthReady = !!ws.health?.ready
         this.healthN = Number(ws.health?.n || 0)
         this.healthCounts = ws.health?.counts || {}
@@ -271,7 +276,7 @@ export const useStore = defineStore('sws', {
       this.currentId = id
       this.busy = '读取记录…'
       try {
-        const [detail, wf] = await Promise.all([api.record(id), api.waveform(id)])
+        const [detail, wf] = await Promise.all([api.record(id), api.waveform(id, 20000, this.viewPre)])
         if (gen !== _gen) return                 // 期间又切了记录
         this.current = detail
         this.waveform = wf
@@ -373,6 +378,25 @@ export const useStore = defineStore('sws', {
       if (!v || v === this.activeVariant) return
       this.activeVariant = v
       this.loadPlots()
+    },
+
+    /** 换「看波形」的预处理：重拉当前记录的波形（**不重算测量**）。 */
+    async setViewPre(mode: string) {
+      if (mode === this.viewPre) return
+      this.viewPre = mode
+      try {
+        const r = await api.setViewPre(mode)      // 记住选择
+        this.viewPreModes = r.modes?.length ? r.modes : this.viewPreModes
+      } catch { /* 存不上不影响本次显示 */ }
+      const id = this.currentId
+      if (!id) return
+      const gen = _gen
+      try {
+        const wf = await api.waveform(id, 20000, mode)
+        if (gen === _gen && id === this.currentId) this.waveform = wf
+      } catch (e: any) {
+        this.error = `波形重载失败：${e.message}`
+      }
     },
 
     useMfastWindow() {

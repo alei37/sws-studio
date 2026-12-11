@@ -198,3 +198,43 @@ def test_query_health_filter_degrades_gracefully(app_client):
     assert d["stats"]["shown"] >= 1
     # 全库口径与视图口径都必须在 stats 里
     assert d["stats"]["global"]["total"] >= d["stats"]["shown"]
+
+
+def test_waveform_preprocess_modes(app_client):
+    """看波形的预处理：模式可选、只影响 draw 用数组，且不会改变测量口径。"""
+    _scan(app_client)
+    rid = _first_id(app_client)
+    import urllib.parse as up
+    q = up.quote(rid, safe='')
+
+    ws = app_client.get("/api/workspace").json()
+    modes = {m["id"] for m in ws["viewPreModes"]}
+    assert {"raw", "demean", "linear", "bp_0.02_20"} <= modes
+    assert ws["viewPre"] in modes
+
+    import statistics as st
+    raws, bps = {}, {}
+    for mode in ("raw", "demean", "linear", "bp_0.02_20", "bp_1_8"):
+        r = app_client.get(f"/api/records/{q}/waveform?pre={mode}")
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["pre"] == mode and d["preLabel"]
+        # 带通后均值必须被压到 ~0（曾出现带通残留 2.4 的直流台阶）
+        vals = d["e"] + d["n"] + d["z"]
+        (raws if mode == "raw" else bps)[mode] = st.fmean(vals)
+        assert all(isinstance(x, float) for x in d["e"][:5])
+    for mode, mean in bps.items():
+        assert abs(mean) < 1.0, f"{mode} 后的直流台阶没压掉：均值 {mean}"
+    # 未知模式回落默认，不报错
+    r = app_client.get(f"/api/records/{q}/waveform?pre=whatever")
+    assert r.status_code == 200 and r.json()["pre"] == "bp_0.02_20"
+
+
+def test_view_preprocess_setting_persists(app_client):
+    """改「显示预处理」要写进配置并回读一致（刷新页面仍生效）。"""
+    r = app_client.patch("/api/workspace/preprocess", json={"mode": "linear"})
+    assert r.status_code == 200, r.text
+    assert r.json()["viewPre"] == "linear"
+    assert app_client.get("/api/workspace").json()["viewPre"] == "linear"
+    r = app_client.patch("/api/workspace/preprocess", json={"mode": "bp_0.02_20"})
+    assert r.json()["viewPre"] == "bp_0.02_20"

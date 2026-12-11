@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from ...core.preprocess import VIEW_MODES, normalize_view_mode
 from ..filters import FilterSpec, apply_filter
 from ..serialize import record_row
 from .deps import svc_of
@@ -50,6 +51,24 @@ def _row(svc, rec, reviews) -> dict:
                       nograde=svc.nograde_info(rec), review=reviews.get(rec.id))
 
 
+@router.patch("/workspace/preprocess")
+def set_view_preprocess(request: Request, body: dict):
+    """改「看波形」的预处理模式（写进配置文件，下次启动仍生效）。
+
+    ⚠ 只影响画图；测量/检查/MFAST 口径一律用原始数据。
+    """
+    svc = svc_of(request)
+    mode = normalize_view_mode(body.get("mode"))
+    svc.cfg.view_preprocess = mode
+    try:
+        svc.cfg.save()
+    except OSError as exc:
+        raise HTTPException(500, f"配置保存失败：{exc}") from exc
+    return {"viewPre": mode,
+            "label": VIEW_MODES[mode]["label"],
+            "modes": [{"id": k, "label": v["label"]} for k, v in VIEW_MODES.items()]}
+
+
 @router.get("/workspace")
 def workspace(request: Request):
     svc = svc_of(request)
@@ -72,6 +91,8 @@ def workspace(request: Request):
             "windowPost": cfg.default_window_post,
             "tlagMax": cfg.tlag_max,
         },
+        "viewPre": getattr(cfg, "view_preprocess", "bp_0.02_20"),
+        "viewPreModes": [{"id": k, "label": v["label"]} for k, v in VIEW_MODES.items()],
         "reviewDecisions": ["pass", "fail", "flag", "cycle"],
     }
 

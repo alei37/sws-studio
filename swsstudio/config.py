@@ -149,6 +149,9 @@ class AppConfig:
     # v0.17：记住上次用的模式（分析为主，测量模式默认）；自动体检仍默认开
     last_mode: str = "measure"
     auto_health_check: bool = True
+    # 看波形的预处理（**只影响画图**，不参与测量）：见 core.preprocess.VIEW_MODES
+    #   raw / demean / linear / bp_0.02_20 / bp_0.1_20 / bp_1_8
+    view_preprocess: str = "bp_0.02_20"
 
     # ------------------------------------------------------------------
     def __post_init__(self) -> None:
