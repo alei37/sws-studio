@@ -50,6 +50,48 @@ def record_detail(request: Request, record_id: str):
     }
 
 
+@router.get("/records/{record_id}/bundle")
+def record_bundle(request: Request, record_id: str,
+                  pre: str | None = Query(default=None),
+                  span: float = Query(default=20.0, ge=1.0, le=600.0),
+                  tab: str = Query(default="", description="顺带取哪张图：fs/motion/surface，空=不取"),
+                  maxpts: int = Query(default=20000, ge=200, le=50000)):
+    """**切记录用的合并请求**：详情 + 波形 + 历史（+ 指定 tab 的绘图数据）。
+
+    原来切一条记录要发 5 个请求（record / waveform / history / plotdata×2），
+    其中 fs、motion 两张图在当前 tab 不是它们时根本用不上。合并后 1 个请求，
+    并按 tab 只取真正要显示的那张图。响应里 ``partial: true`` 表示某项因为
+    没有测量而缺失（不算错误）。
+    """
+    from ..measure_service import artifact_json
+    from .measure_routes import history as history_route
+    from .plot_routes import _pick_measurement   # 复用同一套"挑哪条测量"逻辑
+
+    svc = svc_of(request)
+    rec = record_of(request, record_id)
+
+    out = dict(record_detail(request, record_id))
+    out["waveform"] = waveform(request, record_id, maxpts=maxpts, pre=pre, span=span)
+    out["history"] = history_route(request, record_id)
+
+    plot = None
+    if tab in ("fs", "motion", "surface"):
+        m = _pick_measurement(svc, rec, None)
+        if m is None:
+            plot = {"available": False, "reason": "该记录没有可画的测量（历史 MFAST 或 EV）"}
+        else:
+            data = artifact_json(m, tab, maxpts=maxpts)
+            plot = ({"available": True, "measurement": measurement(m), "data": data,
+                     "variants": [measurement(x) for x in svc.measurements_for(rec.id)]}
+                    if data else
+                    {"available": False,
+                     "reason": f"测量 {m.engine}/{m.variant} 没有 {tab} 数据",
+                     "measurement": measurement(m)})
+    out["plot"] = plot
+    out["plotTab"] = tab if plot is not None else ""
+    return out
+
+
 @router.get("/records/{record_id}/waveform")
 def waveform(request: Request, record_id: str,
              maxpts: int = Query(default=20000, ge=200, le=50000),

@@ -152,6 +152,15 @@ fs 分母、motion 轴序、stability 其余字段**测不出来**，已由 `tes
 - ⚠ 带通是零相位 `sosfiltfilt`，但**对常数/线性项只衰减不消除** ⇒ 带通后还要分块（20 s）去趋势，
   否则会残留 ~2.4 的直流台阶（已由 `tests/test_web_api.py::test_waveform_preprocess_modes` 守住）。
 
+### 性能：切一条记录只发 1 个请求
+
+`GET /api/records/{id}/bundle?pre=&span=&tab=` 一次拿齐「记录详情 + 波形 + 历史测量
+(+ 当前标签页需要的绘图数据)」。之前是 5 个独立请求（record / waveform / history /
+plotdata/fs / plotdata/motion），其中 fs、motion 两张图在检查模式下**根本不显示却照拉**。
+
+实测：切一条记录的中位延迟 **135 ms → 33 ms**，请求数 **5 → 1**（连切 5 条 = 5 个请求）。
+绘图数据改为**按标签页懒加载**（`store.ensurePlot(tab)`），已加载过的不重复请求。
+
 ### 左栏（逐条过记录）
 
 | 功能 | 说明 |

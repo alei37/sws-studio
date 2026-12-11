@@ -277,27 +277,46 @@ export const useStore = defineStore('sws', {
       const gen = ++_gen
       this.currentId = id
       this.busy = '读取记录…'
+      // 只有当前 tab 是「快慢波 / 质点运动」时才顺带取那张图：
+      // 检查模式下这两张图根本不显示，以前也照拉不误（每切一条记录多 2 个请求）。
+      const wantTab = (this.tab === 'fs' || this.tab === 'motion') ? this.tab : ''
       try {
-        const [detail, wf] = await Promise.all([
-          api.record(id), api.waveform(id, 20000, this.viewPre, this.viewSpan)])
+        const b = await api.bundle(id, {
+          pre: this.viewPre, span: this.viewSpan, tab: wantTab, maxpts: 20000,
+        })
         if (gen !== _gen) return                 // 期间又切了记录
-        this.current = detail
-        this.waveform = wf
-        this.commentDraft = detail.review?.comment || ''
-        const s = wf.sPick ?? detail.record.sPick
+        this.current = b
+        this.waveform = b.waveform
+        this.commentDraft = b.review?.comment || ''
+        const s = b.waveform?.sPick ?? b.record?.sPick
+        const wf = b.waveform
         const d = this.workspace?.defaults || {}
         const pre = d.windowPre ?? 0.5
         const post = d.windowPost ?? 0.9
-        const dur = wf.fullT[1]
-        this.window = s != null
+        const dur = wf?.fullT?.[1] ?? 0
+        this.window = (s != null && dur > 0)
           ? [Math.max(0, s - pre), Math.min(dur, s + post)]
           : [Math.max(0, dur * 0.2), Math.min(dur, dur * 0.2 + 2.5)]
-        await this.loadMeasurements()
-        if (gen !== _gen) return
+
+        // 历史测量（bundle 里已经带回，不再单独发 /history）
+        const hist = b.history?.measurements || []
+        this.measurements = hist
+        this.activeVariant = hist.find((m: MeasurementJson) => m.isOk)?.variant
+          || hist[0]?.variant || ''
+        this.lastMeasure = null
+
+        // 绘图数据：bundle 里带回来的那张图直接用；其余按需在切 tab 时再取
+        this.plotFs = null
+        this.plotMotion = null
+        this.plotSurface = null
+        if (b.plot && b.plotTab === 'fs') this.plotFs = b.plot
+        else if (b.plot && b.plotTab === 'motion') this.plotMotion = b.plot
+        if (b.plot?.variants?.length) this.measurements = b.plot.variants
+
         this.check = null
         this.tab = this.mode === 'check' ? 'stability' : this.tab
         if (this.tab === 'stability' && this.mode === 'check') await this.runCheck(false)
-        else await this.loadPlots()
+        else await this.ensurePlot(this.tab)
       } catch (e: any) {
         if (gen === _gen) this.error = `读取失败：${e.message}`
       } finally {
@@ -317,18 +336,28 @@ export const useStore = defineStore('sws', {
       this.lastMeasure = null
     },
 
-    async loadPlots() {
-      if (!this.currentId) return
+    /** 按需加载某张图（同一记录已加载过就不重复请求）。 */
+    async ensurePlot(tab: string, force = false) {
       const id = this.currentId
-      const [fs, mot] = await Promise.all([
-        api.plot(id, 'fs', this.activeVariant).catch(() => null),
-        api.plot(id, 'motion', this.activeVariant).catch(() => null),
-      ])
-      if (this.currentId !== id) return
-      this.plotFs = fs
-      this.plotMotion = mot
-      if (fs?.variants?.length) this.measurements = fs.variants
-      this.plotSurface = null
+      if (!id) return
+      if (tab !== 'fs' && tab !== 'motion') return
+      const have = tab === 'fs' ? this.plotFs : this.plotMotion
+      if (have && !force) return
+      const gen = _gen
+      try {
+        const d = await api.plot(id, tab, this.activeVariant).catch(() => null)
+        if (gen !== _gen || id !== this.currentId) return
+        if (tab === 'fs') this.plotFs = d
+        else this.plotMotion = d
+        if (d?.variants?.length) this.measurements = d.variants
+      } catch (e: any) {
+        if (gen === _gen) this.error = `绘图数据加载失败：${e.message}`
+      }
+    },
+
+    /** 兼容旧调用：两张图都取（仅"导出/对比"等需要时用）。 */
+    async loadPlots() {
+      await Promise.all([this.ensurePlot('fs', true), this.ensurePlot('motion', true)])
     },
 
     async loadSurface() {

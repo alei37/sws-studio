@@ -261,3 +261,37 @@ def test_waveform_window_is_s_centered(app_client):
     # span 参数生效
     d2 = app_client.get(f"/api/records/{q}/waveform?span=6").json()
     assert d2["viewT"][1] - d2["viewT"][0] <= min(6.0, d["fullT"][1] - d["fullT"][0]) + 1e-6
+
+
+def test_record_bundle_matches_individual_endpoints(app_client):
+    """合并请求必须与三个独立端点给出**同样**的数据（切记录只发 1 个请求的代价）。"""
+    _scan(app_client)
+    import urllib.parse as up
+    q = up.quote(_first_id(app_client), safe='')
+
+    b = app_client.get(f"/api/records/{q}/bundle?pre=auto&span=20").json()
+    detail = app_client.get(f"/api/records/{q}").json()
+    wf = app_client.get(f"/api/records/{q}/waveform?pre=auto&span=20").json()
+    hist = app_client.get(f"/api/records/{q}/history").json()
+
+    assert b["record"]["id"] == detail["record"]["id"]
+    assert b["record"]["basename"] == detail["record"]["basename"]
+    assert b["waveform"]["t"] == wf["t"], "波形时间轴必须逐点一致"
+    assert b["waveform"]["e"] == wf["e"]
+    assert b["waveform"]["viewT"] == wf["viewT"]
+    assert b["history"]["measurements"] == hist["measurements"]
+    assert b["plot"] is None, "没指定 tab 时不该白算一张图"
+
+
+def test_record_bundle_plot_only_when_tab_requested(app_client):
+    """只有指定 tab 才带绘图数据（fs/motion），避免每切一条都多算两张图。"""
+    _scan(app_client)
+    import urllib.parse as up
+    q = up.quote(_first_id(app_client), safe='')
+    for tab in ("fs", "motion", "surface"):
+        d = app_client.get(f"/api/records/{q}/bundle?tab={tab}").json()
+        assert d["plotTab"] == tab
+        assert d["plot"] is not None, f"tab={tab} 没带回绘图数据"
+    # 未知 tab 不该 500，也不该瞎算
+    d = app_client.get(f"/api/records/{q}/bundle?tab=nonsense").json()
+    assert d["plot"] is None

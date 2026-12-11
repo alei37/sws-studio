@@ -58,6 +58,7 @@
 | GET | `/api/export/{review,annotations}.csv` | 导出核验表 / 标注表 |
 | POST | `/api/export/view.csv` | 导出当前筛选视图 |
 | WS | `/ws/jobs` | 任务进度（scan / measure / check / health） |
+| GET | `/api/records/{id}/bundle` | 切记录用的合并请求：详情 + 波形 + 历史（+ `tab=` 指定的绘图数据） |
 | GET | `/api/docs` | OpenAPI（交互式） |
 
 ## 4. 并发与安全
@@ -76,6 +77,7 @@
 | 扫描 8341 条（冷，含目录 stat） | 1.5–9 s（视 cache 新旧与磁盘缓存） |
 | 扫描（同一批再扫一次） | ~0.5 s |
 | 记录查询（400 行 + 全量统计） | ~70 ms |
+| **切一条记录（合并请求）** | **~33 ms（原来是 135 ms / 5 个请求）** |
 | 波形 6000 点 | ~36 ms |
 | 历史 MFAST 回放 | ~7 ms |
 | 检查 MFAST（不含 λ² 面） | ~77 ms |

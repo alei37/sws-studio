@@ -185,6 +185,15 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ ...filter, offset, limit }) },
       20000),
   record: (id: string) => req<any>(`/api/records/${encodeURIComponent(id)}`),
+  /** 切记录用的合并请求：详情 + 波形 + 历史（+ 指定 tab 的绘图数据） */
+  bundle: (id: string, opts: { pre?: string; span?: number; tab?: string; maxpts?: number } = {}) => {
+    const q = new URLSearchParams()
+    if (opts.pre) q.set('pre', opts.pre)
+    if (opts.span) q.set('span', String(opts.span))
+    if (opts.tab) q.set('tab', opts.tab)
+    if (opts.maxpts) q.set('maxpts', String(opts.maxpts))
+    return req<any>(`/api/records/${encodeURIComponent(id)}/bundle?${q}`, undefined, 60000)
+  },
   waveform: (id: string, maxpts = 20000, pre?: string, span = 20) =>
     req<WaveformJson>(`/api/records/${encodeURIComponent(id)}/waveform?maxpts=${maxpts}&span=${span}` +
       (pre ? `&pre=${encodeURIComponent(pre)}` : '')),

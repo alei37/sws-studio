@@ -523,6 +523,8 @@ async function loadPanels() {
   } catch { panelData.value = null }
 }
 watch(() => store.currentId, () => { panelData.value = null })
+// 切到快慢波/质点运动时才去取那张图（不再每条记录都预取两张）
+watch(() => store.tab, (t) => { store.ensurePlot(t) })
 // 当前行滚进视口：键盘 ←/→ 切记录、以及排序/筛选后列表重排，都要跟一次
 // （否则改完排序，当前行可能停在视口外 —— v1.2 截图里出现过）
 function scrollCurrentIntoView() {
