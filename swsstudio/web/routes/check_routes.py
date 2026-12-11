@@ -110,8 +110,11 @@ def health_results(request: Request):
 
 @router.post("/health/batch")
 def health_batch(request: Request, limit: int | None = Query(default=None)):
-    """批量体检（后台 job）。"""
+    """批量体检（后台 job）；已有体检在跑/排队时直接复用（不叠加）。"""
     svc = svc_of(request)
+    existing = svc.active_job("health")
+    if existing is not None:
+        return {"job": existing.to_dict(), "reused": True}
 
     def work(job):
         try:
@@ -127,4 +130,4 @@ def health_batch(request: Request, limit: int | None = Query(default=None)):
         return _jsonable(res)
 
     job = svc.run_job("health", work)
-    return {"job": job.to_dict()}
+    return {"job": job.to_dict(), "reused": False}

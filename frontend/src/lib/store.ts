@@ -5,6 +5,37 @@ import { api, openJobSocket, type Decision, type FilterSpec, type JobJson,
 
 export type Mode = 'review' | 'check' | 'annotate' | 'map'
 export type Tab = 'fs' | 'motion' | 'surface' | 'stability' | 'panels'
+export type Theme = 'light' | 'dark' | 'auto'
+
+const MQ_DARK = '(prefers-color-scheme: dark)'
+
+/** 把「期望主题」解析成实际生效的 light/dark，并写到 <html data-theme>。 */
+function resolveTheme(want: Theme): 'light' | 'dark' {
+  if (want === 'auto') {
+    const mq = window.matchMedia?.(MQ_DARK)
+    return mq?.matches ? 'dark' : 'light'
+  }
+  return want === 'dark' ? 'dark' : 'light'
+}
+
+/** 应用主题：写 data-theme、记忆选择、通知所有画布重绘。 */
+export function applyTheme(want: Theme, persist = true): 'light' | 'dark' {
+  const resolved = resolveTheme(want)
+  document.documentElement.dataset.theme = resolved
+  document.documentElement.style.colorScheme = resolved   // 原生控件（select/滚动条）也跟着变
+  if (persist) localStorage.setItem(LS.theme, want)
+  window.dispatchEvent(new Event('themechange'))
+  return resolved
+}
+
+/** 监听系统主题变化；auto 模式下系统一换，页面立刻跟着换。返回取消函数。 */
+export function watchSystemTheme(onChange: (dark: boolean) => void): () => void {
+  const mq = window.matchMedia?.(MQ_DARK)
+  if (!mq) return () => {}
+  const handler = (e: MediaQueryListEvent) => onChange(e.matches)
+  mq.addEventListener('change', handler)
+  return () => mq.removeEventListener('change', handler)
+}
 
 let _toastTimer = 0
 /** 记录代次：每次切记录 +1；异步回包只在代次未变时写入状态（防旧记录覆盖新记录） */
@@ -57,7 +88,12 @@ export const useStore = defineStore('sws', {
     healthJob: '' as string,
     mode: 'review' as Mode,
     tab: 'fs' as Tab,
-    theme: localStorage.getItem(LS.theme) || 'light',
+    // light | dark | auto（auto = 跟随主机/系统的 prefers-color-scheme）
+    theme: (localStorage.getItem(LS.theme) as Theme) || 'auto',
+    /** auto 模式下「此刻实际是深色还是浅色」——所有画布/图表按这个取色 */
+    resolvedTheme: 'light' as 'light' | 'dark',
+    /** 系统是否声明了浅色偏好（auto 循环三态时用来跳过一半） */
+    systemDark: false,
     busy: '' as string,
     jobs: {} as Record<string, JobJson>,
     engines: [] as any[],
@@ -75,7 +111,13 @@ export const useStore = defineStore('sws', {
   actions: {
     // ---------------------------------------------------------- 启动
     async boot() {
-      document.documentElement.dataset.theme = this.theme
+      // 主题：先按用户选择（默认 auto = 跟随主机）落定，再接管系统变化
+      this.systemDark = !!window.matchMedia?.(MQ_DARK)?.matches
+      this.resolvedTheme = applyTheme(this.theme, false)
+      watchSystemTheme((dark) => {
+        this.systemDark = dark
+        if (this.theme === 'auto') this.setTheme('auto')
+      })
       try {
         const [ws, facets, eng] = await Promise.all([
           api.workspace(), api.facets(), api.engines(),
@@ -105,10 +147,16 @@ export const useStore = defineStore('sws', {
       _toastTimer = window.setTimeout(() => { this.toast = '' }, 4000)
     },
 
-    setTheme(t: string) {
+    setTheme(t: Theme) {
       this.theme = t
-      document.documentElement.dataset.theme = t
-      localStorage.setItem(LS.theme, t)
+      this.resolvedTheme = applyTheme(t)
+      this.systemDark = !!window.matchMedia?.(MQ_DARK)?.matches
+    },
+
+    /** 在三态间轮转：跟随主机 → 浅色 → 深色 → 跟随主机 */
+    cycleTheme() {
+      const order: Theme[] = ['auto', 'light', 'dark']
+      this.setTheme(order[(order.indexOf(this.theme) + 1) % 3])
     },
 
     // ---------------------------------------------------------- 记录表
@@ -417,17 +465,30 @@ export const useStore = defineStore('sws', {
 
     async runHealth(limit?: number) {
       try {
-        const { job } = await api.healthBatch(limit)
+        const j: any = await api.healthBatch(limit)
+        if (j?.reused && j.job) {
+          this.healthJob = j.job.id
+          this.status('体检正在进行中（复用同一个任务）')
+          return
+        }
+        const { job } = j
         this.healthJob = job.id
         this.jobs[job.id] = job
         this.status('批量体检已开始（后台）')
       } catch (e: any) { this.status(`体检失败：${e.message}`) }
     },
 
+    /** 切模式：'check' 只是「把检查相关的图/面板放到显眼位置」，不再强行改 tab */
     setMode(m: Mode) {
+      const prev = this.mode
       this.mode = m
-      if (m === 'check') { this.tab = 'stability'; this.runCheck(false) }
-      else if (this.tab === 'stability') this.tab = 'fs'
+      if (m === 'check') {
+        // 进检查模式时若当前停在快慢波/质点运动，默认切到稳定性（那才是检查用的图）
+        if (this.tab === 'fs' || this.tab === 'motion') this.tab = 'stability'
+        this.runCheck(false)
+      } else if (prev === 'check' && this.tab === 'stability') {
+        this.tab = 'fs'
+      }
     },
 
     setTab(t: Tab) {
@@ -435,7 +496,7 @@ export const useStore = defineStore('sws', {
       if (t === 'surface') {
         // 目标函数面来自「检查 MFAST」（带 tlag/生产窗），历史测量的 artifacts 里通常没有
         if (this.check?.state === 'ok' && this.check.surface) return
-        if (this.mode !== 'check') this.mode = 'check'
+        this.mode = 'check'          // 只标记模式，**不要**走 setMode（它会把 tab 改回 stability）
         this.runCheck(true)
       }
     },

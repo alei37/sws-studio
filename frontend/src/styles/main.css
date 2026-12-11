@@ -62,6 +62,12 @@
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .35);
 }
 
+/* 主题按钮（跟随主机 / 浅 / 深 三态） */
+.theme-btn { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; min-width: auto; }
+.theme-btn .theme-ico { font-size: 13px; line-height: 1; }
+.theme-btn .theme-label { font-size: 11px; letter-spacing: .02em; }
+@media (max-width: 1320px) { .theme-btn .theme-label { display: none; } }
+
 * { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; }
 body {
@@ -100,12 +106,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------------------------------------------------------------- 顶栏 */
 .topbar {
   display: flex; align-items: center; gap: 14px; padding: 0 14px;
+  min-width: 0;      /* 内部 .stats 已 overflow:hidden，右侧按钮永不被挤出视口 */
   background: var(--panel); border-bottom: 1px solid var(--line);
   box-shadow: 0 1px 0 rgba(0,0,0,.02);
   position: relative; z-index: 5;
 }
 .brand { display: flex; align-items: baseline; gap: 8px; font-weight: 650;
-         letter-spacing: -.2px; }
+         letter-spacing: -.2px; white-space: nowrap; flex: none; }
+.seg { flex: none; }
 .brand b { font-size: 15px; }
 .brand span { font-size: 11px; color: var(--dim); font-weight: 500; }
 .seg { display: flex; background: var(--panel-2); border: 1px solid var(--line);
@@ -116,7 +124,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .seg button.on { background: var(--panel); color: var(--ink); font-weight: 600;
                  box-shadow: 0 1px 3px rgba(0,0,0,.12); }
-.stats { display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
+.stats { display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden;
+         min-width: 0; flex: 0 1 auto; }
+/* 窄屏逐步收起次要按钮/计数，保证「主题」「?」永远可见 */
+@media (max-width: 1560px) { .hide-mid { display: none; } }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
         border-radius: 999px; font-size: 11.5px; background: var(--panel-2);
         border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
@@ -155,6 +166,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
   color: var(--dim); }
 .row { display: flex; align-items: center; gap: 8px; }
+.nowrap { white-space: nowrap; }
+/* 测量工具条：允许换行 + 标签不撑开，窄屏下不会把「测量」按钮挤扁 */
+.measure-bar { padding: 4px 12px 8px; gap: 8px; flex-wrap: wrap; row-gap: 6px; }
+.measure-bar .input, .measure-bar .btn, .measure-bar .select { flex: none; }
 .spacer { flex: 1; }
 .hair { height: 1px; background: var(--line); margin: 8px 0; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -195,7 +210,7 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
 .grade.A { background: var(--ok-soft); color: var(--ok); }
 .grade.B { background: var(--accent-soft); color: var(--accent); }
 .grade.C, .grade.D { background: var(--warn-soft); color: var(--warn); }
-.grade.N, .grade. { background: var(--panel-2); color: var(--dim); }
+.grade.N { background: var(--panel-2); color: var(--dim); }
 
 /* ---------------------------------------------------------------- 中区 */
 .wave-wrap { position: relative; background: var(--panel); border-bottom: 1px solid var(--line); }

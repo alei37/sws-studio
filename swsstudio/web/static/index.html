@@ -3,9 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 深浅主题：跟随主机系统设置（prefers-color-scheme），无闪烁 -->
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6f9" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1620" />
     <title>SWS Studio</title>
-    <script type="module" crossorigin src="/assets/index-BASUnO08.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-9y-JJDTr.css">
+    <script>
+      // 在首帧前定主题：localStorage 里的选择优先，没有/为 auto 就看系统。
+      // 内联执行（不是 module）⇒ 一定早于 CSS 与 Vue 渲染，避免刷新时闪白底。
+      (function () {
+        var want = 'auto';
+        try { want = localStorage.getItem('sws-theme') || 'auto' } catch (e) {}
+        var dark = want === 'dark' ||
+          (want !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        var t = dark ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+        document.documentElement.style.colorScheme = t;
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-MGHIIeiG.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Cvx_PpKU.css">
   </head>
   <body>
     <div id="app"></div>

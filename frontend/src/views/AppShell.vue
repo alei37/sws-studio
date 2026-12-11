@@ -17,7 +17,7 @@
         <span class="chip bad">不合格 <b>{{ store.stats.counts.fail }}</b></span>
         <span class="chip flag">待复核 <b>{{ store.stats.counts.flag }}</b></span>
         <span class="chip warn">半周期 <b>{{ store.stats.counts.cycle }}</b></span>
-        <span v-if="store.healthReady" class="chip">体检 <b>{{ store.healthN }}</b></span>
+        <span v-if="store.healthReady" class="chip hide-mid">体检 <b>{{ store.healthN }}</b></span>
       </div>
       <div class="spacer"></div>
       <span v-if="healthPct > 0 && healthPct < 1" class="chip accent">
@@ -26,10 +26,14 @@
       <button class="btn sm" title="后台批量体检（读 .clustxy，不重跑）"
               @click="store.runHealth()">体检</button>
       <button class="btn sm" title="重新扫描数据目录" @click="store.scan(true)">扫描</button>
-      <button class="btn sm" title="导出当前视图 CSV" @click="store.exportView()">导出视图</button>
+      <button class="btn sm hide-mid" title="导出当前视图 CSV" @click="store.exportView()">导出视图</button>
       <button class="btn sm" title="导出核验判定表" @click="store.exportReview()">导出核验</button>
-      <button class="btn sm icon" :title="store.theme === 'dark' ? '切浅色' : '切深色'"
-              @click="toggleTheme">{{ store.theme === 'dark' ? '☀' : '☾' }}</button>
+      <button class="btn sm icon theme-btn" :title="themeTip" @click="store.cycleTheme()">
+        <span v-if="store.theme === 'auto'" class="theme-ico">◐</span>
+        <span v-else-if="store.theme === 'dark'" class="theme-ico">☾</span>
+        <span v-else class="theme-ico">☀</span>
+        <span class="theme-label">{{ themeLabel }}</span>
+      </button>
       <button class="btn sm icon" title="快捷键" @click="help = !help">?</button>
     </header>
 
@@ -133,8 +137,8 @@
                           @windowChange="(w) => (store.window = w)"
                           @windowFinished="onWindowFinished"
                           @seek="(t) => (store.window = [t, t + 1.4])" />
-            <div class="row" style="padding:4px 12px 8px; gap:10px">
-              <span class="dim" style="font-size:11px">测量窗</span>
+            <div class="row measure-bar">
+              <span class="dim nowrap" style="font-size:11px">测量窗</span>
               <input class="input mono" style="width:74px" type="number" step="0.01"
                      :value="store.window[0].toFixed(2)"
                      @change="setWin(0, $event)" />
@@ -142,13 +146,13 @@
               <input class="input mono" style="width:74px" type="number" step="0.01"
                      :value="store.window[1].toFixed(2)"
                      @change="setWin(1, $event)" />
-              <span class="dim" style="font-size:11px">频带</span>
+              <span class="dim nowrap" style="font-size:11px">频带</span>
               <input class="input mono" style="width:58px" type="number" step="0.5"
                      :value="store.band[0]" @change="setBand(0, $event)" />
               <span class="dim">–</span>
               <input class="input mono" style="width:58px" type="number" step="0.5"
                      :value="store.band[1]" @change="setBand(1, $event)" />
-              <span class="dim">Hz</span>
+              <span class="dim nowrap">Hz</span>
               <button class="btn sm" title="把窗对到 MFAST 生产窗" @click="store.useMfastWindow()">MFAST 窗</button>
               <button class="btn sm" title="回到默认 S 窗" @click="store.useSWindow()">S 窗</button>
               <select class="select" style="width:auto" v-model="store.engine">
@@ -312,6 +316,7 @@
           <div><span class="kbd">G</span> 事件图</div>
           <div><span class="kbd">M</span> 检查 MFAST 模式</div>
           <div><span class="kbd">R</span> 重查</div>
+          <div><span class="kbd">T</span> 主题（跟随主机 / 浅 / 深）</div>
           <div><span class="kbd">?</span> 本帮助</div>
         </div>
       </div>
@@ -404,10 +409,15 @@ function onWindowFinished(w: [number, number]) {
   store.window = w
   store.runMeasure()
 }
-function toggleTheme() {
-  store.setTheme(store.theme === 'dark' ? 'light' : 'dark')
-  window.dispatchEvent(new Event('themechange'))
-}
+const themeLabel = computed(() => (
+  store.theme === 'auto' ? (store.resolvedTheme === 'dark' ? '跟随·深' : '跟随·浅')
+    : store.theme === 'dark' ? '深色' : '浅色'
+))
+const themeTip = computed(() => (
+  store.theme === 'auto'
+    ? `主题跟随主机（当前 ${store.resolvedTheme === 'dark' ? '深色' : '浅色'}）；点击切到浅色`
+    : `主题：${store.theme === 'dark' ? '深色' : '浅色'}；点击${store.theme === 'dark' ? '跟随主机' : '切到深色'}`
+))
 
 async function loadMap() {
   try {
@@ -449,6 +459,9 @@ function onKey(ev: KeyboardEvent) {
     case 'ArrowRight': store.nextRecord(); break
     case 'n': case 'N': store.nextRecord(true); break
     case ' ': ev.preventDefault(); store.runMeasure(); break
+    case 't':
+      store.cycleTheme()
+      break
     case 'g': case 'G': store.setMode('map'); loadMap(); break
     case 'm': case 'M': store.setMode('check'); break
     case 'r': case 'R': store.runCheck(false); break
