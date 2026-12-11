@@ -1,6 +1,6 @@
 /** 全局状态（Pinia）：工作区、筛选、当前记录、测量、检查结果、任务进度。 */
 import { defineStore } from 'pinia'
-import { api, openJobSocket, type Decision, type FilterSpec, type JobJson,
+import { api, openJobSocket, type Decision, type FilterSpec, type HealthJson, type JobJson,
   type MeasurementJson, type RecordRow, type TableStats, type WaveformJson } from './api'
 
 export type Mode = 'review' | 'check' | 'annotate' | 'map'
@@ -82,7 +82,8 @@ export const useStore = defineStore('sws', {
     plotSurface: null as any,
     check: null as any,
     checkJob: '' as string,
-    health: {} as Record<string, any>,
+    /** record_id → 精简体检结果（level/标签/窗数/偏离/原因） */
+    health: {} as Record<string, HealthJson>,
     healthCounts: {} as Record<string, number>,
     healthN: 0,
     healthJob: '' as string,
@@ -105,6 +106,7 @@ export const useStore = defineStore('sws', {
     undoStack: [] as string[],
     lastMeasureVariant: '' as string,
     measuring: false as boolean,
+    loadingMore: false as boolean,
     lastMeasure: null as any,
     healthReady: false as boolean,
   }),
@@ -131,6 +133,15 @@ export const useStore = defineStore('sws', {
         this.healthReady = !!ws.health?.ready
         this.healthN = Number(ws.health?.n || 0)
         this.healthCounts = ws.health?.counts || {}
+        if (this.healthReady) {
+          // 逐条体检结果存在服务端内存里 ⇒ 刷新页面要重新取（精简版，几百 KB）
+          try {
+            const h = await api.healthResults()
+            this.health = h.results || {}
+            this.healthCounts = h.counts || this.healthCounts
+            this.healthN = Number(h.n || this.healthN)
+          } catch { /* 取不到只影响徽标，不影响筛选（筛选走后端） */ }
+        }
         this.filter = { ...defaultFilter(), ...this.filter }
         this.ready = true
         if (ws.records > 0) await this.reload()
@@ -182,6 +193,22 @@ export const useStore = defineStore('sws', {
       }
     },
 
+    /** 续加载下一页（列表一次只取 400 条，视图里可能有几千条）。 */
+    async loadMore() {
+      if (this.loadingMore || this.rows.length >= this.total) return
+      this.loadingMore = true
+      try {
+        const res = await api.query(this.filter, this.rows.length, 400)
+        const seen = new Set(this.rows.map(r => r.id))
+        this.rows = [...this.rows, ...res.rows.filter(r => !seen.has(r.id))]
+        this.total = res.total
+      } catch (e: any) {
+        this.error = `加载更多失败：${e.message}`
+      } finally {
+        this.loadingMore = false
+      }
+    },
+
     setFilter(patch: Partial<FilterSpec>) {
       this.filter = { ...this.filter, ...patch }
       return this.reload()
@@ -210,11 +237,10 @@ export const useStore = defineStore('sws', {
           this.healthReady = true
           this.status('体检完成')
           try {
-            const res = await api.job(j.id)
-            const r = res.result || {}
-            if (r.results) this.health = r.results
-            if (r.counts) this.healthCounts = r.counts
-            if (r.n != null) this.healthN = r.n
+            const h = await api.healthResults()
+            this.health = h.results || {}
+            this.healthCounts = h.counts || {}
+            this.healthN = Number(h.n || 0)
           } catch { /* 结果拉不到也不影响筛选（服务端已保存） */ }
         } else if (j.kind === 'measure') {
           const res = await api.job(j.id)
@@ -397,13 +423,17 @@ export const useStore = defineStore('sws', {
     async decide(decision: Decision, comment?: string, advance = true) {
       const id = this.currentId
       if (!id) return
-      const prev = this.rows.find(r => r.id === id)
+      const row = this.rows.find(r => r.id === id)
+      // ⚠ 必须先快照成基本类型：旧实现直接改写 row.decision 后又拿它去算增减/回滚，
+      // 于是顶栏计数永远不动、失败回滚也回到「刚失败的那次判定」（v1.2 实测复现）。
+      const oldDecision: Decision = row ? row.decision : 'pending'
+      const oldComment: string = row ? row.comment : ''
       const cmt = comment !== undefined ? comment : this.commentDraft
+      const wasJudged = oldDecision !== 'pending'
+      const nowJudged = decision !== 'pending'
+
       // 乐观更新
-      if (prev) {
-        prev.decision = decision
-        prev.comment = cmt
-      }
+      if (row) { row.decision = decision; row.comment = cmt }
       if (this.current?.review) {
         this.current.review.decision = decision
         this.current.review.comment = cmt
@@ -413,18 +443,25 @@ export const useStore = defineStore('sws', {
         this.undoStack.push(id)
         if (this.stats) {
           const c = { ...this.stats.counts }
-          if (prev) c[prev.decision] = Math.max(0, (c[prev.decision] || 0) - 1)
-          c[decision] = (c[decision] || 0) + 1
+          if (oldDecision !== decision) {
+            c[oldDecision] = Math.max(0, (c[oldDecision] || 0) - 1)
+            c[decision] = (c[decision] || 0) + 1
+          }
           this.stats.counts = c
+          // 「已判 x/y」按当前视图里有判定的条数算
+          if (!wasJudged && nowJudged) this.stats.doneVisible += 1
+          else if (wasJudged && !nowJudged) this.stats.doneVisible = Math.max(0, this.stats.doneVisible - 1)
         }
-        if (advance) await this.nextRecord()
+        // 清除判定不该跳走（留在当前记录上复核）
+        if (advance && nowJudged) await this.nextRecord()
       } catch (e: any) {
         this.error = `判定保存失败：${e.message}`
-        // 回滚：按 id 找回行（列表可能已被刷新/去重掉，不能依赖 prev 对象）
-        const row = this.rows.find(r => r.id === id)
-        if (row) {
-          row.decision = prev ? prev.decision : 'pending'
-          row.comment = prev ? prev.comment : ''
+        // 回滚到**判定前**的值
+        const r = this.rows.find(x => x.id === id)
+        if (r) { r.decision = oldDecision; r.comment = oldComment }
+        if (this.current?.review) {
+          this.current.review.decision = oldDecision
+          this.current.review.comment = oldComment
         }
         if (this.currentId === id) await this.select2(id)
         else await this.reload(false)
@@ -445,13 +482,25 @@ export const useStore = defineStore('sws', {
     },
 
     async nextRecord(pendingOnly = false) {
-      const idx = this.rows.findIndex(r => r.id === this.currentId)
-      for (let k = 1; k <= this.rows.length; k++) {
-        const r = this.rows[(idx + k) % this.rows.length]
-        if (!r) break
-        if (pendingOnly && r.decision !== 'pending') continue
-        return this.select(r.id)
+      const scan = () => {
+        const idx = this.rows.findIndex(r => r.id === this.currentId)
+        for (let k = 1; idx + k < this.rows.length; k++) {
+          const r = this.rows[idx + k]
+          if (pendingOnly && r.decision !== 'pending') continue
+          return r
+        }
+        return null
       }
+      let r = scan()
+      if (!r && this.rows.length < this.total) {
+        // 已加载的部分走到头了，但视图里还有记录 ⇒ 续加载，而不是绕回开头
+        await this.loadMore()
+        r = scan()
+      }
+      if (r) return this.select(r.id)
+      // 真到头了：绕回开头
+      const wrap = pendingOnly ? this.rows.find(x => x.decision === 'pending') : this.rows[0]
+      if (wrap && wrap.id !== this.currentId) return this.select(wrap.id)
     },
 
     async prevRecord() {

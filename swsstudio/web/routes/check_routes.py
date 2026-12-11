@@ -101,11 +101,20 @@ def stability_svg(request: Request, record_id: str,
 
 
 @router.get("/health/results")
-def health_results(request: Request):
-    """最近一次批量体检的结果（按记录 id），供前端筛选与健康列使用。"""
+def health_results(request: Request, full: bool = Query(default=False)):
+    """最近一次批量体检的结果（按记录 id），供前端筛选与健康列使用。
+
+    默认只回**精简版**（level / 标签 / 窗数 / 偏离 / 原因）：3635 条全量字段
+    约 1 MB+，前端只用到这几项；需要完整 QcResult 时加 ``?full=1``。
+    """
     svc = svc_of(request)
-    return {"results": _jsonable(svc.health), "counts": svc.health_counts,
-            "n": svc.health_n}
+    if full:
+        return {"results": _jsonable(svc.health), "counts": svc.health_counts,
+                "n": svc.health_n}
+    keep = ("level", "level_label", "n_win", "prod_phi_dev", "prod_dt_dev", "reasons")
+    compact = {rid: {k: d.get(k) for k in keep if k in d}
+               for rid, d in (svc.health or {}).items()}
+    return {"results": compact, "counts": svc.health_counts, "n": svc.health_n}
 
 
 @router.post("/health/batch")

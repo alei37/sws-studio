@@ -109,7 +109,9 @@ def apply_filter(svc, spec: FilterSpec, *, health: dict | None = None,
                 continue
         if spec.health not in ("", "all"):
             qc = (health or {}).get(rid) or {}
-            level = str(qc.get("level") or "")
+            # 批量体检只覆盖生产测量行；没有体检结果 == 无生产测量（否则「无生产解」
+            # 这个选项永远筛不出东西 —— v1.1 实测筛出 0 条）
+            level = str(qc.get("level") or "") or "no_prod"
             if spec.health == "susp":
                 if level not in ("bad", "warn", "no_data"):
                     continue

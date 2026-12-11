@@ -42,7 +42,7 @@
       <aside class="left">
         <div class="filters">
           <input v-model="textQ" class="input" placeholder="搜索 台站 / 事件 / 期次 / 判定"
-                 @keyup.enter="applyText" />
+                 @input="onTextInput" @keyup.enter="applyText" />
           <div class="filter-grid">
             <label class="field">血缘
               <select v-model="store.filter.lineage" class="select" @change="store.setFilter({})">
@@ -71,10 +71,11 @@
                       @change="store.setFilter({})">
                 <option value="all">全部</option>
                 <option value="ok">稳</option>
-                <option value="susp">可疑</option>
-                <option value="warn">预警</option>
-                <option value="bad">坏</option>
-                <option value="no_prod">无生产解</option>
+                <option value="susp">全部可疑（坏+可疑+无网格）</option>
+                <option value="warn">可疑</option>
+                <option value="bad">不可信</option>
+                <option value="no_data">无网格</option>
+                <option value="no_prod">无生产测量</option>
               </select>
             </label>
             <label class="field">判定
@@ -87,6 +88,30 @@
                 <option value="cycle">半周期</option>
               </select>
             </label>
+            <label class="field">排序
+              <div class="sort-row">
+                <select v-model="store.filter.sort" class="select" @change="store.setFilter({})">
+                  <option value="station">台站</option>
+                  <option value="event">事件</option>
+                  <option value="grade">评级</option>
+                  <option value="snr">SNR</option>
+                  <option value="phi">φ</option>
+                  <option value="dt">δt</option>
+                  <option value="decision">判定</option>
+                </select>
+                <button class="btn sm icon" :title="store.filter.ascending ? '升序（点一下改降序）' : '降序（点一下改升序）'"
+                        @click="store.setFilter({ ascending: !store.filter.ascending })">
+                  {{ store.filter.ascending ? '↑' : '↓' }}
+                </button>
+              </div>
+            </label>
+          </div>
+          <div class="pos-line">
+            <span>第 <b>{{ pos }}</b> / {{ store.total }} 条</span>
+            <span class="spacer"></span>
+            <span v-if="store.total > store.rows.length" class="dim">
+              已加载 {{ store.rows.length }}
+            </span>
           </div>
           <label class="check"><input type="checkbox" v-model="store.filter.hideNograde"
                  @change="store.setFilter({})" /> 隐藏无评级记录</label>
@@ -95,15 +120,21 @@
           <label class="check"><input type="checkbox" v-model="store.filter.dedupe"
                  @change="store.setFilter({ dedupe: store.filter.dedupe })" /> 按事件去重（real &gt; nlloc &gt; velest）</label>
         </div>
-        <div class="rec-list" ref="listEl">
+        <div class="rec-list" ref="listEl" role="listbox" aria-label="记录列表">
           <div v-for="r in store.rows" :key="r.id" class="rec" :class="{ on: r.id === store.currentId }"
-               @click="store.select(r.id)">
+               role="option" tabindex="0" :aria-selected="r.id === store.currentId"
+               :data-rid="r.id"
+               @click="store.select(r.id)"
+               @keydown.enter.prevent="store.select(r.id)"
+               @keydown.space.prevent="store.select(r.id)">
             <div class="bar" :class="r.decision"></div>
             <div style="min-width:0">
               <div class="l1">
                 <span class="mono">{{ r.station }}</span>
                 <span class="grade" :class="r.grade">{{ r.grade || '–' }}</span>
                 <span class="dim" style="font-size:11px">{{ r.period }}</span>
+                <span v-if="healthOf(r)" class="hl" :class="healthOf(r)!.level"
+                      :title="healthTip(r)">{{ healthOf(r)!.level_label || healthOf(r)!.level }}</span>
               </div>
               <div class="l2">{{ shortEvent(r.event) }}</div>
             </div>
@@ -112,6 +143,11 @@
               <div v-if="r.dt != null">{{ (r.dt * 1000).toFixed(0) }} ms</div>
               <div v-if="r.phi == null" class="dim" style="font-size:10px">无评级</div>
             </div>
+          </div>
+          <div v-if="store.rows.length && store.rows.length < store.total" class="more-row">
+            <button class="btn sm" :disabled="store.loadingMore" @click="store.loadMore()">
+              {{ store.loadingMore ? '加载中…' : `加载更多（还有 ${store.total - store.rows.length} 条）` }}
+            </button>
           </div>
           <div v-if="!store.rows.length" class="empty" style="padding:40px 10px;height:auto">
             <div>没有记录</div>
@@ -325,8 +361,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import type { RecordRow } from '../lib/api'
 import { useStore } from '../lib/store'
 import WaveformPlot from '../components/WaveformPlot.vue'
 import FsPlot from '../components/FsPlot.vue'
@@ -377,6 +414,28 @@ function figUrl(which: string) {
   return api.figureSvg(store.currentId, which)
 }
 function applyText() { store.setFilter({ text: textQ.value }) }
+let _textTimer = 0
+function onTextInput() {
+  window.clearTimeout(_textTimer)
+  _textTimer = window.setTimeout(applyText, 350)     // 输入即筛（防抖），不必按回车
+}
+
+const pos = computed(() => Math.max(0, store.rows.findIndex(r => r.id === store.currentId)) + 1)
+
+/** 该行的体检结果（只有生产测量行才有；没有就返回 null，不显示徽标）。 */
+function healthOf(r: RecordRow) {
+  const h = store.health[r.id]
+  return h && h.level ? h : null
+}
+function healthTip(r: RecordRow) {
+  const h = healthOf(r)
+  if (!h) return ''
+  const parts = [`体检：${h.level_label || h.level}`]
+  if (h.n_win != null) parts.push(`窗 ${h.n_win}`)
+  if (h.prod_phi_dev != null) parts.push(`φ 偏离 ${Number(h.prod_phi_dev).toFixed(1)}°`)
+  if (h.reasons?.length) parts.push(h.reasons.join('；'))
+  return parts.join(' · ')
+}
 let _remeasureTimer = 0
 function scheduleRemeasure() {
   window.clearTimeout(_remeasureTimer)
@@ -436,6 +495,18 @@ async function loadPanels() {
   } catch { panelData.value = null }
 }
 watch(() => store.currentId, () => { panelData.value = null })
+// 当前行滚进视口：键盘 ←/→ 切记录、以及排序/筛选后列表重排，都要跟一次
+// （否则改完排序，当前行可能停在视口外 —— v1.2 截图里出现过）
+function scrollCurrentIntoView() {
+  const id = store.currentId
+  if (!id) return
+  nextTick(() => requestAnimationFrame(() => {
+    const el = listEl.value?.querySelector<HTMLElement>(`[data-rid="${CSS.escape(id)}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }))
+}
+watch(() => store.currentId, scrollCurrentIntoView)
+watch(() => store.rows, scrollCurrentIntoView)
 watch(() => store.tab, (t) => { if (t === 'panels' && !panelData.value) loadPanels() })
 watch(() => store.mode, (m) => { if (m === 'map') loadMap() })
 watch(() => store.currentId, (id) => { if (store.mode === 'map') loadMap() })

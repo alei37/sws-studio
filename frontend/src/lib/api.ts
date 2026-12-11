@@ -69,6 +69,16 @@ export interface TableStats {
   dedupe: boolean
 }
 
+/** 逐条体检结果（精简版，前端只用到这几项）。 */
+export interface HealthJson {
+  level: 'ok' | 'warn' | 'bad' | 'no_data' | 'no_prod' | string
+  level_label?: string
+  n_win?: number
+  prod_phi_dev?: number | null
+  prod_dt_dev?: number | null
+  reasons?: string[]
+}
+
 export interface MeasurementJson {
   engine: string
   variant: string
@@ -195,7 +205,10 @@ export const api = {
     req<any>(`/api/records/${encodeURIComponent(id)}/annotation`, { method: 'POST', body: JSON.stringify(body) }),
   map: (body: any) => req<any>('/api/map', { method: 'POST', body: JSON.stringify(body) }),
   mfastPanels: (id: string) => req<any>(`/api/records/${encodeURIComponent(id)}/mfast-panels`),
-  healthBatch: (limit?: number) =>
+  healthResults: (full = false) =>
+    req<{ results: Record<string, HealthJson>; counts: Record<string, number>; n: number }>(
+      `/api/health/results${full ? '?full=1' : ''}`, undefined, 30000),
+  healthBatch: (limit?: number) => 
     req<{ job: JobJson }>(`/api/health/batch${limit ? `?limit=${limit}` : ''}`, { method: 'POST' }),
   exportViewCsv: async (filter: FilterSpec) => {
     const r = await fetch('/api/export/view.csv', {
