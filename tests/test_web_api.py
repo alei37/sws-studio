@@ -295,3 +295,27 @@ def test_record_bundle_plot_only_when_tab_requested(app_client):
     # 未知 tab 不该 500，也不该瞎算
     d = app_client.get(f"/api/records/{q}/bundle?tab=nonsense").json()
     assert d["plot"] is None
+
+
+def test_health_snapshot_roundtrip(app_client):
+    """体检结果落盘快照：重启后应秒恢复（否则每次重启都要重跑 1~2 分钟批量体检）。"""
+    from pathlib import Path
+    _scan(app_client)
+    svc = app_client.app.state.sws.svc
+    # 造一份体检结果（不跑真批量），存盘再读回
+    rid = svc.records[0].id
+    svc.health = {rid: {"level": "ok", "level_label": "稳", "n_win": 12}}
+    svc.health_counts = {"ok": 1}
+    svc.health_n = 1
+    svc.save_health_snapshot()
+    path = Path(svc._health_snapshot_path())
+    assert path.is_file(), "快照没写出来"
+    # 清空后读回
+    svc.health, svc.health_counts, svc.health_n = {}, {}, 0
+    assert svc.load_health_snapshot() is True
+    assert svc.health_n == 1 and svc.health[rid]["level_label"] == "稳"
+    # 记录集合变了（快照里的 id 不在当前扫描结果）⇒ 必须丢弃，不能给错行的体检
+    svc.health = {"ghost|row|x": {"level": "ok"}}
+    svc.save_health_snapshot()
+    svc.health = {}
+    assert svc.load_health_snapshot() is False

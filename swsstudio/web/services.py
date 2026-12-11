@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -188,7 +189,13 @@ class WorkspaceService:
         except Exception:  # noqa: BLE001
             LOG.warning("判定库 upsert 失败", exc_info=True)
         if getattr(self.cfg, "auto_health_check", True) and recs:
-            # 扫描完自动体检（旧桌面版行为）：否则「体检=稳/可疑」筛选与健康列全空
+            # 扫描完自动体检（旧桌面版行为）：否则「体检=稳/可疑」筛选与健康列全空。
+            # 有落盘快照且覆盖当前记录时直接恢复 —— 重启后 1 秒就能用，不必等 1~2 分钟。
+            try:
+                if self.load_health_snapshot():
+                    return self.stats
+            except Exception:  # noqa: BLE001  快照坏了不该挡住扫描
+                LOG.warning("体检快照恢复失败，改为重跑", exc_info=True)
             self.auto_health_async()
         return self.stats
 
@@ -357,6 +364,51 @@ def _install_auto_health() -> None:
     实现放这里而不是 ``__init__`` 附近：``scan()`` 里调用 ``auto_health_async``，
     但用户在 v1.0.1 反馈「扫描完体检列全空」—— 根因就是这个方法漏了定义。
     """
+    # ---------------------------------------------------- 体检快照（落盘）
+    def _health_snapshot_path(self) -> Path:
+        cache = Path(getattr(self.cfg, "cache_dir", "~/.cache/swsstudio")).expanduser()
+        return cache / "health_snapshot.json"
+
+    def save_health_snapshot(self) -> None:
+        """把批量体检结果写盘：重启后能秒恢复「体检=稳/可疑」筛选和每行徽标。"""
+        with self._lock:
+            payload = {"n": self.health_n, "counts": dict(self.health_counts),
+                       "results": dict(self.health)}
+        if not payload["results"]:
+            return
+        try:
+            path = self._health_snapshot_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)              # 原子替换，避免半截文件
+        except OSError:
+            LOG.debug("体检快照写盘失败", exc_info=True)
+
+    def load_health_snapshot(self) -> bool:
+        """读回上次的体检快照；记录集合变了就不复用（返回 False 让上层重跑）。"""
+        try:
+            path = self._health_snapshot_path()
+            if not path.is_file():
+                return False
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        results = raw.get("results") or {}
+        if not results:
+            return False
+        # 只有当快照覆盖的记录**都还在**当前扫描结果里才复用
+        missing = [rid for rid in results if rid not in self.rec_by_id]
+        if missing:
+            LOG.info("体检快照有 %d 条记录本次没扫到，丢弃快照", len(missing))
+            return False
+        with self._lock:
+            self.health = results
+            self.health_counts = raw.get("counts") or {}
+            self.health_n = int(raw.get("n") or len(results))
+        LOG.info("已从快照恢复体检结果：%d 条", len(results))
+        return True
+
     def auto_health_async(self) -> "Job | None":
         existing = self.active_job("health")
         if existing is not None:
@@ -373,10 +425,14 @@ def _install_auto_health() -> None:
                 self.health = res.get("results") or {}
                 self.health_counts = res.get("counts") or {}
                 self.health_n = int(res.get("n") or 0)
+            self.save_health_snapshot()
             return res
 
         return self.run_job("health", work)
 
+    WorkspaceService._health_snapshot_path = _health_snapshot_path
+    WorkspaceService.save_health_snapshot = save_health_snapshot
+    WorkspaceService.load_health_snapshot = load_health_snapshot
     WorkspaceService.auto_health_async = auto_health_async
 
 
