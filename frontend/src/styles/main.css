@@ -225,6 +225,14 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
 .hl.bad { background: var(--bad-soft); color: var(--bad); }
 .hl.no_data, .hl.no_prod { background: var(--panel-2); color: var(--dim); }
 
+.mtable.checks { margin-top: 6px; }
+.mtable.checks th { font-weight: 500; color: var(--dim); white-space: nowrap; width: 50%; }
+.mtable.checks td { text-align: right; font-variant-numeric: tabular-nums; }
+.mtable.checks .dim { font-weight: 400; font-size: 10px; }
+.okc { color: var(--ok); }
+.badc { color: var(--bad); font-weight: 600; }
+.warnc { color: var(--warn); }
+
 .grade { display: inline-block; min-width: 16px; text-align: center; padding: 0 4px;
          border-radius: 4px; font-size: 10.5px; font-weight: 700; }
 .grade.A { background: var(--ok-soft); color: var(--ok); }
@@ -278,7 +286,7 @@ textarea.comment { width: 100%; min-height: 54px; resize: vertical;
 .statusbar { height: 24px; min-width: 0; overflow: hidden; white-space: nowrap;
   display: flex; align-items: center; gap: 12px; padding: 0 12px; font-size: 11.5px;
   background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); }
-.toast { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%);
+.toast { position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
   background: var(--ink); color: var(--panel); padding: 7px 14px; border-radius: 6px;
   font-size: 12.5px; z-index: 20; box-shadow: var(--shadow); }
 .err { position: fixed; top: 56px; right: 14px; max-width: 440px; background: var(--bad-soft);

@@ -317,6 +317,49 @@
             <span class="tag" v-if="store.check.summary?.prod_phi_dev != null">
               偏离 {{ Number(store.check.summary.prod_phi_dev).toFixed(1) }}°</span>
           </div>
+          <!-- 判据明细：只显示"看一眼就能决定要不要留"的几项 -->
+          <table class="mtable checks" v-if="store.check?.state === 'ok' && store.check.summary as any">
+            <tbody>
+              <tr>
+                <th>窗间 φ 离散</th>
+                <td :class="cls(spreadPhi, 15)">{{ fmt(spreadPhi, '°', 1) }}
+                  <span class="dim">（&gt;15° 占 {{ pct(store.check!.summary.frac_phi_off15) }}）</span></td>
+              </tr>
+              <tr>
+                <th>φ 最大成对差</th>
+                <td :class="cls(store.check!.summary.phi_max_pair, 90)">{{ fmt(store.check!.summary.phi_max_pair, '°', 0) }}</td>
+              </tr>
+              <tr>
+                <th>δt 偏离生产</th>
+                <td :class="cls(store.check!.summary.prod_dt_dev, 0.1)">{{ fmt(store.check!.summary.prod_dt_dev, ' s', 3) }}</td>
+              </tr>
+              <tr>
+                <th>δt 窗间离散</th>
+                <td>{{ fmt(store.check!.summary.dt_spread, ' s', 3) }}</td>
+              </tr>
+              <tr>
+                <th>正交窗占比</th>
+                <td :class="cls(store.check!.summary.frac_phi_ortho, 0.2)">{{ pct(store.check!.summary.frac_phi_ortho) }}</td>
+              </tr>
+              <tr>
+                <th>生产解在网格内</th>
+                <td :class="store.check!.summary.grid_has_prod ? 'okc' : 'badc'">
+                  {{ store.check!.summary.grid_has_prod ? '是' : '否（可能在网格外/半周期）' }}</td>
+              </tr>
+              <tr>
+                <th>窗口 / 频带正常</th>
+                <td :class="(store.check!.summary.window_ok && store.check!.summary.band_ok) ? 'okc' : 'warnc'">
+                  {{ store.check!.summary.window_ok ? '窗 OK' : '窗异常' }} ·
+                  {{ store.check!.summary.band_ok === null ? '频带未判' : store.check!.summary.band_ok ? '频带 OK' : '频带异常' }}
+                </td>
+              </tr>
+              <tr>
+                <th>体检评分</th>
+                <td>{{ fmt(store.check!.summary.qc_score, '', 2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="dim" v-if="checkHint" style="font-size:11px; margin-top:4px">{{ checkHint }}</div>
           <div class="verdict-row">
             <button class="btn sm" @click="store.runCheck(false)">重查</button>
             <button class="btn sm" @click="store.runCheck(true)">含目标函数面</button>
@@ -416,6 +459,37 @@ const surfaceData = computed(() => {
   const c = store.check
   if (c?.state === 'ok' && c.surface) return { available: true, data: c.surface }
   return store.plotSurface
+})
+/** 窗间 φ 离散 = 两两最大差的一半（等效 ±半幅）；>15° 说明窗之间不一致 */
+const spreadPhi = computed(() => {
+  const v = store.check?.summary
+  if (!v) return null
+  return v.phi_spread != null ? Number(v.phi_spread) : null
+})
+function fmt(v: any, unit = '', digits = 1) {
+  return v == null || v === '' ? '—' : Number(v).toFixed(digits) + unit
+}
+function pct(v: any) {
+  return v == null ? '—' : (Number(v) * 100).toFixed(0) + '%'
+}
+/** 越界就给警示色（好/坏/警三档） */
+function cls(v: any, limit: number) {
+  if (v == null) return ''
+  return Number(v) > limit ? 'badc' : 'okc'
+}
+/** 一句话提示：告诉用户这条为什么"可疑"或"不可信" */
+const checkHint = computed(() => {
+  const s = store.check?.summary
+  if (!s) return ''
+  const rs: string[] = (s.qc_reasons || []).slice(0, 3)
+  if (rs.length) return '体检提示：' + rs.join('；')
+  if (s.frac_phi_off15 != null && Number(s.frac_phi_off15) > 0.5) {
+    return '过半窗口的 φ 偏离生产解 >15°，建议看稳定性图确认是否半周期'
+  }
+  if (s.frac_phi_ortho != null && Number(s.frac_phi_ortho) > 0.3) {
+    return '正交窗偏多（可能快慢轴选反），建议逐窗核对'
+  }
+  return ''
 })
 const healthPct = computed(() => {
   const j = store.jobs[store.healthJob]

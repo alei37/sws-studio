@@ -51,21 +51,31 @@ function draw() {
   if (!el) return
   const dpr = window.devicePixelRatio || 1
   const w = el.parentElement?.clientWidth || 800
-  const h = 340
+  // 高度跟着容器走（原来写死 340，在 600px 的区里下半截全空着）
+  const par = el.parentElement
+  const avail = par
+    ? par.clientHeight - (par.querySelector('.stb-verdict')?.clientHeight || 0)
+      - (par.querySelector('.stb-stats')?.clientHeight || 0) - 4
+    : 0
+  const h = Math.max(320, Math.min(760, avail > 260 ? avail : 420))
   el.width = w * dpr; el.height = h * dpr
   el.style.width = w + 'px'; el.style.height = h + 'px'
   const ctx = el.getContext('2d')!
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, h)
   const f = fixed.value
-  const padL = 52, padR = 16, gap = 40
-  const ph = (h - 40 - gap) / 2
-  const X = (v: number) => padL + (v - f.xMin) / (f.xMax - f.xMin) * (w - padL - padR)
+  const padL = 52, padR = 16, gap = 44
+  const ph = (h - 46 - gap) / 2
+  const histW = Math.max(90, Math.min(190, w * 0.22))     // 右侧直方图宽
+  const plotR = w - padR - histW - 26                    // 散点区右界
+  const X = (v: number) => padL + (v - f.xMin) / (f.xMax - f.xMin) * (plotR - padL)
   const panels = [
     { y: 18, h: ph, k: 'phiRel', err: 'dphi', min: f.phiMin, max: f.phiMax,
-      color: css('--fast'), title: 'φ 相对生产解的偏离（°）', ref: 0 },
+      color: css('--fast'), title: 'φ 相对生产解的偏离（°）', ref: 0,
+      guides: [-30, -15, 15, 30] },
     { y: 18 + ph + gap, h: ph, k: 'dt', err: 'ddt', min: f.dtMin, max: f.dtMax,
-      color: css('--slow'), title: 'δt（s）', ref: props.data?.prodDt ?? null },
+      color: css('--slow'), title: 'δt（s）', ref: props.data?.prodDt ?? null,
+      guides: [] as number[] },
   ]
   for (const p of panels) {
     const Y = (v: number) => p.y + p.h - (v - p.min) / (p.max - p.min) * p.h
@@ -75,8 +85,17 @@ function draw() {
     for (let k = 0; k <= ticks; k++) {
       const v = p.min + (p.max - p.min) * k / ticks
       const y = Y(v)
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke()
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(plotR, y); ctx.stroke()
       ctx.fillText(p.max <= 1 ? v.toFixed(2) : v.toFixed(0), 8, y + 3)
+    }
+    // ±15° / ±30° 一致性带（只对 φ 面板）
+    for (const g of p.guides) {
+      const y = Y(g)
+      ctx.strokeStyle = Math.abs(g) === 15 ? css('--ok') : css('--warn')
+      ctx.globalAlpha = Math.abs(g) === 15 ? .7 : .5
+      ctx.setLineDash([3, 4]); ctx.lineWidth = Math.abs(g) === 15 ? 1.3 : 1
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(plotR, y); ctx.stroke()
+      ctx.globalAlpha = 1; ctx.setLineDash([])
     }
     ctx.fillStyle = css('--ink-2'); ctx.font = '11px system-ui'
     ctx.fillText(p.title, padL + 6, p.y - 4)
@@ -84,7 +103,7 @@ function draw() {
     if (p.ref != null) {
       ctx.strokeStyle = css('--bad'); ctx.setLineDash([4, 3]); ctx.lineWidth = 1
       const y = Y(p.ref)
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke()
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(plotR, y); ctx.stroke()
       ctx.setLineDash([])
     }
     // 点
@@ -110,13 +129,54 @@ function draw() {
       ctx.moveTo(xb, p.y); ctx.lineTo(xb, p.y + p.h); ctx.stroke()
       ctx.setLineDash([])
     }
+    // ---- 右侧：同 y 轴的横向直方图（一眼看出有多少窗支持生产解）
+    const vals = rows.value
+      .map((r: any) => r[p.k])
+      .filter((v: any) => v != null && Number.isFinite(Number(v)))
+      .map((v: any) => Math.max(p.min, Math.min(p.max, Number(v))))
+    const bins = 26
+    const counts = new Array(bins).fill(0)
+    for (const v of vals) {
+      const bi = Math.min(bins - 1, Math.max(0, Math.floor((v - p.min) / (p.max - p.min) * bins)))
+      counts[bi]++
+    }
+    const cmax = Math.max(1, ...counts)
+    const hx0 = plotR + 26
+    const bh = p.h / bins
+    for (let i = 0; i < bins; i++) {
+      if (!counts[i]) continue
+      const bw = (counts[i] / cmax) * (histW - 4)
+      const yTop = p.y + p.h - (i + 1) * bh
+      ctx.fillStyle = p.color
+      ctx.globalAlpha = .55
+      ctx.fillRect(hx0, yTop + 0.5, bw, Math.max(1, bh - 1))
+      ctx.globalAlpha = 1
+    }
+    // 直方图里的 ±15° 参考带
+    for (const g of p.guides) {
+      const y = Y(g)
+      ctx.strokeStyle = Math.abs(g) === 15 ? css('--ok') : css('--warn')
+      ctx.globalAlpha = .45; ctx.setLineDash([3, 4]); ctx.lineWidth = 1
+      ctx.beginPath(); ctx.moveTo(hx0, y); ctx.lineTo(hx0 + histW, y); ctx.stroke()
+      ctx.globalAlpha = 1; ctx.setLineDash([])
+    }
+    ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+    ctx.fillText('窗数分布', hx0, p.y - 4)
+    // max 标注
+    ctx.fillText(String(cmax), hx0 + histW - 14, p.y + p.h - 3)
   }
   ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
   for (let k = 0; k <= 6; k++) {
     const v = f.xMin + (f.xMax - f.xMin) * k / 6
-    ctx.fillText(v.toFixed(0), X(v) - 5, h - 8)
+    ctx.fillText(v.toFixed(0), X(v) - 5, h - 16)
   }
-  ctx.fillText('窗时间 (s)  — 坐标固定，不随记录变化', padL + 6, h - 8)
+  ctx.textAlign = 'right'
+  ctx.fillText('窗时间 (s) · 坐标固定，不随记录变化', plotR, h - 3)
+  ctx.textAlign = 'left'
+  ctx.fillStyle = css('--ok'); ctx.font = '10px system-ui'
+  ctx.fillText('—— ±15°（一致）', padL + 190, 10)
+  ctx.fillStyle = css('--warn')
+  ctx.fillText('—— ±30°', padL + 300, 10)
 }
 
 let ro: ResizeObserver | null = null
