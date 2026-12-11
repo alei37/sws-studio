@@ -69,6 +69,9 @@ function draw() {
   sep(rowY[1] - 14); sep(rowY[2] - 14)
   const gmt = d.gmt || {}
   const sP = gmt.spick
+  const t0s = Number(gmt.t0 ?? 0)          // raw 波形的起点（绝对秒）
+  // 横轴 = 窗中心相对记录起点（S 拾取）的秒数；同一窗可能有多行，不能直接用 wbeg
+  const cxTime = (r: number[]) => (Number(r[0]) + Number(r[1])) / 2 - t0s
   const cxy = d.clustxy
   // MFAST .soln 一行 = [κ, δt, φ]：别把 κ 当 δt 画
   const soln = Array.isArray(d.soln) && d.soln.length ? d.soln[0] : null
@@ -112,8 +115,10 @@ function draw() {
   if (err && err.length) {
     const lagU = (Array.from(new Set(err.map((r: number[]) => r[0] as number))) as number[]).sort((a, b) => a - b)
     const phiU = (Array.from(new Set(err.map((r: number[]) => r[1] as number))) as number[]).sort((a, b) => a - b)
-    let zmin = Infinity, zmax = -Infinity
-    for (const r of err) { zmin = Math.min(zmin, r[2]); zmax = Math.max(zmax, r[2]) }
+    // ⚠ λ² 的少量极小值会主导对比度；用 [5%, 95%] 分位做归一化，才看得见峡谷
+    const zs = err.map((r: number[]) => r[2]).sort((a: number, b: number) => a - b)
+    const zmin = zs[Math.floor(zs.length * 0.02)]
+    const zmax = zs[Math.min(zs.length - 1, Math.floor(zs.length * 0.98))] || zmin + 1e-9
     const grid = new Map<string, number>()
     for (const r of err) grid.set(`${r[0]}|${r[1]}`, r[2])
     const nc = lagU.length, nr = phiU.length
@@ -122,11 +127,12 @@ function draw() {
       for (let j = 0; j < nc; j++) {
         const v = grid.get(`${lagU[j]}|${phiU[i]}`)
         if (v == null) continue
-        const f = (v - zmin) / (zmax - zmin || 1)
+        const f = Math.max(0, Math.min(1, (v - zmin) / (zmax - zmin || 1)))
+        // 低 λ² = 蓝（好解），高 λ² = 暖色
         const hue = 250 - f * 250
-        ctx.fillStyle = `hsl(${hue},70%,${52 + f * 22}%)`
+        ctx.fillStyle = `hsl(${hue},${70 - f * 10}%,${50 + f * 20}%)`
         const px = x2 + j * cw, py = rowY[0] + errH - (i + 1) * ch
-        if (cw > 2.5 && ch > 2.5) ctx.fillRect(px, py, cw + 0.5, ch + 0.5)
+        if (cw > 3 && ch > 3) ctx.fillRect(px, py, cw + 1, ch + 1)
         else ctx.fillRect(px - 1, py - 1, 2, 2)
       }
     }
@@ -140,15 +146,16 @@ function draw() {
       ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.4; ctx.stroke()
     }
     ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
-    ctx.fillText('δt (s) →', x2 + colW - 46, rowY[0] + errH + 12)
+    ctx.fillText('δt (s) →', x2 + colW - 44, rowY[0] + rowH[0] - 6)
   }
-  ctx.fillStyle = '#fff'; ctx.font = '11px system-ui'
-  ctx.fillText('λ² 目标函数面（φ–δt）', x2 + 6, rowY[0] + 12)
+  ctx.fillStyle = dim; ctx.font = '11px system-ui'
+  ctx.fillText('λ² 目标函数面（φ–δt）', x2 + 6, rowY[0] + rowH[0] - 6)
 
   // ---- (4) 逐窗 φ
   box(x0, rowY[1], colW, rowH[1])
   if (cxy && cxy.length) {
-    const wmin = Math.min(...cxy.map((r: number[]) => r[0])), wmax = Math.max(...cxy.map((r: number[]) => r[0]))
+    let wmin = Infinity, wmax = -Infinity
+    for (const r of cxy) { const v = cxTime(r); if (v < wmin) wmin = v; if (v > wmax) wmax = v }
     const X = (v: number) => x0 + (v - wmin) / (wmax - wmin || 1) * colW
     const Y = (v: number) => rowY[1] + rowH[1] - (v + 90) / 180 * rowH[1]
     for (const r of cxy) {
@@ -164,7 +171,8 @@ function draw() {
   ctx.font = '11px system-ui'
   box(x1, rowY[1], colW, rowH[1])
   if (cxy && cxy.length) {
-    const wmin = Math.min(...cxy.map((r: number[]) => r[0])), wmax = Math.max(...cxy.map((r: number[]) => r[0]))
+    let wmin = Infinity, wmax = -Infinity
+    for (const r of cxy) { const v = cxTime(r); if (v < wmin) wmin = v; if (v > wmax) wmax = v }
     let dmax = 0
     for (const r of cxy) dmax = Math.max(dmax, r[5])
     dmax = Math.max(dmax, 0.05)
@@ -196,7 +204,7 @@ function draw() {
     if (soln) { ctx.strokeStyle = accent; ctx.lineWidth = 2; const x = X(solLag), y = Y(solPhi); ctx.beginPath(); ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5); ctx.stroke() }
   }
   ctx.fillStyle = dim; ctx.font = '11px system-ui'
-  ctx.fillText('clusters（红三角 = 聚类中心）', x2 + 6, rowY[1] + 12)
+  ctx.fillText('clusters（红三角 = 聚类中心）', x2 + 6, rowY[1] + rowH[1] - 6)
 
   // ---- (7) raw E/N/Z
   const raw = d.raw
