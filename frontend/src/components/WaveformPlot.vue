@@ -1,9 +1,23 @@
 <template>
-  <div ref="host" class="wf" @dblclick="onDblClick"></div>
+  <!-- 三分量分三条独立轨道（共享 x 轴与时间窗），不再叠在同一个框里 -->
+  <div ref="host" class="wf" @dblclick="onDblClick">
+    <div class="wf-head">
+      <span class="dim">{{ waveInfo }}</span>
+    </div>
+    <div class="strip">
+      <div :ref="el => (strips.e = el as HTMLElement)" class="strip-plot" />
+    </div>
+    <div class="strip">
+      <div :ref="el => (strips.n = el as HTMLElement)" class="strip-plot" />
+    </div>
+    <div class="strip">
+      <div :ref="el => (strips.z = el as HTMLElement)" class="strip-plot last" />
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 
@@ -19,103 +33,152 @@ const emit = defineEmits<{
   (e: 'seek', t: number): void
 }>()
 
+type Comp = 'e' | 'n' | 'z'
+const COMPS: Comp[] = ['e', 'n', 'z']
+const LABEL: Record<Comp, string> = { e: 'E', n: 'N', z: 'Z' }
+
 const host = ref<HTMLDivElement | null>(null)
-let plot: uPlot | null = null
+const strips = reactive<Record<Comp, HTMLElement | null>>({ e: null, n: null, z: null })
+const plots: Partial<Record<Comp, uPlot>> = {}
+
 let drag = 0            // 0 无 / 1 左边界 / 2 右边界 / 3 整体
 let dragStartX = 0
 let dragOrig: [number, number] = [0, 0]
 let dragStartRange: [number, number] = [0, 1]
+let lastData: { t: number[]; e: number[]; n: number[]; z: number[] } | null = null
+
+/** 顶部说明：显示的是哪一段、用了什么预处理、测量窗在哪 */
+const waveInfo = computed(() => {
+  const wf: any = props.waveform
+  if (!wf) return ''
+  const span = wf.span != null ? `${Number(wf.span).toFixed(1)} s` : ''
+  const pre = wf.pre && wf.pre !== 'raw' ? (wf.preLabel || wf.pre) : '原始'
+  const [a, b] = props.window
+  const win = b > a ? ` · 测量窗 ${a.toFixed(2)}–${b.toFixed(2)} s` : ''
+  return `S 附近 ${span} · ${pre}（仅显示，测量仍用原始数据）${win}`
+})
 
 function css(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888'
 }
+function compColor(c: Comp) {
+  return c === 'e' ? css('--accent') : c === 'n' ? css('--ok') : css('--dim')
+}
 
+/** 每条轨道一个 uPlot；只有最下面一条画时间轴，其余留空但与它共享时间刻度。 */
 function build() {
-  const el = host.value
+  COMPS.forEach(destroyStrip)
+  lastData = null
+  COMPS.forEach((c, i) => buildStrip(c, i === COMPS.length - 1))
+  applyData()
+}
+
+function destroyStrip(c: Comp) {
+  const u = plots[c]
+  if (u) { u.destroy(); delete plots[c] }
+}
+
+function buildStrip(c: Comp, bottom: boolean) {
+  const el = strips[c]
   if (!el) return
-  plot?.destroy()
   const dpr = window.devicePixelRatio || 1
   const w = el.clientWidth || 800
-  const hPx = 232
-  plot = new uPlot({
-    width: w, height: hPx,
+  const fonts = '10px ' + css('--font')
+  plots[c] = new uPlot({
+    width: w, height: el.clientHeight || 74,
     pxAlign: dpr > 1 ? 0 : 1,
-    padding: [8, 10, 0, 0],
-    // ⚠ 拖窗由我们自己实现（bindDrag），uPlot 内置拖拽/选择框必须关掉，
-    // 否则会多画一个灰选择框并与自绘蓝窗叠在一起。
+    padding: [6, 10, bottom ? 0 : 2, 0],
+    // ⚠ 拖窗由我们自己实现（bindDrag），uPlot 内置拖拽/选择框必须关掉
     cursor: { drag: { x: false, y: false, setScale: false }, lock: false,
-      points: { show: false } },
+      points: { show: false }, y: false, x: false },
     legend: { show: false },
-    scales: { x: { time: false } },
+    scales: {
+      x: {
+        time: false,
+        range: (): [number, number] => {
+          const vt = props.waveform?.viewT || props.waveform?.fullT
+          return vt ? [vt[0], vt[1]] : [0, 1]
+        },
+      },
+      y: { range: (): [number, number] => [-1.08, 1.08] },
+    },
     axes: [
-      { stroke: css('--dim'), grid: { stroke: css('--grid'), width: 1 },
-        ticks: { stroke: css('--line-strong') },
-        font: '10px ' + css('--font'), size: 26,
-        values: ((_u: unknown, ticks: number[]) => ticks.map((t) => t.toFixed(1) + 's')) as any },
-      { stroke: css('--dim'), grid: { stroke: css('--grid'), width: 1 },
-        ticks: { stroke: css('--line-strong') }, font: '10px sans-serif', size: 44 },
+      {
+        show: bottom,
+        stroke: css('--dim'),
+        grid: { show: bottom, stroke: css('--grid'), width: 1 },
+        ticks: { show: bottom, stroke: css('--line-strong') },
+        font: fonts, size: bottom ? 22 : 0,
+        values: ((_u: unknown, ticks: number[]) =>
+          ticks.map((t) => t.toFixed(1) + 's')) as any,
+        // 非底部轨道也占最小宽度，保证三条轨道的绘图区左右对齐
+        gap: 0,
+        padding: [0, 0, 0, 0],
+      },
+      {
+        // 归一化道的 y 数字没有物理意义 ⇒ 只画中线 0，轴位置用来写分量字母
+        stroke: css('--line-strong'),
+        grid: { show: false },
+        ticks: { show: true, stroke: css('--line-strong'), size: 2 },
+        font: fonts, size: 22,
+        values: ((_u: unknown, ticks: number[]) =>
+          ticks.map((t) => (Math.abs(t) < 1e-9 ? '0' : ''))) as any,
+      },
     ],
     hooks: {
-      draw: [drawOverlay],
+      draw: [(u: uPlot) => drawOverlay(u, c, bottom)],
     },
     series: [
-      {},
-      { label: 'E', stroke: css('--accent'), width: 1.1 },
-      { label: 'N', stroke: css('--ok'), width: 1.0 },
-      { label: 'Z', stroke: css('--dim'), width: 0.9, alpha: 0.75 },
+      { label: 't' },
+      { label: LABEL[c], stroke: compColor(c), width: 1.05, points: { show: false } },
     ],
-  } as any, [
-    [] as number[],
-    [] as number[], [] as number[], [] as number[],
-  ], el)
-  bindDrag(el)
-  applyData()
+  } as any, [[] as number[], [] as number[]], el)
+  bindDrag(plots[c]!)
 }
 
 function applyData() {
   const wf = props.waveform
-  if (!plot || !wf) return
+  if (!wf) return
   const t = wf.t as number[]
-  // 三分量归一化到各自最大值（不截顶），再错开上下排布
   const norm = (a: number[]) => {
     let m = 0
     for (const v of a) m = Math.max(m, Math.abs(v))
-    return m > 0 ? a.map(v => v / m) : a
+    return m > 0 ? a.map(v => (v / m) * 0.92) : a
   }
-  // 后端已把数据裁到 S 附近 span 秒，整段归一化即可（这一段就是用户要看的）
-  const e = norm(wf.e), n = norm(wf.n), z = norm(wf.z)
-  plot.setData([t, e.map((v: number) => v + 1.15), n, z.map((v: number) => v - 1.15)] as any, true)
-  const vt = wf.viewT || wf.fullT
-  plot.setScale('x', { min: vt[0], max: vt[1] })
-  plot.setScale('y', { min: -2.1, max: 2.1 })
+  const d = { t, e: norm(wf.e), n: norm(wf.n), z: norm(wf.z) }
+  lastData = d
+  COMPS.forEach((c) => {
+    const u = plots[c]
+    if (!u) return
+    u.setData([t, d[c]] as any, true)   // resetScales=true ⇒ 重新走 range 函数取范围
+    u.redraw()
+  })
 }
 
-function drawOverlay(u: uPlot) {
+function drawOverlay(u: uPlot, c: Comp, bottom: boolean) {
   const { ctx } = u
   const y0 = u.bbox.top
   const y1 = u.bbox.top + u.bbox.height
   const x0 = u.bbox.left
   const x1 = u.bbox.left + u.bbox.width
-  // 测量窗
+  // 测量窗（每条轨道都画，三格对齐才看得出窗覆盖哪一段）
   const [a, b] = props.window
   if (b > a) {
     const xa = Math.max(x0, u.valToPos(a, 'x', true))
     const xb = Math.min(x1, u.valToPos(b, 'x', true))
-    ctx.fillStyle = 'rgba(21,101,192,.09)'
+    ctx.fillStyle = 'rgba(21,101,192,.08)'
     ctx.fillRect(xa, y0, Math.max(1, xb - xa), y1 - y0)
     ctx.strokeStyle = css('--accent')
-    ctx.lineWidth = 1.2
+    ctx.lineWidth = 1.1
     ctx.beginPath()
     ctx.moveTo(xa, y0); ctx.lineTo(xa, y1)
     ctx.moveTo(xb, y0); ctx.lineTo(xb, y1)
     ctx.stroke()
-    // 把手
-    ctx.fillStyle = css('--accent')
-    ctx.fillRect(xa - 2.5, y0 + 2, 5, 8)
-    ctx.fillRect(xb - 2.5, y0 + 2, 5, 8)
-    ctx.font = '10px ' + css('--font')
-    ctx.fillStyle = css('--accent')
-    ctx.fillText(`${a.toFixed(2)}–${b.toFixed(2)} s`, xa + 4, y1 - 6)
+    if (bottom) {
+      ctx.fillStyle = css('--accent')
+      ctx.fillRect(xa - 2.5, y0 + 1, 5, 6)
+      ctx.fillRect(xb - 2.5, y0 + 1, 5, 6)
+    }
   }
   // MFAST 生产窗（虚线）
   const mw = props.mfastWin
@@ -136,39 +199,33 @@ function drawOverlay(u: uPlot) {
   if (s != null) {
     const xs = u.valToPos(s, 'x', true)
     ctx.strokeStyle = css('--bad')
-    ctx.lineWidth = 1.2
+    ctx.lineWidth = 1.3
     ctx.beginPath()
     ctx.moveTo(xs, y0); ctx.lineTo(xs, y1)
     ctx.stroke()
-    ctx.fillStyle = css('--bad')
-    ctx.font = '600 10px ' + css('--font')
-    ctx.fillText('S', xs + 3, y0 + 11)
+    if (bottom) {
+      ctx.fillStyle = css('--bad')
+      ctx.font = '600 10px ' + css('--font')
+      ctx.fillText('S', xs + 3, y0 + 11)
+    }
   }
-  // 预处理标注（去均值/带通后**不是原始数据**，必须显式写出来）
-  const pre = props.waveform?.pre
-  const wf: any = props.waveform
-  if (wf) {
-    ctx.fillStyle = css('--dim')
-    ctx.font = '10px ' + css('--font')
-    const span = wf.span != null ? `${Number(wf.span).toFixed(0)} s` : ''
-    const preTxt = wf.pre && wf.pre !== 'raw' ? ` · ${wf.preLabel || wf.pre}` : ' · 原始'
-    ctx.fillText(`S 附近 ${span}${preTxt}（仅显示，测量仍用原始数据）`, x1 - 250, y0 + 11)
-  }
-  // 分量标签
-  ctx.fillStyle = css('--dim')
-  ctx.font = '10px ' + css('--font')
-  ;[['E', 1.15], ['N', 0], ['Z', -1.15]].forEach(([lab, off]) => {
-    const y = u.valToPos(off as number, 'y', true)
-    ctx.fillText(lab as string, x0 + 4, y - 2)
-  })
+  // 零基线（很淡；归一化道没有刻度时靠它判断正负）
+  const yz = u.valToPos(0, 'y', true)
+  ctx.strokeStyle = css('--line')
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(x0, yz); ctx.lineTo(x1, yz)
+  ctx.stroke()
+  // 分量字母（画在绘图区左上角，配色点）
+  ctx.fillStyle = compColor(c)
+  ctx.beginPath(); ctx.arc(x0 + 7, y0 + 9, 3, 0, Math.PI * 2); ctx.fill()
+  ctx.fillStyle = css('--ink-2')
+  ctx.font = '600 10px ' + css('--font')
+  ctx.fillText(LABEL[c], x0 + 14, y0 + 12)
+  // 预处理标注只在最上面那条写一次
 }
 
-function px2val(u: uPlot, px: number): number {
-  return u.posToVal(px, 'x')
-}
-
-function bindDrag(el: HTMLElement) {
-  const u = plot!
+function bindDrag(u: uPlot) {
   const onDown = (ev: MouseEvent) => {
     const rect = u.over.getBoundingClientRect()
     const px = ev.clientX - rect.left
@@ -218,7 +275,6 @@ function bindDrag(el: HTMLElement) {
     const moved = Math.abs(ev.clientX - rect.left - dragStartX) > 2
     const was = drag
     drag = 0
-    // 只有真的拖动过才触发「松手测量」；点一下不算
     if (moved && (was === 1 || was === 2 || was === 3)) {
       emit('windowFinished', [...props.window] as any)
     }
@@ -227,17 +283,19 @@ function bindDrag(el: HTMLElement) {
 }
 
 function onDblClick(ev: MouseEvent) {
-  const u = plot
+  const u = plots.z || plots.e || plots.n
   if (!u) return
   const rect = u.over.getBoundingClientRect()
-  const v = u.posToVal(ev.clientX - rect.left, 'x')
-  emit('seek', v)
+  emit('seek', u.posToVal(ev.clientX - rect.left, 'x'))
 }
 
 function resize() {
-  if (!plot || !host.value) return
-  plot.setSize({ width: host.value.clientWidth || 800, height: 232 })
-  plot.redraw()
+  const w = host.value?.clientWidth || 800
+  COMPS.forEach((c) => {
+    const u = plots[c]
+    const el = strips[c]
+    if (u && el) u.setSize({ width: w, height: el.clientHeight || 74 })
+  })
 }
 
 let ro: ResizeObserver | null = null
@@ -250,21 +308,31 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   window.removeEventListener('themechange', restyle)
-  plot?.destroy()
-  plot = null
+  COMPS.forEach(destroyStrip)
 })
 
 function restyle() {
-  if (plot) { build() }
+  build()
 }
 
 // 只看窗位置变化重绘遮罩（数据不变，不重算归一化）
-watch(() => props.window, () => { plot?.redraw() }, { deep: true })
+watch(() => props.window, () => {
+  COMPS.forEach((c) => plots[c]?.redraw())
+}, { deep: true })
 watch(() => props.waveform, () => { applyData() }, { deep: false })
-watch(() => props.sPick, () => { plot?.redraw() })
+watch(() => props.sPick, () => {
+  COMPS.forEach((c) => plots[c]?.redraw())
+})
 </script>
 
 <style scoped>
-.wf { width: 100%; height: 232px; }
+.wf { width: 100%; height: 300px; display: flex; flex-direction: column; }
+.strip { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column;
+         border-top: 1px solid var(--line); }
+.strip:first-of-type { border-top: 0; }
+.strip-plot { flex: 1 1 0; min-height: 0; }
+.wf-head { display: flex; align-items: center; gap: 8px; font-size: 10.5px;
+           color: var(--dim); padding: 0 4px 2px 4px; }
+.wf-head .dim { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :deep(.u-over) { cursor: crosshair; }
 </style>
