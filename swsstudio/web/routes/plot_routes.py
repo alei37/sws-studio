@@ -102,6 +102,9 @@ def mfast_panels(request: Request, record_id: str):
                 "error", "clusters", "soln", "clustxy"):
         v = panels.get(key)
         out[key] = None if v is None else _tosmall(v)
+    # λ² 目标函数面：29141 个点 ≈ 680 KB，但前端只画在一块 ~300×90 px 的格子图上，
+    # 逐点数据纯属浪费 ⇒ 按 (lag, φ) 网格形状抽稀到 ~120×60（画出来完全一样）。
+    out["error"] = _thin_error_grid(panels.get("error"), max_lag=120, max_phi=60)
     gmt = dict(panels.get("gmt") or {})
     # meta 里的 phi/dt 用生产表（.gmt 里没有）
     meta = dict(panels.get("meta") or {})
@@ -125,6 +128,26 @@ def _f(v):
         return None if v in (None, "") else round(float(v), 4)
     except (TypeError, ValueError):
         return None
+
+
+def _thin_error_grid(err, max_lag: int = 120, max_phi: int = 60):
+    """把 (δt, φ, λ²) 三元组点云按两个坐标轴分别抽稀（不能按行抽，会把网格抽坏）。"""
+    import numpy as np
+    if err is None:
+        return None
+    a = np.asarray(err, dtype=float)
+    if a.ndim != 2 or a.shape[0] == 0 or a.shape[1] < 3:
+        return None
+    lag_u = np.unique(a[:, 0])
+    phi_u = np.unique(a[:, 1])
+    if lag_u.size <= 1 or phi_u.size <= 1:
+        return np.round(a, 5).tolist()
+    keep_lag = set(lag_u[:: max(1, int(np.ceil(lag_u.size / max_lag)))].tolist())
+    keep_phi = set(phi_u[:: max(1, int(np.ceil(phi_u.size / max_phi)))].tolist())
+    # 两端各留一个，保证范围不被抽掉
+    keep_lag.add(float(lag_u[-1])); keep_phi.add(float(phi_u[-1]))
+    m = np.isin(a[:, 0], list(keep_lag)) & np.isin(a[:, 1], list(keep_phi))
+    return np.round(a[m], 5).tolist()
 
 
 def _tosmall(arr, limit: int = 40000):

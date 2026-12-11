@@ -30,24 +30,80 @@ function line(ctx: CanvasRenderingContext2D, xs: number[], ys: number[], X: (v: 
   ctx.stroke(); ctx.setLineDash([])
 }
 
+/** 把 `rgb(r,g,b)` / `#rgb` 解析成三元组（CSS 变量取出来是 rgb(...) 形式）。 */
+function parseColor(v: string, fallback: [number, number, number]): [number, number, number] {
+  const t = (v || '').trim()
+  let m = t.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/)
+  if (m) return [Number(m[1]), Number(m[2]), Number(m[3])]
+  m = t.match(/^#([0-9a-f]{6})$/i)
+  if (m) {
+    const n = parseInt(m[1], 16)
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  }
+  return fallback
+}
+
+/** λ² 配色：极小值=深蓝（要显眼）→ 中间色 → 大值=**面板底色**（深浅主题各自退到背景）。 */
+function lsqRamp(f: number, bg: [number, number, number]): [number, number, number] {
+  const dark = (bg[0] + bg[1] + bg[2]) < 3 * 110     // 深色主题
+  const stops: [number, [number, number, number]][] = dark
+    ? [
+        [0.0, [64, 132, 232]],       // 深色主题里极小值用亮蓝
+        [0.18, [40, 84, 170]],
+        [0.45, [30, 54, 104]],
+        [0.75, bg],
+        [1.0, bg],
+      ]
+    : [
+        [0.0, [26, 58, 140]],
+        [0.18, [72, 126, 205]],
+        [0.45, [168, 206, 238]],
+        [0.75, bg],
+        [1.0, bg],
+      ]
+  for (let i = 1; i < stops.length; i++) {
+    if (f <= stops[i][0]) {
+      const [a, ca] = stops[i - 1]
+      const [b, cb] = stops[i]
+      const t = (f - a) / (b - a || 1)
+      return [
+        Math.round(ca[0] + (cb[0] - ca[0]) * t),
+        Math.round(ca[1] + (cb[1] - ca[1]) * t),
+        Math.round(ca[2] + (cb[2] - ca[2]) * t),
+      ]
+    }
+  }
+  return stops[stops.length - 1][1]
+}
+
 function draw() {
   const el = cv.value
   if (!el) return
   const d = props.data
   const dpr = window.devicePixelRatio || 1
   const w = el.parentElement?.clientWidth || 900
-  const h = Math.max(620, Math.min(1000, w * 1.05))
+  const availH = el.parentElement?.clientHeight || 0
+  // 六联图 4 行：优先铺满容器高度（不滚动），但不超过按宽度算的合理上限
+  const byWidth = w * 0.62
+  const h = Math.max(460, Math.min(1000, availH > 200 ? Math.min(availH, byWidth) : byWidth))
   el.width = w * dpr; el.height = h * dpr
   el.style.width = w + 'px'; el.style.height = h + 'px'
   const ctx = el.getContext('2d')!
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, h)
   if (!d) return
-  const M = 42
-  const colW = (w - M * 3) / 2
-  const rowH = [h * 0.17, h * 0.17, h * 0.2, h * 0.28]
-  const rowY = [M, M + rowH[0] + 18, M + rowH[0] + rowH[1] + 36, M + rowH[0] + rowH[1] + rowH[2] + 54]
-  const x0 = M, x1 = M + colW, x2 = M * 2 + colW, x3 = M * 2 + colW * 2
+  const M = 42                     // 左边距
+  const GAP = 22                   // 列间距
+  const COLS = 3
+  const colW = (w - M * 2 - GAP * (COLS - 1)) / COLS
+  const rowH = [h * 0.19, h * 0.19, h * 0.22, h * 0.20]
+  const rowY = [M, M + rowH[0] + 16, M + rowH[0] + rowH[1] + 34,
+                M + rowH[0] + rowH[1] + rowH[2] + 52]
+  // ⚠ 三列必须都有独立 x：v1.x 之前 colW 按 2 列算却画 3 列，第 2、3 列重叠 86%
+  const x0 = M
+  const x1 = x0 + colW + GAP
+  const x2 = x1 + colW + GAP
+  const x3 = x0 + w - M * 2
   const ink = css('--ink', '#111'), dim = css('--dim'), grid = css('--grid', '#eee')
   const accent = css('--accent'), slow = css('--slow'), bad = css('--bad'), warn = css('--warn')
 
@@ -108,48 +164,87 @@ function draw() {
   ctx.fillStyle = dim; ctx.fillText('fs：校正后', x1 + 6, rowY[0] + 12)
 
   // ---- (3) error λ² 面（按 lag/φ 网格索引重排，画成真正的 2D 面）
-  // ⚠ 三行统一用 rowY/rowH 定高，不再让 λ² 面跨行（v1.0-alpha 串图踩过）
   const errH = rowH[0]
   box(x2, rowY[0], colW, errH)
+  ctx.fillStyle = dim; ctx.font = '11px system-ui'
+  ctx.fillText('λ² 目标函数面（φ–δt）', x2 + 6, rowY[0] + 12)
   const err = d.error
   if (err && err.length) {
     const lagU = (Array.from(new Set(err.map((r: number[]) => r[0] as number))) as number[]).sort((a, b) => a - b)
     const phiU = (Array.from(new Set(err.map((r: number[]) => r[1] as number))) as number[]).sort((a, b) => a - b)
-    // ⚠ λ² 的少量极小值会主导对比度；用 [5%, 95%] 分位做归一化，才看得见峡谷
+    const lagMin = lagU[0], lagMax = lagU[lagU.length - 1] || 1
+    // 分位裁掉极端值只用于**配色**，不改变几何
     const zs = err.map((r: number[]) => r[2]).sort((a: number, b: number) => a - b)
-    const zmin = zs[Math.floor(zs.length * 0.02)]
-    const zmax = zs[Math.min(zs.length - 1, Math.floor(zs.length * 0.98))] || zmin + 1e-9
+    const zmin = zs[0]
+    const zmax = zs[Math.max(1, Math.floor(zs.length * 0.97))] || zmin + 1e-9
     const grid = new Map<string, number>()
     for (const r of err) grid.set(`${r[0]}|${r[1]}`, r[2])
     const nc = lagU.length, nr = phiU.length
-    const cw = colW / nc, ch = errH / nr
-    for (let i = 0; i < nr; i++) {
-      for (let j = 0; j < nc; j++) {
-        const v = grid.get(`${lagU[j]}|${phiU[i]}`)
-        if (v == null) continue
-        const f = Math.max(0, Math.min(1, (v - zmin) / (zmax - zmin || 1)))
-        // 低 λ² = 蓝（好解），高 λ² = 暖色
-        const hue = 250 - f * 250
-        ctx.fillStyle = `hsl(${hue},${70 - f * 10}%,${50 + f * 20}%)`
-        const px = x2 + j * cw, py = rowY[0] + errH - (i + 1) * ch
-        if (cw > 3 && ch > 3) ctx.fillRect(px, py, cw + 1, ch + 1)
-        else ctx.fillRect(px - 1, py - 1, 2, 2)
+    const plotTop = rowY[0] + 18, plotH = errH - 24
+    const li = new Map<number, number>(), pi = new Map<number, number>()
+    lagU.forEach((v, j) => li.set(v, j)); phiU.forEach((v, i) => pi.set(v, i))
+    // 稠密网格（缺失填 NaN）
+    const Z = new Float32Array(nr * nc).fill(NaN)
+    for (const r of err) {
+      const j = li.get(r[0]), i = pi.get(r[1])
+      if (i != null && j != null) Z[i * nc + j] = r[2]
+    }
+    // 逐显示像素做双线性插值 → 连续热图（比逐格 fillRect 干净，也没有等值线"点状"锯齿）
+    const W = Math.max(1, Math.round(colW)), H = Math.max(1, Math.round(plotH))
+    const bg = parseColor(css('--panel', '#fff'), [247, 246, 242])
+    const img = ctx.createImageData(W, H)
+    const d32 = img.data
+    const logMin = Math.log(zmin), logSpan = (Math.log(zmax) - logMin) || 1
+    const sample = (fx: number, fy: number): number => {
+      const j0 = Math.max(0, Math.min(nc - 1, Math.floor(fx)))
+      const i0 = Math.max(0, Math.min(nr - 1, Math.floor(fy)))
+      const j1 = Math.min(nc - 1, j0 + 1), i1 = Math.min(nr - 1, i0 + 1)
+      const tx = Math.max(0, Math.min(1, fx - j0)), ty = Math.max(0, Math.min(1, fy - i0))
+      const g = (i: number, j: number) => Z[i * nc + j]
+      const a = g(i0, j0), b = g(i0, j1), c = g(i1, j0), d = g(i1, j1)
+      if (Number.isNaN(a) && Number.isNaN(b) && Number.isNaN(c) && Number.isNaN(d)) return NaN
+      const m = (p: number, q: number, t: number) =>
+        (Number.isNaN(p) ? q : Number.isNaN(q) ? p : p + (q - p) * t)
+      return m(m(a, b, tx), m(c, d, tx), ty)
+    }
+    for (let py = 0; py < H; py++) {
+      const fy = (1 - (py + 0.5) / H) * (nr - 1)          // 行 = φ，从下往上
+      for (let px = 0; px < W; px++) {
+        const fx = ((px + 0.5) / W) * (nc - 1)            // 列 = δt
+        const v = sample(fx, fy)
+        const o = (py * W + px) * 4
+        if (Number.isNaN(v)) { d32[o + 3] = 0; continue }
+        const f = Math.max(0, Math.min(1, (Math.log(v) - logMin) / logSpan))
+        // 极小值 = 深蓝（显眼），大值 = 浅米色（退到背景里）
+        const [cr, cg, cb] = lsqRamp(f, bg)
+        d32[o] = cr; d32[o + 1] = cg; d32[o + 2] = cb; d32[o + 3] = 235
       }
     }
-    // 最优解（蓝叉）
-    if (soln) {
-      const xin = x2 + (solLag / (lagU[nc - 1] || 1)) * colW
-      const yin = rowY[0] + errH - ((solPhi + 90) / 180) * errH
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3
-      ctx.beginPath(); ctx.moveTo(xin - 6, yin - 6); ctx.lineTo(xin + 6, yin + 6)
-      ctx.moveTo(xin + 6, yin - 6); ctx.lineTo(xin - 6, yin + 6); ctx.stroke()
-      ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.4; ctx.stroke()
+    // 贴到临时 canvas 再缩放画上去（避免每格 fillRect 的接缝）
+    const tmp = document.createElement('canvas')
+    tmp.width = W; tmp.height = H
+    tmp.getContext('2d')!.putImageData(img, 0, 0)
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(tmp, x2, plotTop, colW, plotH)
+
+    // 4) 最优解（白叉 + 强调色描边）
+    if (soln && solLag != null && solPhi != null) {
+      const xin = x2 + (solLag / (lagMax || 1)) * colW
+      const yin = plotTop + plotH - ((solPhi + 90) / 180) * plotH
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5
+      ctx.beginPath(); ctx.moveTo(xin - 5, yin - 5); ctx.lineTo(xin + 5, yin + 5)
+      ctx.moveTo(xin + 5, yin - 5); ctx.lineTo(xin - 5, yin + 5); ctx.stroke()
+      ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.6; ctx.stroke()
     }
-    ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
-    ctx.fillText('δt (s) →', x2 + colW - 44, rowY[0] + rowH[0] - 6)
+    // 轴注释
+    ctx.fillStyle = dim; ctx.font = '9px system-ui'
+    ctx.fillText('δt →', x2 + colW - 26, rowY[0] + errH - 5)
+    ctx.save()
+    ctx.translate(x2 + 8, rowY[0] + 26)
+    ctx.rotate(-Math.PI / 2)
+    ctx.fillText('φ', 0, 0)
+    ctx.restore()
   }
-  ctx.fillStyle = dim; ctx.font = '11px system-ui'
-  ctx.fillText('λ² 目标函数面（φ–δt）', x2 + 6, rowY[0] + rowH[0] - 6)
 
   // ---- (4) 逐窗 φ
   box(x0, rowY[1], colW, rowH[1])
@@ -204,7 +299,7 @@ function draw() {
     if (soln) { ctx.strokeStyle = accent; ctx.lineWidth = 2; const x = X(solLag), y = Y(solPhi); ctx.beginPath(); ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5); ctx.stroke() }
   }
   ctx.fillStyle = dim; ctx.font = '11px system-ui'
-  ctx.fillText('clusters（红三角 = 聚类中心）', x2 + 6, rowY[1] + rowH[1] - 6)
+  ctx.fillText('clusters（红三角 = 聚类中心）', x2 + 6, rowY[1] + 12)
 
   // ---- (7) raw E/N/Z
   const raw = d.raw
@@ -219,10 +314,14 @@ function draw() {
       if (!arr) return
       let m = 0
       for (const v of arr) m = Math.max(m, Math.abs(v))
-      const mid = rowY[2] + rowH[2] * (0.2 + i * 0.3)
-      const amp = rowH[2] * 0.12
+      // 三条道在标题下面平均分（原来 0.2/0.5/0.8 会让第 1 道顶到标题上）
+      const top = rowY[2] + 16
+      const lane = (rowH[2] - 16) / 3
+      const mid = top + lane * (i + 0.5)
+      const amp = lane * 0.44
       line(ctx, t, arr.map(v => v / (m || 1)), X, (v) => mid - v * amp, ink, [], 0.9)
-      ctx.fillStyle = dim; ctx.fillText(c.toUpperCase(), x0 + 3, mid - 12)
+      ctx.fillStyle = dim; ctx.font = '9px system-ui'
+      ctx.fillText(c.toUpperCase(), x0 - 15, mid + 3)
     })
     if (gmt.wbeg != null) {
       ctx.fillStyle = 'rgba(128,128,128,.12)'
@@ -234,21 +333,26 @@ function draw() {
 
   // ---- (8) rt
   box(x1, rowY[2], colW, rowH[2])
-  const rt = [['sro', 'Radial'], ['sto', 'Transverse'], ['src', 'Corrected P'], ['stc', 'Corrected T']]
+  // 左边距只有 42px：短标签放轴位，全名写在标题行
+  const rt = [['sro', 'R'], ['sto', 'T'], ['src', 'P'], ['stc', "T'"]]
   rt.forEach(([k, lab], i) => {
     const arr = d[k] as number[][]
     if (!arr || !arr.length) return
     const xs = arr.map(r => r[0]), ys = arr.map(r => r[1])
     let m = 0
     for (const v of ys) m = Math.max(m, Math.abs(v))
-    const mid = rowY[2] + rowH[2] * (0.15 + i * 0.23)
-    const amp = rowH[2] * 0.09
+    const top = rowY[2] + 16
+    const lane = (rowH[2] - 16) / 4
+    const mid = top + lane * (i + 0.5)
+    const amp = lane * 0.42
     const tmin = xs[0], tmax = xs[xs.length - 1]
     const X = (v: number) => x1 + (v - tmin) / (tmax - tmin || 1) * colW
     line(ctx, xs, ys.map(v => v / (m || 1)), X, (v) => mid - v * amp, ink, [], 0.9)
-    ctx.fillStyle = dim; ctx.fillText(lab, x1 + 3, mid - 9)
+    ctx.fillStyle = dim; ctx.font = '9px system-ui'
+    ctx.fillText(lab, x1 - 15, mid + 3)
   })
-  ctx.fillStyle = dim; ctx.fillText('径向 / 横向 / 校正 P/T', x1 + 6, rowY[2] + 12)
+  ctx.fillStyle = dim; ctx.font = '11px system-ui'
+  ctx.fillText("R 径向 · T 横向 · P/T' 校正后", x1 + 6, rowY[2] + 12)
 }
 
 let ro: ResizeObserver | null = null
