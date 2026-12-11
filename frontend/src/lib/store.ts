@@ -7,6 +7,8 @@ export type Mode = 'review' | 'check' | 'annotate' | 'map'
 export type Tab = 'fs' | 'motion' | 'surface' | 'stability' | 'panels'
 
 let _toastTimer = 0
+/** 记录代次：每次切记录 +1；异步回包只在代次未变时写入状态（防旧记录覆盖新记录） */
+let _gen = 0
 
 const LS = {
   theme: 'sws-theme',
@@ -66,6 +68,9 @@ export const useStore = defineStore('sws', {
     commentDraft: '' as string,
     undoStack: [] as string[],
     lastMeasureVariant: '' as string,
+    measuring: false as boolean,
+    lastMeasure: null as any,
+    healthReady: false as boolean,
   }),
   actions: {
     // ---------------------------------------------------------- 启动
@@ -81,6 +86,9 @@ export const useStore = defineStore('sws', {
         const d = ws.defaults || {}
         if (d.band) this.band = [d.band[0], d.band[1]]
         if (d.tlagMax) this.tlagMax = d.tlagMax
+        this.healthReady = !!ws.health?.ready
+        this.healthN = Number(ws.health?.n || 0)
+        this.healthCounts = ws.health?.counts || {}
         this.filter = { ...defaultFilter(), ...this.filter }
         this.ready = true
         if (ws.records > 0) await this.reload()
@@ -147,17 +155,19 @@ export const useStore = defineStore('sws', {
         if (j.kind === 'scan') {
           this.status('扫描完成')
           await this.reload(false)
+          this.healthReady = false
         } else if (j.kind === 'health') {
+          // 结果可能由服务端持有（扫描后自动体检），以 /api/workspace 的 health 为准
+          await this.reload()
+          this.healthReady = true
+          this.status('体检完成')
           try {
             const res = await api.job(j.id)
-            this.health = res.result?.results || {}
-            this.healthCounts = res.result?.counts || {}
-            this.healthN = res.result?.n || 0
-            this.status(`体检完成：${this.healthN} 条`)
-            await this.reload()
-          } catch (e: any) {
-            this.status(`体检结果读取失败：${e.message}`)
-          }
+            const r = res.result || {}
+            if (r.results) this.health = r.results
+            if (r.counts) this.healthCounts = r.counts
+            if (r.n != null) this.healthN = r.n
+          } catch { /* 结果拉不到也不影响筛选（服务端已保存） */ }
         } else if (j.kind === 'measure') {
           const res = await api.job(j.id)
           const ms = res.result?.measurements || []
@@ -183,10 +193,12 @@ export const useStore = defineStore('sws', {
     async select(id: string) {
       if (!id) return
       if (this.currentId === id && this.current) return
+      const gen = ++_gen
       this.currentId = id
       this.busy = '读取记录…'
       try {
         const [detail, wf] = await Promise.all([api.record(id), api.waveform(id)])
+        if (gen !== _gen) return                 // 期间又切了记录
         this.current = detail
         this.waveform = wf
         this.commentDraft = detail.review?.comment || ''
@@ -199,23 +211,28 @@ export const useStore = defineStore('sws', {
           ? [Math.max(0, s - pre), Math.min(dur, s + post)]
           : [Math.max(0, dur * 0.2), Math.min(dur, dur * 0.2 + 2.5)]
         await this.loadMeasurements()
+        if (gen !== _gen) return
         this.check = null
         this.tab = this.mode === 'check' ? 'stability' : this.tab
         if (this.tab === 'stability' && this.mode === 'check') await this.runCheck(false)
         else await this.loadPlots()
       } catch (e: any) {
-        this.error = `读取失败：${e.message}`
+        if (gen === _gen) this.error = `读取失败：${e.message}`
       } finally {
-        this.busy = ''
+        if (gen === _gen) this.busy = ''
       }
     },
 
     async loadMeasurements() {
-      if (!this.currentId) return
-      const h = await api.history(this.currentId)
+      const id = this.currentId
+      if (!id) return
+      const gen = _gen
+      const h = await api.history(id)
+      if (gen !== _gen || id !== this.currentId) return   // 切走了：丢弃
       this.measurements = h.measurements || []
       this.activeVariant = this.measurements.find((m: MeasurementJson) => m.isOk)?.variant
         || this.measurements[0]?.variant || ''
+      this.lastMeasure = null
     },
 
     async loadPlots() {
@@ -242,24 +259,32 @@ export const useStore = defineStore('sws', {
     // ---------------------------------------------------------- 测量
     async runMeasure(engine?: string) {
       if (!this.currentId) return
+      if (this.measuring) return                 // 防重入：连点空格不再并发写库
+      this.measuring = true
       this.busy = '测量中…'
       const engineId = engine || this.engine
+      const id = this.currentId
+      const gen = _gen
       try {
         const body = {
           engine: engineId, window: this.window, band: this.band,
           tlagMax: this.tlagMax, save: true,
         }
-        const res = await api.measure(this.currentId, body)
-        await this.afterMeasure(res.measurements || [])
+        const res = await api.measure(id, body)
+        if (gen === _gen && id === this.currentId) await this.afterMeasure(res.measurements || [])
       } catch (e: any) {
         this.error = `测量失败：${e.message}`
-      } finally { this.busy = '' }
+      } finally {
+        this.measuring = false
+        if (gen === _gen) this.busy = ''
+      }
     },
 
     async afterMeasure(ms: MeasurementJson[]) {
       const fresh = ms.filter(m => m.mode !== 'history')
       if (!fresh.length) return
       const best = fresh.find(m => m.isOk) || fresh[0]
+      this.lastMeasure = best
       this.activeVariant = best.variant
       this.lastMeasureVariant = best.variant
       this.measurements = [...fresh, ...this.measurements.filter(
@@ -303,16 +328,21 @@ export const useStore = defineStore('sws', {
     // ---------------------------------------------------------- 检查
     async runCheck(wantSurface = false) {
       if (!this.currentId) return
+      const id = this.currentId
+      const gen = _gen
       this.busy = '检查中…'
       try {
-        const res = await api.check(this.currentId, wantSurface, this.tlagMax)
+        const res = await api.check(id, wantSurface, this.tlagMax)
+        if (gen !== _gen || id !== this.currentId) return
         this.check = res
         if (res.state !== 'ok') this.status(res.source || '检查无数据')
         else this.status(`检查完成：${res.qc?.level_label || res.qc?.level} · ` +
           `窗 ${res.stability?.summary?.n ?? 0}`)
       } catch (e: any) {
-        this.error = `检查失败：${e.message}`
-      } finally { this.busy = '' }
+        if (gen === _gen) this.error = `检查失败：${e.message}`
+      } finally {
+        if (gen === _gen) this.busy = ''
+      }
     },
 
     // ---------------------------------------------------------- 判定
@@ -342,7 +372,14 @@ export const useStore = defineStore('sws', {
         if (advance) await this.nextRecord()
       } catch (e: any) {
         this.error = `判定保存失败：${e.message}`
-        if (prev) await this.reload()
+        // 回滚：按 id 找回行（列表可能已被刷新/去重掉，不能依赖 prev 对象）
+        const row = this.rows.find(r => r.id === id)
+        if (row) {
+          row.decision = prev ? prev.decision : 'pending'
+          row.comment = prev ? prev.comment : ''
+        }
+        if (this.currentId === id) await this.select2(id)
+        else await this.reload(false)
       }
     },
 
@@ -395,7 +432,12 @@ export const useStore = defineStore('sws', {
 
     setTab(t: Tab) {
       this.tab = t
-      if (t === 'surface' && !this.plotSurface) this.loadSurface()
+      if (t === 'surface') {
+        // 目标函数面来自「检查 MFAST」（带 tlag/生产窗），历史测量的 artifacts 里通常没有
+        if (this.check?.state === 'ok' && this.check.surface) return
+        if (this.mode !== 'check') this.mode = 'check'
+        this.runCheck(true)
+      }
     },
 
     // ---------------------------------------------------------- 导出

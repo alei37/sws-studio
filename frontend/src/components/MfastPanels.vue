@@ -70,7 +70,10 @@ function draw() {
   const gmt = d.gmt || {}
   const sP = gmt.spick
   const cxy = d.clustxy
-  const soln = d.soln && d.soln[0]
+  // MFAST .soln 一行 = [κ, δt, φ]：别把 κ 当 δt 画
+  const soln = Array.isArray(d.soln) && d.soln.length ? d.soln[0] : null
+  const solLag = soln ? soln[1] : null
+  const solPhi = soln ? soln[2] : null
 
   // ---- (1) fs 原始
   box(x0, rowY[0], colW, rowH[0])
@@ -129,8 +132,8 @@ function draw() {
     }
     // 最优解（蓝叉）
     if (soln) {
-      const xin = x2 + (soln[1] / (lagU[nc - 1] || 1)) * colW
-      const yin = rowY[0] + errH - ((soln[2] + 90) / 180) * errH
+      const xin = x2 + (solLag / (lagU[nc - 1] || 1)) * colW
+      const yin = rowY[0] + errH - ((solPhi + 90) / 180) * errH
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 3
       ctx.beginPath(); ctx.moveTo(xin - 6, yin - 6); ctx.lineTo(xin + 6, yin + 6)
       ctx.moveTo(xin + 6, yin - 6); ctx.lineTo(xin - 6, yin + 6); ctx.stroke()
@@ -153,7 +156,7 @@ function draw() {
       ctx.beginPath(); ctx.moveTo(X(r[0]), Y(r[3] - Math.abs(r[4]))); ctx.lineTo(X(r[0]), Y(r[3] + Math.abs(r[4]))); ctx.stroke()
       ctx.fillStyle = ink; ctx.fillRect(X(r[0]) - 1.2, Y(r[3]) - 1.2, 2.4, 2.4)
     }
-    if (soln) { ctx.fillStyle = accent; ctx.fillRect(X(soln[0]) - 3, Y(soln[2]) - 3, 6, 6) }
+    if (soln) { ctx.fillStyle = accent; ctx.fillRect(X(soln[0]) - 3, Y(solPhi) - 3, 6, 6) }
   }
   ctx.fillStyle = dim; ctx.fillText('逐窗 φ（°）', x0 + 6, rowY[1] + 12)
 
@@ -172,7 +175,7 @@ function draw() {
       ctx.beginPath(); ctx.moveTo(X(r[0]), Y(Math.max(0, r[5] - Math.abs(r[6])))); ctx.lineTo(X(r[0]), Y(r[5] + Math.abs(r[6]))); ctx.stroke()
       ctx.fillStyle = ink; ctx.fillRect(X(r[0]) - 1.2, Y(r[5]) - 1.2, 2.4, 2.4)
     }
-    if (soln) { ctx.fillStyle = accent; ctx.fillRect(X(soln[0]) - 3, Y(soln[1]) - 3, 6, 6) }
+    if (soln) { ctx.fillStyle = accent; ctx.fillRect(X(soln[0]) - 3, Y(solLag) - 3, 6, 6) }
   }
   ctx.fillStyle = dim; ctx.fillText('逐窗 δt（s）', x1 + 6, rowY[1] + 12)
 
@@ -190,7 +193,7 @@ function draw() {
       ctx.strokeStyle = bad; ctx.lineWidth = 1.3
       ctx.beginPath(); ctx.moveTo(X(c[0]), Y(c[1]) - 4); ctx.lineTo(X(c[0]) + 4, Y(c[1]) + 3); ctx.lineTo(X(c[0]) - 4, Y(c[1]) + 3); ctx.closePath(); ctx.stroke()
     }
-    if (soln) { ctx.strokeStyle = accent; ctx.lineWidth = 2; const x = X(soln[1]), y = Y(soln[2]); ctx.beginPath(); ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5); ctx.stroke() }
+    if (soln) { ctx.strokeStyle = accent; ctx.lineWidth = 2; const x = X(solLag), y = Y(solPhi); ctx.beginPath(); ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5); ctx.stroke() }
   }
   ctx.fillStyle = dim; ctx.font = '11px system-ui'
   ctx.fillText('clusters（红三角 = 聚类中心）', x2 + 6, rowY[1] + 12)
@@ -241,12 +244,17 @@ function draw() {
 }
 
 let ro: ResizeObserver | null = null
+function redraw() { nextTick(draw) }
 onMounted(() => {
   nextTick(draw)
+  window.addEventListener('themechange', redraw)
   ro = new ResizeObserver(() => draw())
   if (cv.value?.parentElement) ro.observe(cv.value.parentElement)
 })
-onBeforeUnmount(() => ro?.disconnect())
+onBeforeUnmount(() => {
+  ro?.disconnect()
+  window.removeEventListener('themechange', redraw)
+})
 watch(() => props.data, () => nextTick(draw), { deep: false })
 </script>
 

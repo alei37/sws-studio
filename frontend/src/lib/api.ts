@@ -203,6 +203,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json', ...(tok() ? { 'X-SWS-Token': tok() } : {}) },
       body: JSON.stringify(filter),
     })
+    if (!r.ok) throw new ApiError(r.status, await r.text())   // 别把错误 JSON 当 CSV 下载
     return r.blob()
   },
   exportReviewCsv: async () => {
@@ -245,7 +246,8 @@ export function openJobSocket(onJob: (j: JobJson) => void): () => void {
         if (data && data.id) onJob(data as JobJson)
       } catch { /* ignore */ }
     }
-    ws.onclose = () => {
+    ws.onclose = (e: CloseEvent) => {
+      if (e.code === 4401) { closed = true; return }   // token 失效：别再无限重连
       if (closed) return
       retry = Math.min(retry + 1, 6)
       setTimeout(connect, 400 * retry)

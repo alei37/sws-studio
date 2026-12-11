@@ -17,6 +17,7 @@
         <span class="chip bad">不合格 <b>{{ store.stats.counts.fail }}</b></span>
         <span class="chip flag">待复核 <b>{{ store.stats.counts.flag }}</b></span>
         <span class="chip warn">半周期 <b>{{ store.stats.counts.cycle }}</b></span>
+        <span v-if="store.healthReady" class="chip">体检 <b>{{ store.healthN }}</b></span>
       </div>
       <div class="spacer"></div>
       <span v-if="healthPct > 0 && healthPct < 1" class="chip accent">
@@ -58,6 +59,18 @@
                 <option value="cd">C / D</option>
                 <option value="nonab">非 AB</option>
                 <option value="null">无评级</option>
+              </select>
+            </label>
+            <label class="field">体检
+              <select v-model="store.filter.health" class="select" :disabled="!store.healthReady"
+                      :title="store.healthReady ? '' : '先点「体检」（扫描后会自动跑）'"
+                      @change="store.setFilter({})">
+                <option value="all">全部</option>
+                <option value="ok">稳</option>
+                <option value="susp">可疑</option>
+                <option value="warn">预警</option>
+                <option value="bad">坏</option>
+                <option value="no_prod">无生产解</option>
               </select>
             </label>
             <label class="field">判定
@@ -106,7 +119,7 @@
       <!-- ------------------------------------------------------- 中区 -->
       <section class="center">
         <div v-if="store.mode === 'map'" style="height:100%">
-          <MapView :key="store.theme" :data="mapData" :current-id="store.currentId"
+          <MapView :data="mapData" :current-id="store.currentId"
                    @pick="(id) => { store.setMode('review'); store.select(id) }" />
         </div>
         <template v-else-if="store.current">
@@ -142,7 +155,8 @@
                 <option v-for="e in store.engines" :key="e.id" :value="e.id"
                         :disabled="e.available === false">{{ e.label || e.id }}</option>
               </select>
-              <button class="btn sm primary" title="Space" @click="store.runMeasure()">测量</button>
+              <button class="btn sm primary" :disabled="store.measuring" title="Space"
+                      @click="store.runMeasure()">{{ store.measuring ? '测量中…' : '测量' }}</button>
               <div class="spacer"></div>
               <select v-if="store.measurements.length" class="select" style="width:auto"
                       :value="store.activeVariant"
@@ -166,7 +180,7 @@
             <FsPlot v-if="store.tab === 'fs'" :data="store.plotFs?.data" :s-pick="sPick"
                     :window="store.window" />
             <MotionPlot v-else-if="store.tab === 'motion'" :data="store.plotMotion?.data" />
-            <SurfaceView v-else-if="store.tab === 'surface'" :data="store.plotSurface" />
+            <SurfaceView v-else-if="store.tab === 'surface'" :data="surfaceData" />
             <StabilityPlot v-else-if="store.tab === 'stability'" :data="store.check?.stability"
                            v-show="store.check?.state === 'ok'" />
             <div v-if="store.tab === 'stability' && store.check && store.check.state !== 'ok'"
@@ -278,7 +292,9 @@
       <span class="kbd">? 帮助</span>
     </div>
     <div class="toast" v-if="store.toast">{{ store.toast }}</div>
-    <div class="err" v-if="store.error" @click="store.error = ''">{{ store.error }}</div>
+    <div class="err" v-if="store.error" @click="store.error = ''">
+      {{ store.error }}<span class="dim" style="margin-left:8px">（点击关闭）</span>
+    </div>
 
     <div v-if="help" class="help-mask" @click.self="help = false">
       <div class="help card">
@@ -323,8 +339,8 @@ const mapData = ref<any>(null)
 const panelData = ref<any>(null)
 
 const cur = computed(() => store.current)
-const latest = computed(() => store.measurements.find(
-  m => m.variant === store.activeVariant && m.mode !== 'history') || null)
+const latest = computed(() =>
+  store.lastMeasure ?? store.measurements.find(m => m.mode !== 'history') ?? null)
 const sPick = computed(() => store.current?.record?.sPick ?? store.waveform?.sPick ?? null)
 const mfastWin = computed(() => {
   const b = store.current?.bestRow
@@ -333,6 +349,11 @@ const mfastWin = computed(() => {
 const checkClass = computed(() => {
   const lv = store.check?.summary?.qc_level
   return lv === 'ok' ? 'ok' : lv === 'bad' ? 'bad' : 'warn'
+})
+const surfaceData = computed(() => {
+  const c = store.check
+  if (c?.state === 'ok' && c.surface) return { available: true, data: c.surface }
+  return store.plotSurface
 })
 const healthPct = computed(() => {
   const j = store.jobs[store.healthJob]
@@ -351,21 +372,32 @@ function figUrl(which: string) {
   return api.figureSvg(store.currentId, which)
 }
 function applyText() { store.setFilter({ text: textQ.value }) }
+let _remeasureTimer = 0
+function scheduleRemeasure() {
+  window.clearTimeout(_remeasureTimer)
+  _remeasureTimer = window.setTimeout(() => { if (!store.measuring) store.runMeasure() }, 600)
+}
 function setWin(i: number, ev: Event) {
-  const v = parseFloat((ev.target as HTMLInputElement).value)
-  if (!isFinite(v)) return
+  const el = ev.target as HTMLInputElement
+  const v = parseFloat(el.value)
+  if (!isFinite(v)) { el.value = store.window[i].toFixed(2); return }   // 非法输入回填
   const w: [number, number] = [...store.window] as any
   w[i] = v
   if (w[1] - w[0] < 0.05) w[1] = w[0] + 0.05
   store.window = w
+  el.value = w[i].toFixed(2)
+  scheduleRemeasure()
 }
 function setBand(i: number, ev: Event) {
-  const v = parseFloat((ev.target as HTMLInputElement).value)
+  const el = ev.target as HTMLInputElement
+  const v = parseFloat(el.value)
   if (!isFinite(v)) return
   const b: [number, number] = [...store.band] as any
   b[i] = v
   if (b[1] <= b[0]) b[1] = b[0] + 0.5
   store.band = b
+  el.value = String(b[i])
+  scheduleRemeasure()
 }
 function onWindowFinished(w: [number, number]) {
   // 松手才测量（口径同桌面版 v0.35）
@@ -399,8 +431,10 @@ watch(() => store.mode, (m) => { if (m === 'map') loadMap() })
 watch(() => store.currentId, (id) => { if (store.mode === 'map') loadMap() })
 
 function onKey(ev: KeyboardEvent) {
-  const tgt = ev.target as HTMLElement
-  if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT')) return
+  const tgt = ev.target as HTMLElement | null
+  if (!tgt) return
+  const tag = (tgt.tagName || '').toUpperCase()
+  if (tgt.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(tag)) return
   if (ev.ctrlKey || ev.metaKey) {
     const map: Record<string, any> = { '1': 'fs', '2': 'motion', '3': 'surface', '4': 'stability', '5': 'panels' }
     if (map[ev.key]) { ev.preventDefault(); store.setTab(map[ev.key]) }

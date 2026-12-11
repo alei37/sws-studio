@@ -41,7 +41,9 @@ function build() {
     width: w, height: hPx,
     pxAlign: dpr > 1 ? 0 : 1,
     padding: [8, 10, 0, 0],
-    cursor: { drag: { x: true, y: false, setScale: false }, lock: false,
+    // ⚠ 拖窗由我们自己实现（bindDrag），uPlot 内置拖拽/选择框必须关掉，
+    // 否则会多画一个灰选择框并与自绘蓝窗叠在一起。
+    cursor: { drag: { x: false, y: false, setScale: false }, lock: false,
       points: { show: false } },
     legend: { show: false },
     scales: { x: { time: false } },
@@ -194,13 +196,18 @@ function bindDrag(el: HTMLElement) {
     if (b > tmax) { a -= b - tmax; b = tmax }
     a = Math.max(tmin, a); b = Math.min(tmax, b)
     emit('windowChange', [a, b])
-    u.redraw()
   }
-  const onUp = () => {
+  const onUp = (ev: MouseEvent) => {
     window.removeEventListener('mousemove', onMove, true)
     window.removeEventListener('mouseup', onUp, true)
-    if (drag === 1 || drag === 2 || drag === 3) emit('windowFinished', [...props.window] as any)
+    const rect = u.over.getBoundingClientRect()
+    const moved = Math.abs(ev.clientX - rect.left - dragStartX) > 2
+    const was = drag
     drag = 0
+    // 只有真的拖动过才触发「松手测量」；点一下不算
+    if (moved && (was === 1 || was === 2 || was === 3)) {
+      emit('windowFinished', [...props.window] as any)
+    }
   }
   u.over.addEventListener('mousedown', onDown)
 }

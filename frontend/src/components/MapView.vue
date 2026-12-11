@@ -2,7 +2,7 @@
   <div class="map-wrap">
     <canvas ref="cv" class="map-canvas"
             @mousedown="panStart" @wheel.prevent="onWheel" @mousemove="onMove"
-            @mouseup="panEnd" @mouseleave="panEnd"></canvas>
+            @mouseup="panEnd" @dblclick="resetView"></canvas>
     <div class="map-legend">
       <div class="row"><span class="dot ev"></span> 事件（短棒 = 快波 φ）</div>
       <div class="row"><span class="dot st"></span> 台站</div>
@@ -112,12 +112,21 @@ function draw() {
   }
 }
 
+let inited = false
+let downAt = { x: 0, y: 0 }
 function panStart(ev: MouseEvent) {
   panning = true
   last = { x: ev.clientX, y: ev.clientY }
+  downAt = { ...last }
+}
+function resetView() {
+  const b = props.data?.bounds
+  if (b && b.length === 4) view = { x0: b[0], x1: b[1], y0: b[2], y1: b[3] }
+  draw()
 }
 function panEnd(ev: MouseEvent) {
-  if (panning && Math.abs(ev.clientX - last.x) < 3 && Math.abs(ev.clientY - last.y) < 3) {
+  // 点击判定用「按下点」而不是上个 mousemove 点，避免拖动后误选
+  if (panning && Math.abs(ev.clientX - downAt.x) < 3 && Math.abs(ev.clientY - downAt.y) < 3) {
     // 点击：选最近事件
     const el = cv.value!
     const rect = el.getBoundingClientRect()
@@ -165,9 +174,9 @@ function onWheel(ev: WheelEvent) {
 
 watch(() => props.data, () => {
   const b = props.data?.bounds
-  if (b && b.length === 4 && !(props as any)._inited) {
+  if (b && b.length === 4 && !inited) {
     view = { x0: b[0], x1: b[1], y0: b[2], y1: b[3] }
-    ;(props as any)._inited = true
+    inited = true
   }
   nextTick(draw)
 })
