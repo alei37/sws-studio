@@ -176,4 +176,15 @@
 
 - `/tmp/verify_review.mjs`（六联重取 + 测量守卫）、`/tmp/verify2.mjs`（慢网络串档）
 - `/tmp/drag_test2.mjs`、`/tmp/dpr_test2.mjs`（拖窗，dpr=1/2）
-- `/tmp/shot_panels.mjs`（六联截图 `docs/images/review-panels.png`）
+- `/tmp/shot_panels.mjs`、`/tmp/final_shots.mjs`（截图 `docs/images/review-panels.png`、`docs/images/review-check.png`）
+
+## 6. 截图
+
+![六联图（修后）](images/review-panels.png)
+
+> 表头 `fast=19° dt=0.055s` = 生产值；λ² 面/逐窗 φ/δt/clusters 全部来自**生产那条 .res**
+> （`2-3.fb1`）。逐窗面板的点与误差棒都在框内，蓝色方块 = 生产解位置。
+
+![检查 MFAST（修后）](images/review-check.png)
+
+> 判据表「窗口 / 频带正常」现在两项都是 ✓（修前「频带」恒为「未判」）。
