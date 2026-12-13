@@ -28,6 +28,45 @@ function css(n: string, fb = '#888') {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb
 }
 
+/** 事件密度底图：在世界坐标里离屏算一次，之后每次重画只是 drawImage。
+ *  8341 个点每帧重算太贵，而且密度本身不随平移缩放变。 */
+let density: HTMLCanvasElement | null = null
+function buildDensity() {
+  const d = props.data
+  const b = d?.bounds
+  if (!d?.events?.length || !(b && b.length === 4)) { density = null; return }
+  const N = 420                              // 离屏分辨率（正方形，够用且很便宜）
+  const acc = document.createElement('canvas')
+  acc.width = N; acc.height = N
+  const g = acc.getContext('2d')!
+  const [x0, x1, y0, y1] = b
+  const dx = (x1 - x0) || 1e-6, dy = (y1 - y0) || 1e-6
+  g.fillStyle = 'rgba(0,0,0,0)'; g.fillRect(0, 0, N, N)
+  // 每个事件一个 α 很低的小圆：叠起来就是密度
+  g.globalCompositeOperation = 'lighter'
+  for (const ev of d.events as any[]) {
+    const fx = (ev.lon - x0) / dx, fy = (y1 - ev.lat) / dy
+    if (fx < -0.02 || fx > 1.02 || fy < -0.02 || fy > 1.02) continue
+    const px = fx * N, py = fy * N
+    const rad = g.createRadialGradient(px, py, 0, px, py, 9)
+    rad.addColorStop(0, 'rgba(255,255,255,.075)')
+    rad.addColorStop(1, 'rgba(255,255,255,0)')
+    g.fillStyle = rad
+    g.beginPath(); g.arc(px, py, 9, 0, Math.PI * 2); g.fill()
+  }
+  // 一次高斯模糊把点晕开
+  const blurred = document.createElement('canvas'); blurred.width = N; blurred.height = N
+  const bo = blurred.getContext('2d')!
+  bo.filter = 'blur(7px)'
+  bo.drawImage(acc, 0, 0)
+  bo.filter = 'none'
+  // 直接染成主题强调色（这样每帧只需 drawImage 一次，不用新建 canvas）
+  bo.globalCompositeOperation = 'source-in'
+  bo.fillStyle = css('--accent', '#1565c0')
+  bo.fillRect(0, 0, N, N)
+  density = blurred
+}
+
 function draw() {
   const el = cv.value
   if (!el) return
@@ -38,9 +77,13 @@ function draw() {
   el.style.width = w + 'px'; el.style.height = h + 'px'
   const ctx = el.getContext('2d')!
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.fillStyle = css('--panel-2', '#fafafa')
-  ctx.fillRect(0, 0, w, h)
   const d = props.data
+  const bgA = css('--panel-2', '#fafafa')
+  const grad = ctx.createLinearGradient(0, 0, 0, h)
+  grad.addColorStop(0, bgA)
+  grad.addColorStop(1, css('--panel', '#fff'))
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, w, h)
   if (!d) return
   const pad = 46
   // 保持等距（经纬按 cos 纬度）
@@ -52,6 +95,19 @@ function draw() {
   const oy = pad + ((h - pad * 2) - (view.y1 - view.y0) * s) / 2
   const X = (lon: number) => ox + (lon - view.x0) * coslat * s
   const Y = (lat: number) => oy + (view.y1 - lat) * s
+
+  // 事件密度底晕（信息性底色：哪里记录多一眼看得出来）
+  const db = d.bounds
+  if (density && db && db.length === 4) {
+    ctx.save()
+    // 浅色主题用 multiply（压暗）；深色主题用 screen（提亮），否则深底上几乎看不见
+    const isDark = (document.documentElement.dataset.theme || '') === 'dark'
+    ctx.globalAlpha = isDark ? 0.34 : 0.45
+    ctx.globalCompositeOperation = isDark ? 'screen' : 'multiply'
+    ctx.drawImage(density, X(db[0]), Y(db[3]),
+                  (db[1] - db[0]) * coslat * s, (db[3] - db[2]) * s)
+    ctx.restore()
+  }
 
   // 网格
   ctx.strokeStyle = css('--grid', '#eee'); ctx.lineWidth = 1
@@ -111,6 +167,38 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(X(cur.stlo), Y(cur.stla)); ctx.lineTo(X(cur.evlo), Y(cur.evla)); ctx.stroke()
     ctx.setLineDash([])
   }
+
+  // 图框
+  ctx.strokeStyle = css('--line-strong', '#bbb'); ctx.lineWidth = 1
+  ctx.strokeRect(ox, oy, (view.x1 - view.x0) * coslat * s, (view.y1 - view.y0) * s)
+
+  // 比例尺（右下，自动选 5/10/20/50 km）
+  const kmPerDegLat = 111.19
+  const pxPerKm = s / kmPerDegLat
+  let km = 5
+  for (const cand of [5, 10, 20, 50, 100]) { km = cand; if (cand * pxPerKm >= 54) break }
+  const barPx = km * pxPerKm
+  const bx = pad + 14, by = h - pad - 16
+  ctx.strokeStyle = css('--ink-2', '#456'); ctx.lineWidth = 1.4
+  ctx.beginPath()
+  ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by); ctx.lineTo(bx + barPx, by); ctx.lineTo(bx + barPx, by - 4)
+  ctx.stroke()
+  ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+  ctx.fillText(`${km} km`, bx + barPx / 2 - 12, by - 7)
+
+  // 指北针（右上）
+  const nx = w - pad - 16, ny = pad + 22
+  ctx.strokeStyle = css('--ink-2', '#456'); ctx.fillStyle = css('--ink-2', '#456')
+  ctx.lineWidth = 1.2
+  ctx.beginPath(); ctx.moveTo(nx, ny - 12); ctx.lineTo(nx + 4.5, ny + 4); ctx.lineTo(nx, ny);
+  ctx.lineTo(nx - 4.5, ny + 4); ctx.closePath(); ctx.fill()
+  ctx.font = '10px system-ui'
+  ctx.fillText('N', nx - 3.5, ny + 15)
+}
+
+function onTheme() {
+  buildDensity()
+  draw()
 }
 
 let inited = false
@@ -192,19 +280,20 @@ watch(() => props.data, () => {
     view = { x0: b[0], x1: b[1], y0: b[2], y1: b[3] }
     inited = true
   }
+  buildDensity()
   nextTick(draw)
 })
 let ro: ResizeObserver | null = null
 onMounted(() => {
   nextTick(draw)
-  window.addEventListener('themechange', draw)
+  window.addEventListener('themechange', onTheme)
   ro = new ResizeObserver(() => draw())
   if (cv.value?.parentElement) ro.observe(cv.value.parentElement)
 })
 onBeforeUnmount(() => {
   ro?.disconnect()
   detachPan()
-  window.removeEventListener('themechange', draw)
+  window.removeEventListener('themechange', onTheme)
 })
 </script>
 

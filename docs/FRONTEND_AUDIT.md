@@ -135,3 +135,29 @@
 - `/tmp/contrast_check.mjs` —— 双主题计算色取值
 
 浏览器：`/usr/bin/google-chrome` + playwright（`/home/ljl/.npm-global/lib/node_modules/playwright`）。
+
+
+---
+
+## 6. 事件图（2026-12-13 用户：太单调，加点底色）
+
+原样只有一个平铺底色 + 网格 + 点，视觉上很空。加了四样东西（都不引入外部瓦片，
+离线可用）：
+
+| 要素 | 做法 |
+|---|---|
+| **事件密度底晕** | 8341 个事件在世界坐标里离屏累积成 420×420 灰度 → `blur(7px)` → 按主题染成 `--accent`；每帧只 `drawImage` 一次（平移/缩放不重算）。浅色主题 `multiply`（压暗）、深色 `screen`（提亮），α 0.45 / 0.34 |
+| **背景渐变** | `--panel-2` → `--panel` 垂直渐变，比纯色平铺有层次 |
+| **图框 + 经纬网** | 绘图区加 1px 边框；经纬网保持原样（浅色 `--grid`） |
+| **比例尺 + 指北针** | 左下自动选 5/10/20/50/100 km（保证 ≥54px）；右上三角箭头 + `N` |
+
+⚠ 踩坑：
+1. 比例尺最初放右下 ⇒ 被图例卡片压住，挪到左下。
+2. 密度层第一次做成**每帧新建 canvas** 再上色 ⇒ 拖动时每帧分配两块 canvas。改为
+   建一次就染好色（`source-in`），主题切换时重建（`themechange` → `onTheme`）。
+3. 密度定位要用 `data.bounds` 而不是当前 `view`，否则平移后底晕跟着漂。
+4. 深色主题下 `multiply` 会让底晕几乎消失（深底乘深色=更黑）⇒ 必须换 `screen`。
+
+![事件图（浅色）](images/map-density-light.png)
+
+![事件图（深色）](images/map-density-dark.png)
