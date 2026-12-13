@@ -51,7 +51,9 @@ def export_view(request: Request, spec: dict):
         hide_nograde=bool(spec.get("hideNograde", True)),
         sort=spec.get("sort", "station"), ascending=bool(spec.get("ascending", True)),
     )
-    res = apply_filter(svc, f)
+    # ⚠ 必须把体检结果一起传进去：apply_filter 拿不到 health 时会把所有记录
+    #   归为 no_prod ⇒ 前端带「体检=稳/可疑」筛选导出会得到 0 行（实测 total=516 却导 0 行）。
+    res = apply_filter(svc, f, health=svc.health)
     reviews = svc.reviews()
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -105,8 +107,8 @@ def export_queue(request: Request, payload: dict):
 
     try:
         items = load_queue(src)
-    except OSError as exc:
-        raise HTTPException(400, f"读不到队列文件：{exc}") from exc
+    except (OSError, UnicodeDecodeError, ValueError, csv.Error) as exc:
+        raise HTTPException(400, f"读不到/解析不了队列文件：{exc}") from exc
     if not items:
         raise HTTPException(400, "队列里没有可解析的行")
     items = resolve_to_records(items, svc.records)

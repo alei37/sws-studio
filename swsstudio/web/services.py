@@ -182,12 +182,25 @@ class WorkspaceService:
             self.loaded_at = time.time()
             self._wave_cache.clear()
             self._measure_cache.clear()
+            # MFAST 重跑是原地覆盖同名 .sf/.clustxy ⇒ 不清六联图 LRU 会一直显示旧图
+            try:
+                from ..core.mfast_panels import clear_cache as _clear_panels
+                _clear_panels()
+            except Exception:  # noqa: BLE001
+                LOG.debug("清六联图缓存失败", exc_info=True)
             self.scan_state = {"running": False, "message": "完成", "progress": 1.0}
         try:
             with self._store_lock:
                 self.store.upsert_records(recs)
         except Exception:  # noqa: BLE001
             LOG.warning("判定库 upsert 失败", exc_info=True)
+        try:                        # 无评级原因表会被诊断脚本重写 ⇒ 每轮扫描重读
+            fresh = load_nograde_tsv(getattr(self.cfg, "mfast_nograde_tsv", ""))
+            if fresh is not None:
+                with self._lock:
+                    self._nograde = fresh
+        except Exception:  # noqa: BLE001
+            LOG.debug("重读无评级原因表失败", exc_info=True)
         if getattr(self.cfg, "auto_health_check", True) and recs:
             # 扫描完自动体检（旧桌面版行为）：否则「体检=稳/可疑」筛选与健康列全空。
             # 有落盘快照且覆盖当前记录时直接恢复 —— 重启后 1 秒就能用，不必等 1~2 分钟。
@@ -267,6 +280,8 @@ class WorkspaceService:
         job = Job(id=uuid.uuid4().hex[:12], kind=kind)
         with self._lock:
             self.jobs[job.id] = job
+        with self._lock:
+            self._trim_jobs()
         t = threading.Thread(target=self._job_runner, args=(job, fn), daemon=True,
                              name=f"sws-job-{kind}")
         t.start()
@@ -328,6 +343,17 @@ class WorkspaceService:
     def get_job(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
 
+    _MAX_JOBS = 24
+
+    def _trim_jobs(self) -> None:
+        """只留最近 N 个任务：扫描每次都会起一个 health job，其 result 是
+        3635 条结果的深拷贝（≈3.6 MB），不裁就是线性内存增长。"""
+        if len(self.jobs) <= self._MAX_JOBS:
+            return
+        keep = sorted(self.jobs.values(), key=lambda j: j.started_at)[-self._MAX_JOBS:]
+        keep_ids = {j.id for j in keep}
+        self.jobs = {k: v for k, v in self.jobs.items() if k in keep_ids}
+
     def recent_jobs(self, limit: int = 20) -> list[dict]:
         with self._lock:
             jobs = sorted(self.jobs.values(), key=lambda j: j.started_at, reverse=True)
@@ -369,10 +395,30 @@ def _install_auto_health() -> None:
         cache = Path(getattr(self.cfg, "cache_dir", "~/.cache/swsstudio")).expanduser()
         return cache / "health_snapshot.json"
 
+    def _health_fingerprint(self) -> str:
+        """体检快照的失效指纹：记录 id 集合 + 生产表 stat。
+
+        只比 id 数不够（换一条也是同样条数）；只比生产表 mtime 也不够（新一期数据
+        落盘时表可能没动）。
+        """
+        import hashlib
+        h = hashlib.sha1()
+        for rid in sorted(self.rec_by_id):
+            h.update(rid.encode("utf-8", "replace"))
+            h.update(b"\n")
+        try:
+            tsv = Path(str(self.cfg.effective_table_tsv()))
+            st = tsv.stat()
+            h.update(f"{st.st_size}:{st.st_mtime_ns}".encode())
+        except OSError:
+            h.update(b"no-tsv")
+        return h.hexdigest()
+
     def save_health_snapshot(self) -> None:
         """把批量体检结果写盘：重启后能秒恢复「体检=稳/可疑」筛选和每行徽标。"""
         with self._lock:
             payload = {"n": self.health_n, "counts": dict(self.health_counts),
+                       "fp": self._health_fingerprint(),
                        "results": dict(self.health)}
         if not payload["results"]:
             return
@@ -397,10 +443,18 @@ def _install_auto_health() -> None:
         results = raw.get("results") or {}
         if not results:
             return False
-        # 只有当快照覆盖的记录**都还在**当前扫描结果里才复用
+        # ⚠ 双向校验：既不能有「快照里有、现在没了」，也不能有「现在有、快照里没有」。
+        #   只查前一半会漏掉「新一期数据落盘」⇒ 新记录永远没有体检结果，
+        #   体检筛选把它当 no_prod；生产表重跑后也会继续显示旧 level。
         missing = [rid for rid in results if rid not in self.rec_by_id]
         if missing:
             LOG.info("体检快照有 %d 条记录本次没扫到，丢弃快照", len(missing))
+            return False
+        fresh = raw.get("fp")
+        now_fp = self._health_fingerprint()
+        if fresh and fresh != now_fp:
+            LOG.info("记录集合/生产表变了（fp %s → %s），丢弃快照重跑体检",
+                     str(fresh)[:12], str(now_fp)[:12])
             return False
         with self._lock:
             self.health = results
@@ -431,6 +485,7 @@ def _install_auto_health() -> None:
         return self.run_job("health", work)
 
     WorkspaceService._health_snapshot_path = _health_snapshot_path
+    WorkspaceService._health_fingerprint = _health_fingerprint
     WorkspaceService.save_health_snapshot = save_health_snapshot
     WorkspaceService.load_health_snapshot = load_health_snapshot
     WorkspaceService.auto_health_async = auto_health_async

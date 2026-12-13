@@ -126,8 +126,13 @@ function draw() {
   const gmt = d.gmt || {}
   const sP = gmt.spick
   const t0s = Number(gmt.t0 ?? 0)          // raw 波形的起点（绝对秒）
-  // 横轴 = 窗中心相对记录起点（S 拾取）的秒数；同一窗可能有多行，不能直接用 wbeg
-  const cxTime = (r: number[]) => (Number(r[0]) + Number(r[1])) / 2 - t0s
+  // .clustxy 列 = [窗序号 i, wbeg, wend, φ, dφ, δt, dδt]（见 stability.read_clustxy）
+  // ⚠ r[0] 是**窗序号**不是时间；横轴取窗中心 (wbeg+wend)/2 再减去记录起点。
+  //   旧代码 (r[0]+r[1])/2 把序号和时间相加，画点又用 X(r[0]) ⇒ 一半点落到框外。
+  const cxTime = (r: number[]) => (Number(r[1]) + Number(r[2])) / 2 - t0s
+  // 生产窗中心（gmt.wbeg/wend 是绝对秒）：解标记画在这个位置
+  const solTime = gmt.wbeg != null
+    ? (Number(gmt.wbeg) + Number(gmt.wend ?? gmt.wbeg)) / 2 - t0s : null
   const cxy = d.clustxy
   // MFAST .soln 一行 = [κ, δt, φ]：别把 κ 当 δt 画
   const soln = Array.isArray(d.soln) && d.soln.length ? d.soln[0] : null
@@ -254,11 +259,12 @@ function draw() {
     const X = (v: number) => x0 + (v - wmin) / (wmax - wmin || 1) * colW
     const Y = (v: number) => rowY[1] + rowH[1] - (v + 90) / 180 * rowH[1]
     for (const r of cxy) {
+      const xt = X(cxTime(r))          // ⚠ 横轴是时间，不是窗序号 r[0]
       ctx.strokeStyle = css('--line-strong', '#ccc'); ctx.lineWidth = 1
-      ctx.beginPath(); ctx.moveTo(X(r[0]), Y(r[3] - Math.abs(r[4]))); ctx.lineTo(X(r[0]), Y(r[3] + Math.abs(r[4]))); ctx.stroke()
-      ctx.fillStyle = ink; ctx.fillRect(X(r[0]) - 1.2, Y(r[3]) - 1.2, 2.4, 2.4)
+      ctx.beginPath(); ctx.moveTo(xt, Y(r[3] - Math.abs(r[4]))); ctx.lineTo(xt, Y(r[3] + Math.abs(r[4]))); ctx.stroke()
+      ctx.fillStyle = ink; ctx.fillRect(xt - 1.2, Y(r[3]) - 1.2, 2.4, 2.4)
     }
-    if (soln) { ctx.fillStyle = accent; ctx.fillRect(X(soln[0]) - 3, Y(solPhi) - 3, 6, 6) }
+    if (soln && solTime != null) { ctx.fillStyle = accent; ctx.fillRect(X(solTime) - 3, Y(solPhi) - 3, 6, 6) }
   }
   ctx.fillStyle = dim; ctx.fillText('逐窗 φ（°）', x0 + 6, rowY[1] + 12)
 
@@ -269,16 +275,17 @@ function draw() {
     let wmin = Infinity, wmax = -Infinity
     for (const r of cxy) { const v = cxTime(r); if (v < wmin) wmin = v; if (v > wmax) wmax = v }
     let dmax = 0
-    for (const r of cxy) dmax = Math.max(dmax, r[5])
+    for (const r of cxy) dmax = Math.max(dmax, r[5] + Math.abs(r[6]))   // 含误差棒
     dmax = Math.max(dmax, 0.05)
     const X = (v: number) => x1 + (v - wmin) / (wmax - wmin || 1) * colW
     const Y = (v: number) => rowY[1] + rowH[1] - v / dmax * rowH[1]
     for (const r of cxy) {
+      const xt = X(cxTime(r))
       ctx.strokeStyle = css('--line-strong', '#ccc'); ctx.lineWidth = 1
-      ctx.beginPath(); ctx.moveTo(X(r[0]), Y(Math.max(0, r[5] - Math.abs(r[6])))); ctx.lineTo(X(r[0]), Y(r[5] + Math.abs(r[6]))); ctx.stroke()
-      ctx.fillStyle = ink; ctx.fillRect(X(r[0]) - 1.2, Y(r[5]) - 1.2, 2.4, 2.4)
+      ctx.beginPath(); ctx.moveTo(xt, Y(Math.max(0, r[5] - Math.abs(r[6])))); ctx.lineTo(xt, Y(r[5] + Math.abs(r[6]))); ctx.stroke()
+      ctx.fillStyle = ink; ctx.fillRect(xt - 1.2, Y(r[5]) - 1.2, 2.4, 2.4)
     }
-    if (soln) { ctx.fillStyle = accent; ctx.fillRect(X(soln[0]) - 3, Y(solLag) - 3, 6, 6) }
+    if (soln && solTime != null) { ctx.fillStyle = accent; ctx.fillRect(X(solTime) - 3, Y(solLag) - 3, 6, 6) }
   }
   ctx.fillStyle = dim; ctx.fillText('逐窗 δt（s）', x1 + 6, rowY[1] + 12)
 

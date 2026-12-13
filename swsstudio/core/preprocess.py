@@ -74,7 +74,7 @@ VIEW_MODES: dict[str, dict] = {
     #   （BAS 2023.334 实测幅值 234 @0.0167 Hz），固定 0.02 Hz 下限根本压不住，
     #   S 波会被压成一条线。auto 用"去掉比窗长还长的成分"的判据。
     "auto":       {"label": "自适应",           "detrend": True,  "band": "auto",
-                 "hint": "按显示跨度自适应频带（推荐）"},
+                 "hint": "固定 2 Hz–0.8·Nyquist（与显示跨度无关，看 S 波最清晰）"},
     "raw":        {"label": "原始",             "detrend": False, "band": None},
     "demean":     {"label": "去均值",           "detrend": False, "band": None},
     "linear":     {"label": "去趋势",           "detrend": True,  "band": None,
@@ -103,7 +103,7 @@ def auto_band(view_span: float, fs: float, s_band: tuple[float, float] | None = 
     ⇒ 看 S 波用 2–20 Hz 最干净（S 主频 1–10 Hz，低于 ~1 Hz 的 5–20 s 周期背景才是
     真正把 S 压掉的元凶）。所以 ``auto`` = ``[2 Hz, 0.8·Nyquist]``，与显示窗长度无关。
     """
-    span = max(2.0, float(view_span or 20.0))
+    _ = view_span          # 保留形参以兼容调用方；实际与显示窗长度无关（见 docstring）
     nyq = 0.5 * float(fs or 100.0)
     lo = float((s_band or (1.0, 20.0))[0]) or 2.0
     lo = max(2.0, lo)

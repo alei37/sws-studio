@@ -25,7 +25,8 @@ def history_measurements(svc, rec, wf) -> list:
     rows = history.find_rows(svc.cfg.mfast_root, rec.lineage, rec.station, rec.event)
     if not rows:
         return []
-    return history.build_measurements(wf, rows, prod_row=prod, s_pick=rec.s_pick)
+    return history.build_measurements(wf, rows, prod_row=prod, s_pick=rec.s_pick,
+                                      rec_lineage=rec.lineage or "")
 
 
 def history_summary(svc, rec) -> str:

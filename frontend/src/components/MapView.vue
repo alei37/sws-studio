@@ -1,8 +1,9 @@
 <template>
   <div class="map-wrap">
     <canvas ref="cv" class="map-canvas"
-            @mousedown="panStart" @wheel.prevent="onWheel" @mousemove="onMove"
-            @mouseup="panEnd" @dblclick="resetView"></canvas>
+            @pointerdown="panStart" @wheel.prevent="onWheel"
+            @pointermove="onMove" @pointerup="panEnd" @pointercancel="panEnd"
+            @dblclick="resetView"></canvas>
     <div class="map-legend">
       <div class="row"><span class="dot ev"></span> 事件（短棒 = 快波 φ）</div>
       <div class="row"><span class="dot st"></span> 台站</div>
@@ -114,17 +115,30 @@ function draw() {
 
 let inited = false
 let downAt = { x: 0, y: 0 }
-function panStart(ev: MouseEvent) {
+function panStart(ev: PointerEvent) {
   panning = true
   last = { x: ev.clientX, y: ev.clientY }
   downAt = { ...last }
+  // pointer capture：拖出画布后再松手，事件仍会回到 canvas
+  ;(ev.target as HTMLElement | null)?.setPointerCapture?.(ev.pointerId)
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onPanEndWindow)
 }
 function resetView() {
   const b = props.data?.bounds
   if (b && b.length === 4) view = { x0: b[0], x1: b[1], y0: b[2], y1: b[3] }
   draw()
 }
-function panEnd(ev: MouseEvent) {
+function detachPan() {
+  window.removeEventListener('pointermove', onMove)
+  window.removeEventListener('pointerup', onPanEndWindow)
+}
+function onPanEndWindow(ev: PointerEvent) {
+  // 鼠标在画布外松手：只结束拖拽，不把它当成一次点击选事件
+  panning = false
+  detachPan()
+}
+function panEnd(ev: PointerEvent) {
   // 点击判定用「按下点」而不是上个 mousemove 点，避免拖动后误选
   if (panning && Math.abs(ev.clientX - downAt.x) < 3 && Math.abs(ev.clientY - downAt.y) < 3) {
     // 点击：选最近事件
@@ -147,7 +161,7 @@ function panEnd(ev: MouseEvent) {
   }
   panning = false
 }
-function onMove(ev: MouseEvent) {
+function onMove(ev: PointerEvent) {
   if (!panning) return
   const el = cv.value!
   const rect = el.getBoundingClientRect()
@@ -189,6 +203,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   ro?.disconnect()
+  detachPan()
   window.removeEventListener('themechange', draw)
 })
 </script>

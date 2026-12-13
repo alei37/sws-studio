@@ -212,3 +212,38 @@ def test_align_flips_slow_sign_to_keep_peak_to_peak():
     nw = fast * np.cos(np.deg2rad(phi)) - slow * np.sin(np.deg2rad(phi))
     f, _s, s_adv, _e, _n = _align(ew, nw, phi, dt, fs)
     assert np.corrcoef(f, s_adv)[0, 1] > 0.995
+
+
+# ---------------------------------------------------------------- 2026-12-13 审查回归
+def test_all_grades_fallback_is_not_marked_production():
+    """``best_row`` 在没有生产行时会回退全评级表（C/D/N）。
+
+    这种回退行**不能**标成「生产表口径 / is_production=True」——否则审核人会拿
+    C/N 级候选当生产锚点（实测 1410 个 (血缘,台站,事件) 只有全评级表）。
+    """
+    import numpy as np
+
+    from swsstudio.core.history import _is_prod_row, _prod_src_ok
+    from swsstudio.core.models import Waveform
+
+    row = {"wbeg": 1.0, "wend": 2.0, "phi": 23.0, "tlag": 0.065, "grade": "CCl",
+           "dphi": 24.75, "ddt": 0.0788, "lambdamax": 1.05,
+           "band_lo": 2.0, "band_hi": 3.0, "snr": 3.0, "lineage": "nlloc"}
+    fallback = {"source": "all_grades", "grade": "CCl", "phi_deg": 23.0,
+                "dt_s": 0.065, "phi_err_deg": 24.75, "dt_err_s": 0.0788,
+                "lambdamax": 1.05}
+    prod_row = dict(fallback, source="prod_ab")
+
+    assert _prod_src_ok(prod_row) is True
+    assert _prod_src_ok(fallback) is False, "全评级表回退行不该被当成生产行"
+    assert _is_prod_row(row, fallback) is False
+    assert _is_prod_row(row, prod_row) is True
+
+    n = 64
+    wf = Waveform(fs=100.0, e=np.zeros(n), n=np.zeros(n), z=np.zeros(n), t0=0.0,
+                  sac_meta={"kstnm": "BAS", "t5": 1.5})
+    ms = build_measurements(wf, [row], prod_row=fallback, rec_lineage="real")
+    assert ms, "应当产出至少一条历史测量"
+    assert ms[0].quality.get("is_production") is False
+    assert "生产表口径" not in ms[0].variant
+    assert "来源血缘 nlloc" in ms[0].note, ms[0].note   # 跨血缘回退要标出来

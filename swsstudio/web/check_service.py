@@ -87,8 +87,10 @@ def run_check(svc, rec, *, want_surface: bool = False, tlag_max: float = 0.5,
     prod_dt = info["dt"]
     win = ((entry.wbeg, entry.wend)
            if entry.wbeg is not None and entry.wend is not None else None)
+    from ..core.qc import band_from_record
     summary = st_mod.summarize_windows(rows, prod_phi, prod_dt,
-                                       prod_window=win, prod_band=entry.band)
+                                       prod_window=win, prod_band=entry.band,
+                                       grid_band=band_from_record(entry.record))
 
     _rep(0.55, "算体检分级…")
     cross = None
@@ -129,6 +131,7 @@ def run_check(svc, rec, *, want_surface: bool = False, tlag_max: float = 0.5,
         "qc_score": qcd.get("score"),
         "grid_has_prod": qcd.get("grid_has_prod"),
         "window_ok": qcd.get("window_ok"),
+        "band_ok": qcd.get("band_ok", merged.get("band_ok")),
         "cross_phi": cross[0] if cross else None,
         "cross_dt": cross[1] if cross else None,
     })
@@ -163,6 +166,31 @@ def run_check(svc, rec, *, want_surface: bool = False, tlag_max: float = 0.5,
         "sharpness": sharp,
         "panels": panels,
     }
+
+
+def prod_band_ctx(svc, rec, health=None) -> tuple[dict, object]:
+    """给六联图/λ² 面用的「生产口径」上下文：**必须带 file + band**。
+
+    ⚠ 生产表行只有 phi_deg/dt_s/grade/...，**没有 file/band**。直接把 ``svc.best(rec)``
+    丢给 ``mfast_panels.base_for_record`` 会走进「按文件名排序取最后一个」的兜底，
+    实测 2249/3635（62%）记录因此取到**别的滤波带**的 λ² 面/clusters，
+    而表头仍显示生产 φ/δt —— 图与注释互相矛盾。
+    这里用 ``HealthService.resolve`` 把该记录真正的生产 .res 与频带解出来。
+    """
+    prod = svc.best(rec)
+    if not prod:
+        return {}, None
+    service = health or HealthService(svc.cfg, namespace="web")
+    try:
+        entry = service.resolve(rec, prod, with_window=True)
+    except Exception:  # noqa: BLE001 — 解析失败就让上层退回兜底，不挡图
+        LOG.debug("解析生产条目失败 %s", rec.id, exc_info=True)
+        entry = None
+    ctx = dict(prod)                    # 原始生产表键（phi_deg/dt_s/grade/snr…）
+    ctx.update(_prod_info(prod, entry))  # 归一化键（phi/dt/band/window…）
+    if entry is not None and getattr(entry, "res_path", None):
+        ctx["file"] = entry.res_path
+    return ctx, entry
 
 
 def _prod_info(prod: dict | None, entry=None) -> dict:
@@ -211,8 +239,13 @@ def batch_health(svc, *, limit: int | None = None,
             cross = cross_max(groups.get((rec.station, rec.period or "", rec.event), []))
             res = service.analyze(rec, row, cross=cross)
             out[rec.id] = res.to_dict()
-        except Exception:  # noqa: BLE001
-            LOG.debug("体检失败 %s", rec.id, exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            # ⚠ 不能只 debug：缺失记录会被前端当成 no_prod（「无生产测量」），
+            #   把「体检失败」伪装成「没有数据」，用户发现不了批量体检有洞。
+            LOG.warning("体检失败 %s", rec.id, exc_info=True)
+            out[rec.id] = {"record_id": rec.id, "level": "error",
+                           "level_label": "体检异常", "reasons":
+                           [f"体检异常：{type(exc).__name__}: {exc}"], "score": None}
     counts: dict[str, int] = {}
     for d in out.values():
         lv = str(d.get("level") or "")

@@ -80,3 +80,41 @@ def test_six_svg_without_data_is_safe():
 
 def test_empty_svg():
     assert b"<svg" in plotting.fs_svg({}, "svg")
+
+
+# ---------------------------------------------------------------- 2026-12-13 审查回归
+def test_mfast_panels_use_production_band(tmp_path):
+    """六联图必须用**生产那一行**的 .res/频带。
+
+    ``svc.best(rec)`` 只有 phi_deg/dt_s，没有 file/band ⇒ 直接传给 ``load_panels``
+    会退化成「按文件名排序取最后一个」（实测 2249/3635 = 62% 记录取到别的滤波带，
+    而表头仍显示生产 φ/δt）。这里用两个同事件不同频带的假文件固定这个差异。
+    """
+    from swsstudio.core.mfast_panels import base_for_record
+
+    class _Rec:
+        station = "BAS"
+        event = "2023.334.16.24.BAS"
+        lineage = "real"
+
+    d = tmp_path / "real" / "BAS"
+    d.mkdir(parents=True)
+    want = d / "2023.334.16.24.BAS.0.2-3.fb1.res"
+    other = d / "2023.334.16.24.BAS.0.5-5.fb3.res"
+    for f in (want, other):
+        f.write_text("0.0 1.0 2.0 19.0 10.0 0.055 0.02\n", encoding="utf-8")
+
+    rec = _Rec()
+    # 生产表行（有 file/band）：必须命中 0.2-3
+    prod = {"file": str(want), "band": [0.2, 3.0], "phi_deg": 19.0, "dt_s": 0.055}
+    assert base_for_record(rec, prod, tmp_path).name == "2023.334.16.24.BAS.0.2-3.fb1"
+
+    # 只有表字段（没有 file/band）⇒ 字典序最后一个 = 0.5-5（错的）
+    bare = {"phi_deg": 19.0, "dt_s": 0.055, "grade": "ACl"}
+    assert base_for_record(rec, bare, tmp_path).name == "2023.334.16.24.BAS.0.5-5.fb3"
+
+    # 生产表行本身**没有** file/band 键（这是根因）——_prod_info 只能给出 phi/dt
+    from swsstudio.web.check_service import _prod_info
+    info = _prod_info(bare, None)
+    assert info["phi"] == 19.0 and abs(info["dt"] - 0.055) < 1e-9
+    assert info["band"] is None, "没有 entry 时解析不出频带 —— 所以必须走 prod_band_ctx"

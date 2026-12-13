@@ -1,6 +1,7 @@
 """Web 后端 API 契约测试（demo 数据，不依赖本机真实 MFAST）。"""
 from __future__ import annotations
 
+import pytest
 from conftest import wait_job
 
 
@@ -340,3 +341,66 @@ def test_annotation_roundtrip(app_client):
     r2 = app_client.post(f"/api/records/{q}/annotation", json={**body, "qualityLabel": "good"})
     assert r2.status_code == 200
     assert r2.json()["annotation"]["qualityLabel"] == "good"
+
+
+# ---------------------------------------------------------------- 2026-12-13 审查回归
+def test_unknown_api_path_is_404_not_spa(app_client):
+    """拼错的 /api/* 不能被前端兜底成 200 HTML（脚本会误判成功）。"""
+    r = app_client.get("/api/no-such-endpoint")
+    assert r.status_code == 404, r.text[:200]
+    assert r.headers["content-type"].startswith("application/json")
+
+
+def test_dedupe_prefers_visible_sibling():
+    """去重必须在隐藏规则之后挑血缘：real 被 SNR/无评级筛掉时，
+
+    不能连累同组的 nlloc/velest（实测生产库有 42 个事件被这样整组吞掉）。
+    """
+    from swsstudio.web.filters import dedupe_ids, group_key
+
+    class _Rec:
+        def __init__(self, lin):
+            self.id = f"{lin}|p1+2|BAS|2023.334.16.24.BAS"
+            self.lineage = lin
+            self.station = "BAS"
+            self.period = "p1+2"
+            self.basename = "2023.334.16.24.BAS"
+
+    recs = {lin: _Rec(lin) for lin in ("real", "nlloc", "velest")}
+    by_id = {r.id: r for r in recs.values()}
+    ids = [recs["real"].id, recs["nlloc"].id, recs["velest"].id]
+    assert len({group_key(r) for r in recs.values()}) == 1, "三条应属同一去重组"
+
+    # real 被隐藏（SNR 太低）⇒ 应选 nlloc；不能因为 real 血缘优先就选它
+    hidden = {recs["real"].id}
+    keep, groups = dedupe_ids(by_id, ids, prefer=lambda rid: rid not in hidden)
+    assert groups == 1 and keep == [recs["nlloc"].id], f"选中了被隐藏的那条：{keep}"
+
+    # 全都可见 ⇒ 仍按血缘优先级（real 优先）
+    keep2, _ = dedupe_ids(by_id, ids, prefer=lambda rid: True)
+    assert keep2 == [recs["real"].id], keep2
+
+    # 全都被隐藏 ⇒ 仍要留一条（保持「隐藏计数」的原有语义）
+    keep3, _ = dedupe_ids(by_id, ids, prefer=lambda rid: False)
+    assert len(keep3) == 1 and keep3[0] == recs["real"].id, keep3
+
+
+def test_export_view_keeps_health_filter(app_client):
+    """导出视图必须带体检过滤，否则「体检=可疑」会导出 0 行（实测 516 条导 0 行）。
+
+    demo 数据没有生产测量表 ⇒ 直接给服务塞一条假体检结果来验证过滤链路。
+    """
+    _scan(app_client)
+    svc = app_client.app.state.sws.svc
+    assert svc.records, "demo 数据没扫到记录"
+    target = svc.records[0].id
+    svc.health = {target: {"level": "warn", "level_label": "可疑", "reasons": [], "score": 1}}
+    spec = {"health": "susp", "dedupe": False, "hideSnr2": False,
+            "hideNograde": False, "grade": "all", "decision": "all", "nograde": "all"}
+    q = app_client.post("/api/records/query", json={**spec, "limit": 5}).json()
+    r = app_client.post("/api/export/view.csv", json=spec)
+    assert r.status_code == 200
+    lines = [ln for ln in r.text.splitlines() if ln.strip()]
+    assert q["total"] == 1, f"筛选应只命中 1 条，实际 {q['total']}"
+    assert len(lines) - 1 == q["total"], f"导出 {len(lines)-1} 行，筛选总数 {q['total']}"
+    assert target.split("|")[-1] in r.text

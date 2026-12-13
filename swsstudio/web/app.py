@@ -13,7 +13,7 @@ import os
 import secrets
 from pathlib import Path
 
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -64,7 +64,9 @@ def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
     async def _auth(request: Request, call_next):
         tok = app.state.sws.token
         if tok and not request.url.path.startswith(("/assets", "/favicon")):
-            given = request.headers.get("x-sws-token") or request.query_params.get("token")
+            given = (request.headers.get("x-sws-token")
+                     or request.query_params.get("token")
+                     or request.cookies.get("sws_token"))   # 同源链接/新标签页只能靠 cookie
             if given != tok:
                 return JSONResponse({"detail": "token 无效"}, status_code=401)
         return await call_next(request)
@@ -127,7 +129,10 @@ def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
 
         @app.get("/{path:path}")
         def spa(path: str):
-            # ⚠ 只允许命中静态根内部的真实文件（防路径穿越）；其余一律回 index.html 交给前端路由
+            # ⚠ 拼错的 /api/* 不该被当成前端路由兜底成 200 HTML（伪成功，脚本会误判）
+            if path == "api" or path.startswith("api/"):
+                raise HTTPException(status_code=404, detail=f"未知接口：/{path}")
+            # 只允许命中静态根内部的真实文件（防路径穿越）；其余一律回 index.html 交给前端路由
             try:
                 f = (STATIC_DIR / path).resolve()
                 if f.is_file() and (_STATIC_ROOT == f.parent or _STATIC_ROOT in f.parents):

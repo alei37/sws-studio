@@ -39,7 +39,8 @@ export function watchSystemTheme(onChange: (dark: boolean) => void): () => void 
 
 let _toastTimer = 0
 /** 记录代次：每次切记录 +1；异步回包只在代次未变时写入状态（防旧记录覆盖新记录） */
-let _gen = 0
+let _gen = 0          // 记录选择代次（select 用）
+let _qseq = 0         // 列表查询序号（reload/loadMore 用；旧响应不许写回）
 
 const LS = {
   theme: 'sws-theme',
@@ -114,6 +115,8 @@ export const useStore = defineStore('sws', {
     band: [1, 8] as [number, number],
     tlagMax: 0.5,
     window: [0, 0] as [number, number],
+    /** window 属于哪条记录（切记录途中 window 还是上一条的 ⇒ 不许拿去测量） */
+    windowFor: '' as string,
     commentDraft: '' as string,
     undoStack: [] as string[],
     lastMeasureVariant: '' as string,
@@ -187,9 +190,11 @@ export const useStore = defineStore('sws', {
     // ---------------------------------------------------------- 记录表
     async reload(keepSelection = true) {
       localStorage.setItem(LS.filter, JSON.stringify(this.filter))
+      const seq = ++_qseq                       // 新的一轮筛选：作废所有在途查询
       this.busy = '加载记录…'
       try {
         const res = await api.query(this.filter, 0, 400)
+        if (seq !== _qseq) return               // 期间又改了筛选 ⇒ 丢弃这次结果
         this.rows = res.rows
         this.total = res.total
         this.stats = res.stats
@@ -201,18 +206,20 @@ export const useStore = defineStore('sws', {
           this.currentId = r.id
         }
       } catch (e: any) {
-        this.error = e.message
+        if (seq === _qseq) this.error = e.message
       } finally {
-        this.busy = ''
+        if (seq === _qseq) this.busy = ''
       }
     },
 
     /** 续加载下一页（列表一次只取 400 条，视图里可能有几千条）。 */
     async loadMore() {
       if (this.loadingMore || this.rows.length >= this.total) return
+      const seq = _qseq                          // 只接同一轮筛选的续页
       this.loadingMore = true
       try {
         const res = await api.query(this.filter, this.rows.length, 400)
+        if (seq !== _qseq) return                // 筛选已变 ⇒ 这批是旧条件的结果，别拼进来
         const seen = new Set(this.rows.map(r => r.id))
         this.rows = [...this.rows, ...res.rows.filter(r => !seen.has(r.id))]
         this.total = res.total
@@ -274,8 +281,17 @@ export const useStore = defineStore('sws', {
       this.current = null
       this.waveform = null
       this.measurements = []
+      this.lastMeasure = null
+      this.activeVariant = ''
       this.plotFs = this.plotMotion = this.plotSurface = null
       this.check = null
+      this.annotation = null
+      this.annoQuality = ''
+      this.annoConfidence = null
+      this.annoNote = ''
+      this.commentDraft = ''
+      this.window = [0, 0]
+      this.windowFor = ''            // 没有记录 ⇒ 窗也失效，防着拿旧窗去测
     },
 
     async select(id: string) {
@@ -304,6 +320,7 @@ export const useStore = defineStore('sws', {
         this.window = (s != null && dur > 0)
           ? [Math.max(0, s - pre), Math.min(dur, s + post)]
           : [Math.max(0, dur * 0.2), Math.min(dur, dur * 0.2 + 2.5)]
+        this.windowFor = id                 // 窗现在属于这条记录了，才可以拿去测量
 
         // 历史测量（bundle 里已经带回，不再单独发 /history）
         const hist = b.history?.measurements || []
@@ -326,7 +343,8 @@ export const useStore = defineStore('sws', {
         this.annoConfidence = null
         this.annoNote = ''
         if (this.mode === 'annotate') this.loadAnnotation()
-        this.tab = this.mode === 'check' ? 'stability' : this.tab
+        // ⚠ 不再按 mode 强行改 tab：用户点过「目标函数」只该临时算一次面，
+        //   不该让后面每切一条记录都被拽回「稳定性」（v0.18 遗留的行为）。
         if (this.tab === 'stability' && this.mode === 'check') await this.runCheck(false)
         else await this.ensurePlot(this.tab)
       } catch (e: any) {
@@ -426,6 +444,12 @@ export const useStore = defineStore('sws', {
     async runMeasure(engine?: string) {
       if (!this.currentId) return
       if (this.measuring) return                 // 防重入：连点空格不再并发写库
+      // ⚠ 刚按 → 的时候 select() 还没回来：currentId 已是新记录、window 还是上一条的
+      //   ⇒ 会把「A 的窗 + B 的数据」连同 save:true 写进库，事后从判定表看不出来。
+      if (this.windowFor !== this.currentId) {
+        this.status('记录还在加载，稍后再测')
+        return
+      }
       this.measuring = true
       this.busy = '测量中…'
       const engineId = engine || this.engine
@@ -579,7 +603,11 @@ export const useStore = defineStore('sws', {
           else if (wasJudged && !nowJudged) this.stats.doneVisible = Math.max(0, this.stats.doneVisible - 1)
         }
         // 清除判定不该跳走（留在当前记录上复核）
-        if (advance && nowJudged) await this.nextRecord()
+        // 慢回包时用户可能已经自己走开了 ⇒ 只在还停在刚判那条时才自动前进
+        if (advance && nowJudged) {
+          if (this.currentId === id) await this.nextRecord()
+          else await this.reload()
+        }
       } catch (e: any) {
         this.error = `判定保存失败：${e.message}`
         // 回滚到**判定前**的值
@@ -595,9 +623,16 @@ export const useStore = defineStore('sws', {
     },
 
     async undo() {
-      const id = this.undoStack.pop()
+      // 先不弹出：请求失败时保留栈顶才能重试
+      const id = this.undoStack[this.undoStack.length - 1]
       if (!id) return
-      await api.undoReview(id)
+      try {
+        await api.undoReview(id)
+      } catch (e: any) {
+        this.error = `撤销失败：${e.message}`
+        return
+      }
+      this.undoStack.pop()
       if (id === this.currentId) await this.select2(id)
       await this.reload()
     },
@@ -670,28 +705,41 @@ export const useStore = defineStore('sws', {
     setTab(t: Tab) {
       this.tab = t
       if (t === 'surface') {
-        // 目标函数面来自「检查 MFAST」（带 tlag/生产窗），历史测量的 artifacts 里通常没有
+        // 目标函数面来自「检查 MFAST」（带 tlag/生产窗），历史测量的 artifacts 里通常没有。
+        // 只临时算一次面，**不动全局 mode** —— 否则顶栏会跳到「检查 MFAST」，
+        // 之后每切一条记录都被拉去重跑检查。
         if (this.check?.state === 'ok' && this.check.surface) return
-        this.mode = 'check'          // 只标记模式，**不要**走 setMode（它会把 tab 改回 stability）
         this.runCheck(true)
       }
     },
 
     // ---------------------------------------------------------- 导出
     async exportView() {
-      const blob = await api.exportViewCsv(this.filter)
-      const { downloadBlob } = await import('./api')
-      downloadBlob(blob, 'sws_view.csv')
+      try {
+        const blob = await api.exportViewCsv(this.filter)
+        const { downloadBlob } = await import('./api')
+        downloadBlob(blob, 'sws_view.csv')
+      } catch (e: any) {
+        this.error = `导出视图失败：${e.message}`
+      }
     },
     async exportReview() {
-      const blob = await api.exportReviewCsv()
-      const { downloadBlob } = await import('./api')
-      downloadBlob(blob, 'sws_review.csv')
+      try {
+        const blob = await api.exportReviewCsv()
+        const { downloadBlob } = await import('./api')
+        downloadBlob(blob, 'sws_review.csv')
+      } catch (e: any) {
+        this.error = `导出核验失败：${e.message}`
+      }
     },
     async exportAnnotations() {
-      const blob = await api.exportAnnotations()
-      const { downloadBlob } = await import('./api')
-      downloadBlob(blob, 'sws_annotations.csv')
+      try {
+        const blob = await api.exportAnnotations()
+        const { downloadBlob } = await import('./api')
+        downloadBlob(blob, 'sws_annotations.csv')
+      } catch (e: any) {
+        this.error = `导出标注失败：${e.message}`
+      }
     },
   },
 })

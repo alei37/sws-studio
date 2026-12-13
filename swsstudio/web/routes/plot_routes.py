@@ -21,7 +21,10 @@ def _pick_measurement(svc, rec, variant: str | None):
     """挑要画的那条测量：显式 variant → 生产历史行 → 最新一条 live。"""
     rows = svc.measurements_for(rec.id)
     if not rows:
-        wf = svc.waveform(rec)
+        try:
+            wf = svc.waveform(rec)
+        except Exception:  # noqa: BLE001 — 读不到波形就当作「没有这一页」，别 500
+            return None
         rows = history_measurements(svc, rec, wf) if wf is not None else []
         svc.remember_measurements(rec.id, rows)
     if not rows:
@@ -89,7 +92,10 @@ def mfast_panels(request: Request, record_id: str):
     svc = svc_of(request)
     rec = record_of(request, record_id)
     from ...core.mfast_panels import load_panels
-    prod = svc.best(rec)
+    # ⚠ 必须用带 file/band 的生产口径上下文（见 check_service.prod_band_ctx 的注释）：
+    #   直接传 svc.best(rec) 会让 62% 的记录取到别的滤波带的数据。
+    from ..check_service import prod_band_ctx
+    prod, _entry = prod_band_ctx(svc, rec)
     try:
         wf = svc.waveform(rec)
     except Exception:  # noqa: BLE001
@@ -167,7 +173,8 @@ def mfast_six_svg(request: Request, record_id: str,
     svc = svc_of(request)
     rec = record_of(request, record_id)
     from ...core.mfast_panels import load_panels
-    prod = svc.best(rec)
+    from ..check_service import prod_band_ctx
+    prod, _entry = prod_band_ctx(svc, rec)     # 同上：必须带 file/band
     panels = load_panels(rec, prod, svc.cfg.mfast_root)
     if panels is None:
         raise HTTPException(404, "没有 MFAST 原始输出")

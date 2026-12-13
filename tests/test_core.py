@@ -325,3 +325,33 @@ def test_rekey_moves_review_measurements_and_history(tmp_path: Path):
     assert store.latest_measurements(new.id)
     assert store.review_history(new.id)
     store.close()
+
+
+# ---------------------------------------------------------------- 2026-12-13 审查回归
+def test_ev_solution_refuses_truncated_tlag():
+    """窗太短时 ev_solution 必须报错，不能静默截短 tlag_max 给边界伪解。
+
+    原实现 ``maxlag = min(maxlag_req, ew.size - min_overlap)`` 之后不报错，
+    argmin 被顶到截断边界 ⇒ 检查页「目标函数」把伪解当最佳解画十字。
+    """
+    import numpy as np
+    import pytest as _pytest
+
+    from swsstudio.core.models import Waveform
+    from swsstudio.core.stability import ev_solution
+
+    fs = 100.0
+    n = 200
+    rng = np.random.default_rng(0)
+    wf = Waveform(fs=fs, e=rng.normal(size=n), n=rng.normal(size=n),
+                  z=rng.normal(size=n), t0=0.0)
+    # 0.6 s 窗、tlag_max=0.5 s ⇒ 最多只能分辨 ~0.4 s
+    with _pytest.raises(ValueError) as ei:
+        ev_solution(wf, (0.5, 1.1), (2.0, 3.0), 0.5)
+    assert "最多只能分辨" in str(ei.value), ei.value
+
+    # 窗够长时要正常出解
+    wf2 = Waveform(fs=fs, e=rng.normal(size=600), n=rng.normal(size=600),
+                   z=rng.normal(size=600), t0=0.0)
+    out = ev_solution(wf2, (1.0, 5.0), (1.0, 8.0), 0.5)
+    assert abs(out["dt"]) <= 0.5 + 1e-6

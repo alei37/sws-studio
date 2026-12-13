@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..core.catalog import best_grade, best_row
 from ..core.models import (DECISION_CYCLE, DECISION_FAIL, DECISION_FLAG,
@@ -47,12 +48,24 @@ def _lineage_rank(rec) -> tuple[int, str, str]:
     return (rank, name, rec.id)
 
 
-def dedupe_ids(records: dict, ids: list[str]) -> tuple[list[str], int]:
+def dedupe_ids(records: dict, ids: list[str], *,
+               prefer: Callable[[str], bool] | None = None) -> tuple[list[str], int]:
+    """按 (台站, 期次, basename) 去重，每组留一条。
+
+    ``prefer`` 用来把「会被后面的隐藏规则筛掉的成员」排到后面 —— 否则会出现
+    **去重选中的 real 被 SNR/无评级筛掉、同组的 nlloc/velest 本来可见却也一起消失**
+    （2026-12-13 实测 42 个事件被这样整组吞掉）。
+    同组内排序：先看 prefer（可见优先），再按血缘 real > nlloc > velest。
+    """
     groups: dict[tuple, list[str]] = {}
     for rid in ids:
         groups.setdefault(group_key(records.get(rid)), []).append(rid)
-    keep = {min(members, key=lambda r: _lineage_rank(records.get(r)))
-            for members in groups.values()}
+
+    def rank(r: str):
+        ok = 0 if (prefer is None or prefer(r)) else 1
+        return (ok, *_lineage_rank(records.get(r)))
+
+    keep = {min(members, key=rank) for members in groups.values()}
     return [rid for rid in ids if rid in keep], len(groups)
 
 
@@ -119,9 +132,18 @@ def apply_filter(svc, spec: FilterSpec, *, health: dict | None = None,
                 continue
         ids.append(rid)
 
+    # 隐藏规则先算成谓词（不改变 ids），供去重时优先挑「不会被隐藏」的那条血缘
+    def _visible(rid: str) -> bool:
+        rec = svc.rec_by_id.get(rid)
+        if spec.hide_snr2 and not _snr_ok(rec, svc.max_snr(rec)):
+            return False
+        if spec.hide_nograde and (svc.nograde_info(rec) or {}).get("reason"):
+            return False
+        return True
+
     groups = 0
     if spec.dedupe:
-        ids, groups = dedupe_ids(svc.rec_by_id, ids)
+        ids, groups = dedupe_ids(svc.rec_by_id, ids, prefer=_visible)
     else:
         groups = len({group_key(svc.rec_by_id.get(r)) for r in ids})
 

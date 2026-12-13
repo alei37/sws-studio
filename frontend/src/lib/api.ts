@@ -136,6 +136,11 @@ export interface JobJson {
 const TOKEN = new URLSearchParams(location.search).get('token') || ''
 if (TOKEN) sessionStorage.setItem('sws-token', TOKEN)
 const tok = () => TOKEN || sessionStorage.getItem('sws-token') || ''
+// 同源链接（<a target=_blank> 打开导出图）带不了自定义 header ⇒ 也存一份 cookie，
+// 免得把 token 拼进 URL（会进浏览器历史/Referer/服务端日志）。
+if (TOKEN) {
+  document.cookie = `sws_token=${encodeURIComponent(TOKEN)}; path=/; SameSite=Lax`
+}
 
 export class ApiError extends Error {
   status: number
@@ -249,8 +254,9 @@ export const api = {
     if (!r.ok) throw new ApiError(r.status, await r.text())
     return r.blob()
   },
+  // token 不再放 URL（有 cookie 兜底，见上方 document.cookie）
   figureSvg: (id: string, which: string) =>
-    `/api/export/figure.svg?record_id=${encodeURIComponent(id)}&which=${which}${tok() ? `&token=${tok()}` : ''}`,
+    `/api/export/figure.svg?record_id=${encodeURIComponent(id)}&which=${which}`,
 }
 
 /** 触发浏览器下载。 */

@@ -42,7 +42,10 @@ def history(request: Request, record_id: str):
     """历史 MFAST 回放（读盘 .res，不重跑）。"""
     svc = svc_of(request)
     rec = record_of(request, record_id)
-    wf = svc.waveform(rec)
+    try:
+        wf = svc.waveform(rec)
+    except Exception as exc:  # noqa: BLE001 — 截断/损坏的 SAC 不该变成无信息的 500
+        raise HTTPException(422, detail=f"波形读取失败：{exc}") from exc
     rows = history_measurements(svc, rec, wf)
     if rows:
         svc.remember_measurements(rec.id, rows)

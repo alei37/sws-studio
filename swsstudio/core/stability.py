@@ -450,6 +450,14 @@ def ev_solution(wf, window: tuple[float, float], band: tuple[float, float],
         raise ValueError(
             f"窗太短，无法分辨 tlag_max={tlag_max}s："
             f"窗长 {ew.size / wf.fs:.2f}s 至少要 {2 * float(tlag_max):.2f}s")
+    # ⚠ 不能静默截短：δt 会被顶到截断后的边界，argmin 变成"边界伪解"，
+    #   而调用方（检查页「目标函数」）会把它当最佳解画十字。docstring 承诺报错，
+    #   这里就报错 —— 与 engines/ev_fast.py 的 25% 重叠保护同口径。
+    if maxlag < maxlag_req:
+        raise ValueError(
+            f"窗太短，无法分辨 tlag_max={tlag_max}s："
+            f"窗长 {ew.size / wf.fs:.2f}s，最多只能分辨 {maxlag / wf.fs:.2f}s"
+            f"（需要 ≥{2 * float(tlag_max):.2f}s）")
     core = _measure_core(ew, nw, wf.fs, float(phi_step), maxlag)
     phi, dt = core["phi"], core["dt"]
     _fast, _slow, _slow_adv, e_rec, n_rec = _align(ew, nw, phi, dt, wf.fs)

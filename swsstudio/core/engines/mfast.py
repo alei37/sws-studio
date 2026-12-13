@@ -282,9 +282,14 @@ class MFASTEngine(Engine):
             targets = fb_targets
         else:
             targets = [base]
+        failed: list[str] = []
         for i, tgt in enumerate(targets):
-            step(f"测量 {i + 1}/{len(targets)}", ["mfast_mfm", "-r", "-f", tgt],
-                 0.45 + 0.45 * (i + 1) / max(1, len(targets)))
+            rc, _out = step(f"测量 {i + 1}/{len(targets)}", ["mfast_mfm", "-r", "-f", tgt],
+                            0.45 + 0.45 * (i + 1) / max(1, len(targets)))
+            # ⚠ rc 不能丢：某一个滤波带失败时结果会安静地少一条，
+            #   用户会以为「这条记录就是只测出 N 个频带」。
+            if rc != 0:
+                failed.append(Path(str(tgt)).name)
         step("汇总", ["mfast_logfiles", "-a", "-s", sta], 0.97)
         req.report(0.99, "解析结果")
         rows = _parse_summ(workdir, base)
@@ -294,7 +299,12 @@ class MFASTEngine(Engine):
                                runtime, t_start, wf)]
         # MFAST 自己选的窗（每个滤波带一行）—— 用来在波形上核对它到底测了哪一段
         self._res_rows = _parse_res(workdir, base)
-        return self._to_measurements(req, wf, base, rows, runtime, t_start, logs)
+        ms = self._to_measurements(req, wf, base, rows, runtime, t_start, logs)
+        if failed:
+            warn = f"部分滤波带测量失败（mfast_mfm rc≠0）：{', '.join(failed)}"
+            for m in ms:
+                m.note = (m.note + "；" + warn) if m.note else warn
+        return ms
 
     # ------------------------------------------------------------------
     def _fail(self, req: MeasureRequest, base: str, status: str, note: str,
@@ -316,7 +326,9 @@ class MFASTEngine(Engine):
         """
         win = window or req.window
         i0, i1, clipped = window_indices_clipped(wf, win[0], win[1])
-        t = wf.t0 + np.arange(i1 - i0) / wf.fs
+        # ⚠ 数组从 i0 切，t 也必须从 i0 起（原来漏了 i0 ⇒ 快慢波图横轴 0~1.5 s，
+        #   S 拾取线跑到图外；history.py / ev_fast.py 都是对的，只有这里漏了）
+        t = wf.t0 + (i0 + np.arange(i1 - i0)) / wf.fs
         art = dict(t=t, e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(),
                    z_raw=wf.z[i0:i1].copy(), window_clipped=bool(clipped),
                    s_pick=(req.options or {}).get("s_pick"))

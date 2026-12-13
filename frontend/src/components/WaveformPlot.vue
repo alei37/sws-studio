@@ -67,6 +67,7 @@ function compColor(c: Comp) {
 
 /** 每条轨道一个 uPlot；只有最下面一条画时间轴，其余留空但与它共享时间刻度。 */
 function build() {
+  drag = 0                    // 重建会丢掉 onUp 的机会 ⇒ 先把拖拽状态复位
   COMPS.forEach(destroyStrip)
   lastData = null
   COMPS.forEach((c, i) => buildStrip(c, i === COMPS.length - 1))
@@ -157,6 +158,9 @@ function applyData() {
 
 function drawOverlay(u: uPlot, c: Comp, bottom: boolean) {
   const { ctx } = u
+  // ⚠ uPlot 的 canvas 没有做过 ctx 缩放：bbox / valToPos(...,true) 都是**设备像素**。
+  //   所以线宽、字号、手柄尺寸都要乘 dpr，否则 2x 屏上覆盖层只有一半大。
+  const pr = (u as any).pxRatio || window.devicePixelRatio || 1
   const y0 = u.bbox.top
   const y1 = u.bbox.top + u.bbox.height
   const x0 = u.bbox.left
@@ -169,23 +173,23 @@ function drawOverlay(u: uPlot, c: Comp, bottom: boolean) {
     ctx.fillStyle = 'rgba(21,101,192,.08)'
     ctx.fillRect(xa, y0, Math.max(1, xb - xa), y1 - y0)
     ctx.strokeStyle = css('--accent')
-    ctx.lineWidth = 1.1
+    ctx.lineWidth = 1.1 * pr
     ctx.beginPath()
     ctx.moveTo(xa, y0); ctx.lineTo(xa, y1)
     ctx.moveTo(xb, y0); ctx.lineTo(xb, y1)
     ctx.stroke()
     if (bottom) {
       ctx.fillStyle = css('--accent')
-      ctx.fillRect(xa - 2.5, y0 + 1, 5, 6)
-      ctx.fillRect(xb - 2.5, y0 + 1, 5, 6)
+      ctx.fillRect(xa - 2.5 * pr, y0 + pr, 5 * pr, 6 * pr)
+      ctx.fillRect(xb - 2.5 * pr, y0 + pr, 5 * pr, 6 * pr)
     }
   }
   // MFAST 生产窗（虚线）
   const mw = props.mfastWin
   if (mw && mw[1] > mw[0]) {
-    ctx.setLineDash([4, 3])
+    ctx.setLineDash([4 * pr, 3 * pr])
     ctx.strokeStyle = css('--warn')
-    ctx.lineWidth = 1
+    ctx.lineWidth = 1 * pr
     const xa = u.valToPos(mw[0], 'x', true)
     const xb = u.valToPos(mw[1], 'x', true)
     ctx.beginPath()
@@ -199,39 +203,44 @@ function drawOverlay(u: uPlot, c: Comp, bottom: boolean) {
   if (s != null) {
     const xs = u.valToPos(s, 'x', true)
     ctx.strokeStyle = css('--bad')
-    ctx.lineWidth = 1.3
+    ctx.lineWidth = 1.3 * pr
     ctx.beginPath()
     ctx.moveTo(xs, y0); ctx.lineTo(xs, y1)
     ctx.stroke()
     if (bottom) {
       ctx.fillStyle = css('--bad')
-      ctx.font = '600 10px ' + css('--font')
-      ctx.fillText('S', xs + 3, y0 + 11)
+      ctx.font = `600 ${10 * pr}px ` + css('--font')
+      ctx.fillText('S', xs + 3 * pr, y0 + 11 * pr)
     }
   }
   // 零基线（很淡；归一化道没有刻度时靠它判断正负）
   const yz = u.valToPos(0, 'y', true)
   ctx.strokeStyle = css('--line')
-  ctx.lineWidth = 1
+  ctx.lineWidth = 1 * pr
   ctx.beginPath()
   ctx.moveTo(x0, yz); ctx.lineTo(x1, yz)
   ctx.stroke()
   // 分量字母（画在绘图区左上角，配色点）
   ctx.fillStyle = compColor(c)
-  ctx.beginPath(); ctx.arc(x0 + 7, y0 + 9, 3, 0, Math.PI * 2); ctx.fill()
+  ctx.beginPath(); ctx.arc(x0 + 7 * pr, y0 + 9 * pr, 3 * pr, 0, Math.PI * 2); ctx.fill()
   ctx.fillStyle = css('--ink-2')
-  ctx.font = '600 10px ' + css('--font')
-  ctx.fillText(LABEL[c], x0 + 14, y0 + 12)
+  ctx.font = `600 ${10 * pr}px ` + css('--font')
+  ctx.fillText(LABEL[c], x0 + 14 * pr, y0 + 12 * pr)
   // 预处理标注只在最上面那条写一次
 }
 
 function bindDrag(u: uPlot) {
   const onDown = (ev: MouseEvent) => {
-    const rect = u.over.getBoundingClientRect()
-    const px = ev.clientX - rect.left
+    const rect = u.over.getBoundingClientRect()   // CSS px
+    const px = ev.clientX - rect.left             // CSS px（相对绘图区左缘）
     const [a, b] = props.window
-    const xa = u.valToPos(a, 'x', true) - u.bbox.left
-    const xb = u.valToPos(b, 'x', true) - u.bbox.left
+    // ⚠ 鼠标事件是 CSS px，而 valToPos(...,true)/bbox 是设备 px。
+    //   用不带 can 的 valToPos（CSS px）并减去 CSS 左边距，两边同单位才对得上；
+    //   原来混用 ⇒ 2x 屏上拖窗命中判定全失效（实测 dpr=2 完全拖不动）。
+    //   实测：valToPos(v,'x') 返回的就是「相对绘图区左缘的 CSS px」（uPlot 内部已减 plotLftCss），
+    //   与 over 的 clientX 同原点 ⇒ 直接用，不要再减 bbox.left。
+    const xa = u.valToPos(a, 'x')
+    const xb = u.valToPos(b, 'x')
     const tol = 7
     dragStartX = px
     dragOrig = [a, b]

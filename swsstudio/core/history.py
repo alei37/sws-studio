@@ -149,13 +149,27 @@ def _align(ew: np.ndarray, nw: np.ndarray, phi: float, dt: float, fs: float):
     return _impl(ew, nw, phi, dt, fs)
 
 
+def _prod_src_ok(prod: dict | None) -> bool:
+    """``prod`` 是不是**生产表**那一行。
+
+    ``catalog.best_row`` 在记录没有生产表行时会回退到全评级表（C/D/N，甚至被
+    30 km 过滤掉的 A/B）⇒ 不校验 source 就会把 C/N 级候选标成「生产表口径」。
+    """
+    if not prod:
+        return False
+    src = str(prod.get("source") or "")
+    # 生产表行 source="prod_ab"；全评级表回退行 source="all_grades"。
+    # 不带 source 的调用（测试/旧接口）保持宽容，按生产处理。
+    return src == "" or src == "prod_ab"
+
+
 def _is_prod_row(r: dict, prod: dict | None) -> bool:
     """这一条 .res 行是不是生产表里的那一行。
 
     ⚠ 只比 φ/δt 会把同 φ/δt 的不同滤波带全标成生产（实测 561 行）；
     必须把 Dφ/Dδt/λmax 一起比（表是四舍五入后的值）。
     """
-    if not prod:
+    if not _prod_src_ok(prod):
         return False
     try:
         if (abs(float(r.get("phi")) - float(prod.get("phi_deg"))) >= 0.01
@@ -180,9 +194,12 @@ def _is_prod_row(r: dict, prod: dict | None) -> bool:
 
 def build_measurements(wf: Waveform, rows: Iterable[dict],
                        max_rows: int = 6, prod_row: dict | None = None,
-                       s_pick: float | None = None) -> list[Measurement]:
+                       s_pick: float | None = None,
+                       rec_lineage: str = "") -> list[Measurement]:
     """把 ``.res`` 行转成可显示的 :class:`Measurement`（含 artifacts 与自选窗）。
 
+    ``rec_lineage``：记录自己的血缘。``find_rows`` 在本血缘缺结果时会回退到别的
+    血缘（实测 124 条），不标出来会让人以为看到的是本血缘的测量。
     ``prod_row``：生产表里的那一行（``best_row(rec)`` 的 dict）。给了就把它标成
     ``quality["is_production"]=True`` 并排在最前 —— 面板/快慢波/自选窗必须与生产表
     显示的是同一条测量，不能靠「评级字母 + SNR」二次挑行。
@@ -233,12 +250,27 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
             snr=r.get("snr"), dfast_deg=r.get("dphi"),
             source=str(r.get("source") or "res"),
         )]
+        src_lin = str(r.get("lineage") or "")
+        foreign = bool(rec_lineage and src_lin and src_lin != rec_lineage)
+        if foreign:
+            note_lin = f"来源血缘 {src_lin}（本记录是 {rec_lineage}）"
         if is_prod:
             variant = "历史 MFAST（生产表口径）"
             note = "历史 MFAST 生产表那一行（读盘上 .res，未重跑）"
-        else:
+            if foreign:
+                note += "；" + note_lin
+        elif _prod_src_ok(prod_row):
             variant = "历史 MFAST（.res 候选）"
             note = f"历史 MFAST 候选（读自 {Path(str(r.get('res_file'))).name}，未重跑）"
+            if foreign:
+                note += "；" + note_lin
+        else:
+            # 记录本来就不在生产表 ⇒ 这些只是全评级表里的候选，别当锚点用
+            variant = "历史 MFAST（全评级表候选）"
+            note = ("该记录不在生产表；这是全评级表最优行"
+                    f"（{r.get('grade')} 级，读自 {Path(str(r.get('res_file'))).name}，未重跑）")
+            if foreign:
+                note += "；" + note_lin
         out.append(Measurement(
             engine="mfast", variant=variant, mode="history", status="ok",
             phi_deg=phi, dt_s=dt, window=(wbeg, wend),
@@ -267,7 +299,8 @@ def summarize(rows: Iterable[dict], prod_row: dict | None = None) -> str:
     else:
         best = sorted(rows, key=lambda r: (order.get(str(r.get("grade", ""))[:1].upper(), 9),
                                            -float(r.get("snr") or 0.0)))[0]
-    return (f"历史 MFAST〔生产表口径〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
+    tag = "生产表口径" if (prod_hits and _prod_src_ok(prod_row)) else "全评级表候选"
+    return (f"历史 MFAST〔{tag}〕：{len(rows)} 个滤波带 · 最好 {best.get('grade')} "
             f"φ={float(best.get('phi') or 0):.1f}° δt={abs(float(best.get('tlag') or 0)) * 1000:.0f} ms "
             f"（{best.get('band_lo')}–{best.get('band_hi')} Hz，窗 {float(best.get('wbeg') or 0):.2f}–"
             f"{float(best.get('wend') or 0):.2f} s）")

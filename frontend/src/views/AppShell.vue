@@ -129,7 +129,7 @@
                :data-rid="r.id"
                @click="store.select(r.id)"
                @keydown.enter.prevent="store.select(r.id)"
-               @keydown.space.prevent="store.select(r.id)">
+               @keydown.space.prevent.stop="store.select(r.id)">
             <div class="bar" :class="r.decision"></div>
             <div style="min-width:0">
               <div class="l1">
@@ -502,7 +502,8 @@ const surfaceData = computed(() => {
   if (c?.state === 'ok' && c.surface) return { available: true, data: c.surface }
   return store.plotSurface
 })
-/** 窗间 φ 离散 = 两两最大差的一半（等效 ±半幅）；>15° 说明窗之间不一致 */
+/** 窗间 φ 离散 = 各窗 φ 到**圆中位的残差中位**（stability.circ_spread_deg 口径，
+ *  不是两两最大差 —— 后者是 phi_max_pair）。>15° 说明窗之间不一致。 */
 const annoQualities = [
   { v: 'good', label: '好', tip: '快慢波分离清晰，可放心使用' },
   { v: 'weak', label: '弱', tip: '有分裂但拟合不稳' },
@@ -638,13 +639,16 @@ async function loadMap() {
   } catch (e: any) { store.error = e.message }
 }
 async function loadPanels() {
-  if (!store.currentId) return
+  const id = store.currentId
+  if (!id) return
   try {
-    const r = await api.mfastPanels(store.currentId)
+    const r = await api.mfastPanels(id)
+    if (id !== store.currentId) return        // 期间切走了 ⇒ 丢弃，别把上一条的六联挂到新记录下
     panelData.value = r.available ? r.data : null
-  } catch { panelData.value = null }
+  } catch {
+    if (id === store.currentId) panelData.value = null
+  }
 }
-watch(() => store.currentId, () => { panelData.value = null })
 // 切到快慢波/质点运动时才去取那张图（不再每条记录都预取两张）
 watch(() => store.tab, (t) => { store.ensurePlot(t) })
 // 当前行滚进视口：键盘 ←/→ 切记录、以及排序/筛选后列表重排，都要跟一次
@@ -659,7 +663,10 @@ function scrollCurrentIntoView() {
 }
 watch(() => store.currentId, scrollCurrentIntoView)
 watch(() => store.rows, scrollCurrentIntoView)
-watch(() => store.tab, (t) => { if (t === 'panels' && !panelData.value) loadPanels() })
+watch(() => [store.currentId, store.tab] as const, () => {
+  if (store.tab === 'panels') { panelData.value = null; loadPanels() }
+  else panelData.value = null
+})
 watch(() => store.mode, (m) => { if (m === 'map') loadMap() })
 watch(() => store.currentId, (id) => { if (store.mode === 'map') loadMap() })
 
