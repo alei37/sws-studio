@@ -124,7 +124,9 @@ function draw() {
     }
   }
   ctx.fillStyle = css('--dim', '#888'); ctx.font = '9px system-ui'
-  const cap = `纵轴 = 相对 fast 峰值（±${vmax.toFixed(2)}）`
+  const cap = d.source === 'mfast'
+    ? `数据源：MFAST 原始输出 .sf/.ss/.ssc（各自归一化，纵轴 ±${vmax.toFixed(2)}）`
+    : `数据源：本地重算（纵轴 = 相对 fast 峰值 ±${vmax.toFixed(2)}）`
   ctx.fillText(cap, w - padR - ctx.measureText(cap).width, 12)
 
   // x 轴刻度

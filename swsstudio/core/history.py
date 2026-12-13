@@ -149,6 +149,39 @@ def _align(ew: np.ndarray, nw: np.ndarray, phi: float, dt: float, fs: float):
     return _impl(ew, nw, phi, dt, fs)
 
 
+def load_mfast_curves(res_file: str | None) -> dict | None:
+    """读 MFAST 自己画快慢波用的 ``.sf`` / ``.ss`` / ``.ssc``。
+
+    为什么不用我们重算的：MFAST 的 ``.sf/.ss/.ssc`` 是它内部滤波 + 变采样（800 Hz）
+    + 整数/插值平移后的**原始输出**，与 ``plot_fs`` 逐像素一致；我们自己拿 raw SAC
+    重新带通再旋转，滤波器和 MFAST 不同 ⇒ 波形差异很大（实测与 ``.sf`` 相关只有 0.47），
+    而且只在测量窗内平移 ⇒ 末端还会被 interp 夹平。
+    MFAST 的窗口也比测量窗宽（实测 7.995–10.114 s vs 窗 7.995–9.479 s）。
+    """
+    if not res_file:
+        return None
+    try:
+        from .mfast_panels import _strip_month
+        base = Path(str(res_file))
+        if base.suffix == ".res":
+            base = base.with_name(_strip_month(base.stem))
+        out: dict = {}
+        for key, ext in (("fast", ".sf"), ("slow", ".ss"), ("corrected", ".ssc")):
+            f = Path(str(base) + ext)
+            if not f.is_file():
+                return None
+            a = np.loadtxt(f, ndmin=2)
+            if a.ndim != 2 or a.shape[1] < 2 or a.shape[0] < 8:
+                return None
+            out[key] = np.asarray(a[:, 1], dtype=float)
+            out["t"] = np.asarray(a[:, 0], dtype=float)
+        if "t" not in out:
+            return None
+        return out
+    except (OSError, ValueError):
+        return None
+
+
 def _prod_src_ok(prod: dict | None) -> bool:
     """``prod`` 是不是**生产表**那一行。
 
@@ -246,6 +279,11 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
                             e_rec=e_rec, n_rec=n_rec))
         except Exception:  # noqa: BLE001 — 分解失败不该挡住「看历史结果」
             pass
+        if str(r.get("source") or "") != "manual":
+            curves = load_mfast_curves(r.get("res_file"))
+            if curves:
+                # 显示 MFAST 自己的数组（与「MFAST 六联」第一行同源），不显示我们的重算
+                art["fs_curves"] = dict(curves, source="mfast")
         art["mfast_windows"] = [dict(
             wbeg=wbeg, wend=wend, band_lo=r.get("band_lo"), band_hi=r.get("band_hi"),
             phi=phi, dt_s=dt, grade=str(r.get("grade", "")).strip(),
