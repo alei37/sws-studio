@@ -73,14 +73,16 @@ VIEW_MODES: dict[str, dict] = {
     #   为什么需要它：生产数据常是 100 s 长的 3 分量记录，主能量可能在 60 s 周期
     #   （BAS 2023.334 实测幅值 234 @0.0167 Hz），固定 0.02 Hz 下限根本压不住，
     #   S 波会被压成一条线。auto 用"去掉比窗长还长的成分"的判据。
-    "auto":       {"label": "自适应（推荐）",    "detrend": True,  "band": "auto"},
-    "raw":        {"label": "原始",            "detrend": False, "band": None},
-    "demean":     {"label": "去均值",          "detrend": False, "band": None},
-    "linear":     {"label": "去均值+去线性趋势", "detrend": True,  "band": None},
-    "bp_0.02_20": {"label": "带通 0.02–20 Hz",  "detrend": True,  "band": (0.02, 20.0)},
-    "bp_0.1_20":  {"label": "带通 0.1–20 Hz",   "detrend": True,  "band": (0.1, 20.0)},
-    "bp_1_8":     {"label": "带通 1–8 Hz",      "detrend": True,  "band": (1.0, 8.0)},
-    "bp_2_20":    {"label": "带通 2–20 Hz（看 S 最清晰）", "detrend": True, "band": (2.0, 20.0)},
+    "auto":       {"label": "自适应",           "detrend": True,  "band": "auto",
+                 "hint": "按显示跨度自适应频带（推荐）"},
+    "raw":        {"label": "原始",             "detrend": False, "band": None},
+    "demean":     {"label": "去均值",           "detrend": False, "band": None},
+    "linear":     {"label": "去趋势",           "detrend": True,  "band": None,
+                 "hint": "去均值 + 去线性趋势"},
+    "bp_0.02_20": {"label": "0.02–20 Hz",       "detrend": True,  "band": (0.02, 20.0), "hint": "带通 0.02–20 Hz"},
+    "bp_0.1_20":  {"label": "0.1–20 Hz",        "detrend": True,  "band": (0.1, 20.0), "hint": "带通 0.1–20 Hz"},
+    "bp_1_8":     {"label": "1–8 Hz",           "detrend": True,  "band": (1.0, 8.0), "hint": "带通 1–8 Hz"},
+    "bp_2_20":    {"label": "2–20 Hz",          "detrend": True, "band": (2.0, 20.0), "hint": "带通 2–20 Hz（看 S 波最清晰）"},
 }
 DEFAULT_VIEW_MODE = "auto"
 

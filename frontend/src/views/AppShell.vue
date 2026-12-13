@@ -11,13 +11,13 @@
       </div>
       <div class="stats" v-if="store.stats">
         <span class="chip">共 <b>{{ store.stats.total }}</b></span>
-        <span class="chip">显示 <b>{{ store.stats.shown }}</b></span>
+        <span class="chip mid">显示 <b>{{ store.stats.shown }}</b></span>
         <span class="chip accent">已判 <b>{{ store.stats.doneVisible }}/{{ store.stats.shown }}</b></span>
         <span class="chip ok">合格 <b>{{ store.stats.counts.pass }}</b></span>
         <span class="chip bad">不合格 <b>{{ store.stats.counts.fail }}</b></span>
-        <span class="chip flag">待复核 <b>{{ store.stats.counts.flag }}</b></span>
-        <span class="chip warn">半周期 <b>{{ store.stats.counts.cycle }}</b></span>
-        <span v-if="store.healthReady" class="chip hide-mid">体检 <b>{{ store.healthN }}</b></span>
+        <span class="chip flag lo">待复核 <b>{{ store.stats.counts.flag }}</b></span>
+        <span class="chip warn mid">半周期 <b>{{ store.stats.counts.cycle }}</b></span>
+        <span v-if="store.healthReady" class="chip mid">体检 <b>{{ store.healthN }}</b></span>
       </div>
       <div class="spacer"></div>
       <span v-if="healthPct > 0 && healthPct < 1" class="chip accent">
@@ -25,9 +25,12 @@
       </span>
       <button class="btn sm" title="后台批量体检（读 .clustxy，不重跑）"
               @click="store.runHealth()">体检</button>
+      <button class="btn sm drawer-btn" :class="{ primary: store.rightOpen }"
+              title="展开/收起右侧详情与判定面板（窄屏用）"
+              @click="store.toggleRight()">判定</button>
       <button class="btn sm" title="重新扫描数据目录" @click="store.scan(true)">扫描</button>
-      <button class="btn sm hide-mid" title="导出当前视图 CSV" @click="store.exportView()">导出视图</button>
-      <button class="btn sm" title="导出核验判定表" @click="store.exportReview()">导出核验</button>
+      <button class="btn sm hide-mid hide-sm" title="导出当前视图 CSV" @click="store.exportView()">导出视图</button>
+      <button class="btn sm hide-sm" title="导出核验判定表" @click="store.exportReview()">导出核验</button>
       <button class="btn sm icon theme-btn" :title="themeTip" @click="store.cycleTheme()">
         <span v-if="store.theme === 'auto'" class="theme-ico">◐</span>
         <span v-else-if="store.theme === 'dark'" class="theme-ico">☾</span>
@@ -37,7 +40,7 @@
       <button class="btn sm icon" title="快捷键" @click="help = !help">?</button>
     </header>
 
-    <main class="main" :class="{ 'no-right': store.mode === 'map' }">
+    <main class="main" :class="{ 'no-right': store.mode === 'map', 'right-open': store.rightOpen }">
       <!-- ------------------------------------------------------- 左栏 -->
       <aside class="left">
         <div class="filters">
@@ -178,37 +181,46 @@
                           @windowFinished="onWindowFinished"
                           @seek="(t) => (store.window = [t, t + 1.4])" />
             <div class="row measure-bar">
-              <span class="dim nowrap" style="font-size:11px">测量窗</span>
-              <input class="input mono" style="width:74px" type="number" step="0.01"
-                     :value="store.window[0].toFixed(2)"
-                     @change="setWin(0, $event)" />
-              <span class="dim">–</span>
-              <input class="input mono" style="width:74px" type="number" step="0.01"
-                     :value="store.window[1].toFixed(2)"
-                     @change="setWin(1, $event)" />
-              <span class="dim nowrap" style="font-size:11px">频带</span>
-              <input class="input mono" style="width:58px" type="number" step="0.5"
-                     :value="store.band[0]" @change="setBand(0, $event)" />
-              <span class="dim">–</span>
-              <input class="input mono" style="width:58px" type="number" step="0.5"
-                     :value="store.band[1]" @change="setBand(1, $event)" />
-              <span class="dim nowrap">Hz</span>
+              <span class="field">
+                <span class="dim nowrap" style="font-size:11px">测量窗</span>
+                <input class="input mono" style="width:66px" type="number" step="0.01"
+                       :value="store.window[0].toFixed(2)"
+                       @change="setWin(0, $event)" />
+                <span class="dim">–</span>
+                <input class="input mono" style="width:66px" type="number" step="0.01"
+                       :value="store.window[1].toFixed(2)"
+                       @change="setWin(1, $event)" />
+              </span>
+              <span class="field">
+                <span class="dim nowrap" style="font-size:11px">频带</span>
+                <input class="input mono" style="width:52px" type="number" step="0.5"
+                       :value="store.band[0]" @change="setBand(0, $event)" />
+                <span class="dim">–</span>
+                <input class="input mono" style="width:52px" type="number" step="0.5"
+                       :value="store.band[1]" @change="setBand(1, $event)" />
+                <span class="dim nowrap">Hz</span>
+              </span>
+              <span class="field">
               <span class="dim nowrap" style="font-size:11px">跨度</span>
               <select class="select" style="width:auto" :value="store.viewSpan"
                       title="波形只画 S 拾取附近这么多秒（不改测量窗）"
                       @change="store.setViewSpan(Number(($event.target as HTMLSelectElement).value))">
-                <option :value="6">S ±3 s</option>
-                <option :value="10">S ±5 s</option>
-                <option :value="20">S ±10 s（20 s）</option>
-                <option :value="30">S ±15 s</option>
-                <option :value="60">S ±30 s</option>
+                <option :value="6">S±3s</option>
+                <option :value="10">S±5s</option>
+                <option :value="20">S±10s</option>
+                <option :value="30">S±15s</option>
+                <option :value="60">S±30s</option>
               </select>
+              </span>
+              <span class="field">
               <span class="dim nowrap" style="font-size:11px">滤波</span>
               <select class="select" style="width:auto" :value="store.viewPre"
-                      :title="'波形预处理（只影响画图，不参与测量）'"
+                      :title="store.viewPreModes.find(m => m.id === store.viewPre)?.hint || '波形预处理（只影响画图，不参与测量）'"
                       @change="store.setViewPre(($event.target as HTMLSelectElement).value)">
-                <option v-for="m in store.viewPreModes" :key="m.id" :value="m.id">{{ m.label }}</option>
+                <option v-for="m in store.viewPreModes" :key="m.id" :value="m.id"
+                        :title="m.hint">{{ m.label }}</option>
               </select>
+              </span>
               <button class="btn sm" title="把窗对到 MFAST 生产窗" @click="store.useMfastWindow()">MFAST 窗</button>
               <button class="btn sm" title="回到默认 S 窗" @click="store.useSWindow()">S 窗</button>
               <select class="select" style="width:auto" v-model="store.engine">
@@ -217,8 +229,7 @@
               </select>
               <button class="btn sm primary" :disabled="store.measuring" title="Space"
                       @click="store.runMeasure()">{{ store.measuring ? '测量中…' : '测量' }}</button>
-              <div class="spacer"></div>
-              <select v-if="store.measurements.length" class="select" style="width:auto"
+              <select v-if="store.measurements.length" class="select" style="width:auto; max-width:190px"
                       :value="store.activeVariant"
                       @change="store.setActiveVariant(($event.target as HTMLSelectElement).value)">
                 <option v-for="m in store.measurements" :key="m.engine + '/' + m.variant"
@@ -256,6 +267,10 @@
           <div class="dim">← / → 切换记录 · 空格 测量 · 1–4 判定</div>
         </div>
       </section>
+
+      <!-- 窄屏抽屉遮罩（点一下收起；宽屏由 CSS 隐藏） -->
+      <button class="drawer-mask" aria-label="收起详情面板"
+              @click="store.closeRight()"></button>
 
       <!-- ------------------------------------------------------- 右栏 -->
       <aside class="right" v-if="store.mode !== 'map'">

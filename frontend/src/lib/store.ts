@@ -85,6 +85,8 @@ export const useStore = defineStore('sws', {
     /** record_id → 精简体检结果（level/标签/窗数/偏离/原因） */
     health: {} as Record<string, HealthJson>,
     // 人眼标注（标注模式）：quality_label / split_confidence / 备注
+    /** 窄屏右栏抽屉是否拉开（宽屏无意义，CSS 直接常驻显示） */
+    rightOpen: false,
     annotation: null as any,
     annoQuality: '' as string,
     annoConfidence: null as number | null,
@@ -102,7 +104,7 @@ export const useStore = defineStore('sws', {
     systemDark: false,
     // 看波形的预处理：只影响画图，不参与测量（raw / demean / linear / bp_0.02_20 …）
     viewPre: 'auto' as string,
-    viewPreModes: [] as { id: string; label: string }[],
+    viewPreModes: [] as { id: string; label: string; hint?: string }[],
     /** 波形显示跨度（秒，以 S 为中心） */
     viewSpan: 20,
     busy: '' as string,
@@ -382,6 +384,9 @@ export const useStore = defineStore('sws', {
         this.error = `保存标注失败：${e.message}`
       }
     },
+
+    toggleRight() { this.rightOpen = !this.rightOpen },
+    closeRight() { this.rightOpen = false },
 
     setAnnoQuality(q: string) { this.annoQuality = this.annoQuality === q ? '' : q },
     setAnnoConfidence(n: number) { this.annoConfidence = this.annoConfidence === n ? null : n },

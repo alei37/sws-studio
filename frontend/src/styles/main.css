@@ -14,7 +14,7 @@
   --line-strong: #cbd5e1;
   --ink: #16202b;
   --ink-2: #46586c;
-  --dim: #7b8a9b;
+  --dim: #5f6f82;
   --accent: #1565c0;
   --accent-soft: #e3effc;
   --ok: #1b8a4a;
@@ -43,7 +43,7 @@
   --line-strong: #35435a;
   --ink: #e6edf5;
   --ink-2: #a9b8c9;
-  --dim: #75869a;
+  --dim: #8b9cb0;
   --accent: #4da3ff;
   --accent-soft: #16304c;
   --ok: #4cc38a;
@@ -96,10 +96,36 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .right { border-left: 1px solid var(--line); background: var(--panel); display: flex;
          flex-direction: column; min-height: 0; overflow-y: auto; }
+/* 窄屏：右栏改成**可从侧边拉出的抽屉**，而不是直接 display:none
+   —— 原来的写法在 1024px（或 1920 屏 175% 缩放）会把「判定」按钮、
+   检查判据表、记录详情整个藏掉，用户只剩键盘 1–4 盲判。 */
 @media (max-width: 1180px) {
-  .main { grid-template-columns: 236px minmax(0, 1fr); }
-  .right { display: none; }
+  .main, .main.no-left { grid-template-columns: 236px minmax(0, 1fr); }
+  .right {
+    display: flex;
+    position: fixed; top: 48px; right: 0; bottom: 24px; width: 344px;
+    z-index: 45; box-shadow: -10px 0 28px rgba(8, 20, 34, .22);
+    transform: translateX(101%); transition: transform .18s ease;
+    will-change: transform;
+  }
+  .main.right-open .right { transform: none; }
+  .btn.drawer-btn { display: inline-flex !important; }
+  /* 抽屉拉开时盖住内容区一半，给个可点的遮罩用来收起 */
+  .drawer-mask {
+    display: block;                 /* 基础规则里是 none，窄屏要显式打开 */
+    position: fixed; inset: 48px 0 24px 0; background: rgba(8, 20, 34, .28);
+    z-index: 44; border: 0; padding: 0; cursor: pointer;
+  }
+  .drawer-mask { display: none; }
+  .main.right-open .drawer-mask { display: block; }
+  /* 顶栏：窄屏只留 4 枚计数（共 / 已判 / 合格 / 不合格），副标题与次要按钮收起 */
+  .stats .chip.lo { display: none; }
+  .hide-sm { display: none !important; }
+  .brand span { display: none; }
 }
+/* 宽屏：抽屉按钮与遮罩都不存在（.btn 会强制 inline-flex，必须同特异性覆盖） */
+.btn.drawer-btn { display: none; }
+.drawer-mask { display: none; }
 @media (max-width: 860px) {
   .main { grid-template-columns: minmax(0, 1fr); }
   .left { display: none; }
@@ -121,15 +147,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .seg { display: flex; background: var(--panel-2); border: 1px solid var(--line);
        border-radius: 7px; padding: 2px; }
 .seg button {
-  border: 0; background: transparent; padding: 4px 12px; border-radius: 5px;
+  border: 0; background: transparent; padding: 5px 12px; border-radius: 5px;
   cursor: pointer; color: var(--ink-2); font-size: 12.5px;
+  min-height: 28px;              /* 鼠标点击目标下限（原 24px 偏小） */
 }
 .seg button.on { background: var(--panel); color: var(--ink); font-weight: 600;
                  box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .stats { display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden;
          min-width: 0; flex: 0 1 auto; }
-/* 窄屏逐步收起次要按钮/计数，保证「主题」「?」永远可见 */
-@media (max-width: 1560px) { .hide-mid { display: none; } }
+/* 窄屏逐步收起次要按钮/计数，保证「主题」「?」永远可见。
+   ⚠ .chip 有自己的 display:inline-flex（特异性 0-1-0 且写在后面），
+   单靠 .hide-mid 压不住 ⇒ 计数必须用 .stats .chip.xxx 提特异性。 */
+@media (max-width: 1560px) {
+  .hide-mid { display: none; }
+  .stats .chip.mid { display: none; }
+}
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
         border-radius: 999px; font-size: 11.5px; background: var(--panel-2);
         border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
@@ -156,8 +188,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.warn { background: var(--warn); border-color: var(--warn); color: #fff; }
 .btn.ghost { background: transparent; border-color: transparent; }
 .btn.ghost:hover { background: var(--panel-2); }
-.btn.sm { padding: 3px 8px; font-size: 11.5px; }
-.btn.icon { padding: 4px 7px; }
+.btn.sm { padding: 4px 9px; font-size: 11.5px; min-height: 28px; }
+.btn.icon { padding: 4px 8px; min-height: 28px; }
 
 .input, .select {
   width: 100%; border: 1px solid var(--line-strong); background: var(--panel);

@@ -66,7 +66,8 @@ def set_view_preprocess(request: Request, body: dict):
         raise HTTPException(500, f"配置保存失败：{exc}") from exc
     return {"viewPre": mode,
             "label": VIEW_MODES[mode]["label"],
-            "modes": [{"id": k, "label": v["label"]} for k, v in VIEW_MODES.items()]}
+            "modes": [{"id": k, "label": v["label"], "hint": v.get("hint", "")}
+                          for k, v in VIEW_MODES.items()]}
 
 
 @router.get("/workspace")
@@ -92,7 +93,8 @@ def workspace(request: Request):
             "tlagMax": cfg.tlag_max,
         },
         "viewPre": getattr(cfg, "view_preprocess", DEFAULT_VIEW_MODE),
-        "viewPreModes": [{"id": k, "label": v["label"]} for k, v in VIEW_MODES.items()],
+        "viewPreModes": [{"id": k, "label": v["label"], "hint": v.get("hint", "")}
+                              for k, v in VIEW_MODES.items()],
         "reviewDecisions": ["pass", "fail", "flag", "cycle"],
     }
 

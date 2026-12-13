@@ -326,7 +326,9 @@ watch(() => props.sPick, () => {
 </script>
 
 <style scoped>
-.wf { width: 100%; height: 300px; display: flex; flex-direction: column; }
+/* 高度跟着窗口走：小屏不挤占工具条，大屏不浪费垂直空间 */
+.wf { width: 100%; height: clamp(232px, 33vh, 396px);
+      display: flex; flex-direction: column; }
 .strip { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column;
          border-top: 1px solid var(--line); }
 .strip:first-of-type { border-top: 0; }
