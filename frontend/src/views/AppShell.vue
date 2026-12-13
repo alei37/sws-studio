@@ -268,12 +268,10 @@
         </div>
       </section>
 
-      <!-- 窄屏抽屉遮罩（点一下收起；宽屏由 CSS 隐藏） -->
-      <button class="drawer-mask" aria-label="收起详情面板"
-              @click="store.closeRight()"></button>
-
       <!-- ------------------------------------------------------- 右栏 -->
       <aside class="right" v-if="store.mode !== 'map'">
+        <button class="btn sm ghost drawer-close" title="收起详情面板（Esc）"
+                @click="store.closeRight()">×</button>
         <div class="sect">
           <h4>记录</h4>
           <dl class="kv" v-if="cur?.record">

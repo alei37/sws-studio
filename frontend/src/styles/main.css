@@ -96,38 +96,35 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .right { border-left: 1px solid var(--line); background: var(--panel); display: flex;
          flex-direction: column; min-height: 0; overflow-y: auto; }
-/* 窄屏：右栏改成**可从侧边拉出的抽屉**，而不是直接 display:none
+/* 窄屏：右栏改成**可收起的侧栏**，而不是直接 display:none
    —— 原来的写法在 1024px（或 1920 屏 175% 缩放）会把「判定」按钮、
-   检查判据表、记录详情整个藏掉，用户只剩键盘 1–4 盲判。 */
+   检查判据表、记录详情整个藏掉，用户只剩键盘 1–4 盲判。
+
+   布局用「推挤」而不是浮层：右栏打开时中栏让出宽度。
+   浮层方案试过，会盖住量测工具条右半（滤波/跨度 都在 x>680 处点不到）。 */
 @media (max-width: 1180px) {
-  .main, .main.no-left { grid-template-columns: 236px minmax(0, 1fr); }
-  .right {
-    display: flex;
-    position: fixed; top: 48px; right: 0; bottom: 24px; width: 344px;
-    z-index: 45; box-shadow: -10px 0 28px rgba(8, 20, 34, .22);
-    transform: translateX(101%); transition: transform .18s ease;
-    will-change: transform;
-  }
-  .main.right-open .right { transform: none; }
+  .main { grid-template-columns: 236px minmax(0, 1fr); }
+  .main.right-open { grid-template-columns: 236px minmax(0, 1fr) 340px; }
+  .main.no-right, .main.no-right.no-left { grid-template-columns: 236px minmax(0, 1fr); }
+  /* 收起时整列不占位 */
+  .main:not(.right-open) > .right { display: none; }
+  .right { border-left: 1px solid var(--line); }
   .btn.drawer-btn { display: inline-flex !important; }
-  /* 抽屉拉开时盖住内容区一半，给个可点的遮罩用来收起 */
-  .drawer-mask {
-    display: block;                 /* 基础规则里是 none，窄屏要显式打开 */
-    position: fixed; inset: 48px 0 24px 0; background: rgba(8, 20, 34, .28);
-    z-index: 44; border: 0; padding: 0; cursor: pointer;
-  }
-  .drawer-mask { display: none; }
-  .main.right-open .drawer-mask { display: block; }
+  .drawer-close { display: inline-flex !important; }
+  .right { position: relative; padding-top: 32px; }
+  .drawer-close { position: absolute; right: 6px; top: 4px; z-index: 2; font-size: 16px;
+                  line-height: 1; padding: 3px 8px; }
   /* 顶栏：窄屏只留 4 枚计数（共 / 已判 / 合格 / 不合格），副标题与次要按钮收起 */
   .stats .chip.lo { display: none; }
   .hide-sm { display: none !important; }
   .brand span { display: none; }
 }
-/* 宽屏：抽屉按钮与遮罩都不存在（.btn 会强制 inline-flex，必须同特异性覆盖） */
+/* 宽屏：抽屉按钮与关闭按钮都不存在（.btn 会强制 inline-flex，必须同特异性覆盖） */
 .btn.drawer-btn { display: none; }
-.drawer-mask { display: none; }
+.btn.drawer-close { display: none; }
 @media (max-width: 860px) {
-  .main { grid-template-columns: minmax(0, 1fr); }
+  .main, .main.right-open { grid-template-columns: minmax(0, 1fr); }
+  .main.right-open { grid-template-columns: minmax(0, 1fr) 340px; }
   .left { display: none; }
 }
 
@@ -284,10 +281,12 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
 .wave-tools { position: absolute; right: 10px; top: 8px; display: flex; gap: 6px;
               z-index: 3; }
 .tabs { display: flex; gap: 2px; padding: 0 10px; background: var(--panel);
-        border-bottom: 1px solid var(--line); }
+        border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
 .tabs button {
   border: 0; background: transparent; padding: 8px 12px; cursor: pointer;
   color: var(--dim); border-bottom: 2px solid transparent; font-size: 12.5px;
+  white-space: nowrap; flex: none;     /* 中栏变窄时别把「质点运动」拆成两行 */
 }
 .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
 .plot-area { flex: 1; min-height: 0; overflow: auto; background: var(--panel);
