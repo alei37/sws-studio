@@ -80,14 +80,27 @@ def fs_svg(data: dict, fmt: str = "svg", title: str = "") -> bytes:
     fig = _fig(6.4, 4.4)
     ax1 = fig.add_subplot(2, 1, 1)
     ax2 = fig.add_subplot(2, 1, 2, sharex=ax1)
-    ax1.plot(t, data.get("fast") or [], color=INK, lw=1.0, label="fast")
-    ax1.plot(t, data.get("slow") or [], color=SLOW, lw=0.9, ls="--", label="slow")
-    ax2.plot(t, data.get("fast") or [], color=INK, lw=1.0, label="fast")
-    if data.get("slowAligned"):
-        ax2.plot(t, data["slowAligned"], color=ACCENT, lw=1.2, label="slow (δt)")
+    fast = np.asarray(data.get("fast") or [], dtype=float)
+    slow = np.asarray(data.get("slow") or [], dtype=float)
+    aligned = np.asarray(data.get("slowAligned") or [], dtype=float)
+    # ⚠ 纵轴不能写死 ±1：payload 只按 |fast| 归一化，slow/校正后幅值可远超 1
+    #   （实测 dt=0.3 s 时 1.85 倍）；另外 slow_adv 末尾 tail 点是 interp 的边界
+    #   填充（会被画成一条假平坦线）⇒ 从这里裁掉。
+    tail = max(0, int(data.get("alignTail") or 0))
+    if tail and aligned.size > tail:
+        t_al, aligned_plot = t[:-tail], aligned[:-tail]
+    else:
+        t_al, aligned_plot = t, aligned
+    amp = max([1e-9] + [float(np.nanmax(np.abs(a))) for a in (fast, slow, aligned) if a.size])
+    ylim = amp * 1.08
+    ax1.plot(t, fast, color=INK, lw=1.0, label="fast")
+    ax1.plot(t, slow, color=SLOW, lw=0.9, ls="--", label="slow")
+    ax2.plot(t, fast, color=INK, lw=1.0, label="fast")
+    if aligned_plot.size:
+        ax2.plot(t_al, aligned_plot, color=ACCENT, lw=1.2, label="slow (δt)")
     sp = data.get("sPick")
     for ax in (ax1, ax2):
-        ax.set_ylim(-1.08, 1.08)
+        ax.set_ylim(-ylim, ylim)
         if sp is not None:
             ax.axvline(float(sp), color="#888", lw=0.8, ls="--")
     _style_ax(ax1, "", "rel. amp.", (title + "  ") + "原始 fast / slow")

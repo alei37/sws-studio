@@ -241,7 +241,9 @@ def build_measurements(wf: Waveform, rows: Iterable[dict],
         try:
             fast, slow, slow_adv, e_rec, n_rec = _align(ew, nw, phi, dt, wf.fs)
             art.update(dict(e=ew, n=nw, fast=fast, slow=slow,
-                            slow_aligned=slow_adv, e_rec=e_rec, n_rec=n_rec))
+                            slow_aligned=slow_adv,
+                            align_tail=int(round(abs(float(dt)) * wf.fs)),
+                            e_rec=e_rec, n_rec=n_rec))
         except Exception:  # noqa: BLE001 — 分解失败不该挡住「看历史结果」
             pass
         art["mfast_windows"] = [dict(

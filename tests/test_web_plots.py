@@ -118,3 +118,29 @@ def test_mfast_panels_use_production_band(tmp_path):
     info = _prod_info(bare, None)
     assert info["phi"] == 19.0 and abs(info["dt"] - 0.055) < 1e-9
     assert info["band"] is None, "没有 entry 时解析不出频带 —— 所以必须走 prod_band_ctx"
+
+
+# ---------------------------------------------------------------- 2026-12-13 快慢波出界回归
+def test_fs_payload_reports_align_tail():
+    """``slow_aligned`` 末尾被 np.interp 夹平的样点数要传出去，否则画出来是假平坦段。"""
+    t = np.arange(200, dtype=float) / 100.0
+    art = {"t": t, "fast": np.ones(200), "slow": np.ones(200),
+           "slow_aligned": np.ones(200), "align_tail": 43}
+    d = plotdata.fs_payload(art)
+    assert d["alignTail"] == 43, d
+
+
+def test_fs_normalised_slow_can_exceed_one():
+    """只按 |fast| 归一化 ⇒ slow 可以远超 1（实测 3.6 倍）。
+
+    画图端必须按实际最大值定标 + 裁剪，不能写死 ±1（否则曲线画到面板外）。
+    这里固定 payload 的口径，防止有人「顺手」改成分母取三者最大。
+    """
+    n = 100
+    art = {"t": np.arange(n, dtype=float) / 100.0,
+           "fast": np.full(n, 1.0), "slow": np.full(n, -3.6),
+           "slow_aligned": np.full(n, 2.98)}
+    d = plotdata.fs_payload(art)
+    assert abs(d["scale"] - 1.0) < 1e-9          # 只由 fast 决定
+    assert max(abs(v) for v in d["slow"]) > 3.5  # slow 允许 > 1
+    assert max(abs(v) for v in d["slowAligned"]) > 2.9

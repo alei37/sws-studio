@@ -35,14 +35,26 @@ function draw() {
   const t0 = t[0], t1 = t[t.length - 1]
   const X = (v: number) => padL + (v - t0) / (t1 - t0 || 1) * (w - padL - padR)
 
+  // ⚠ 纵轴不能写死 ±1：payload 只按 |fast| 归一化，slow/慢波校正后的幅值可以远超 1
+  //   （实测 dt=0.3 s 时 1.85 倍）⇒ 原来曲线会画到面板外面，看着像"出界"。
+  //   这里按所有曲线的实际最大值定标，两块面板共用同一刻度（振幅比才可比）。
+  const tail = Math.max(0, Number(d.alignTail) || 0)   // slow_adv 末尾被夹平的样点数
+  const ampOf = (arr?: number[]): number => {
+    let m = 0
+    for (const v of arr ?? []) if (v != null && Number.isFinite(v)) m = Math.max(m, Math.abs(v))
+    return m
+  }
+  const vmax = Math.max(0.2, ampOf(d.fast), ampOf(d.slow), ampOf(d.slowAligned)) * 1.06
+
   const panels = [
     { y: 20, h: panelH, series: [
-      { v: d.fast, color: css('--ink', '#111'), label: 'fast', dash: [] as number[] },
-      { v: d.slow, color: css('--slow'), label: 'slow', dash: [4, 3] },
+      { v: d.fast, color: css('--ink', '#111'), label: 'fast', dash: [] as number[], trim: 0 },
+      { v: d.slow, color: css('--slow'), label: 'slow', dash: [4, 3], trim: 0 },
     ], title: '原始 fast / slow（未对齐）' },
     { y: 20 + panelH + gap, h: panelH, series: [
-      { v: d.fast, color: css('--ink', '#111'), label: 'fast', dash: [] as number[] },
-      { v: d.slowAligned, color: css('--accent'), label: 'slow (δt)', dash: [] as number[] },
+      { v: d.fast, color: css('--ink', '#111'), label: 'fast', dash: [] as number[], trim: 0 },
+      // slow(δt) 末尾 tail 个点是 np.interp 的边界填充，不是真数据 ⇒ 不画
+      { v: d.slowAligned, color: css('--accent'), label: 'slow (δt)', dash: [] as number[], trim: tail },
     ], title: '校正后（两峰应对齐）' },
   ]
 
@@ -57,8 +69,9 @@ function draw() {
     ctx.fillStyle = css('--dim', '#888')
     ctx.font = '10px system-ui'
     for (let k = 0; k <= 4; k += 2) {
-      const v = 1 - k / 2
-      ctx.fillText(v.toFixed(1), 6, top + (p.h * k) / 4 + 3)
+      const v = vmax * (1 - k / 2)
+      ctx.fillText((Math.abs(v) < 1e-9 ? 0 : v).toFixed(vmax >= 1 ? 1 : 2),
+                   6, top + (p.h * k) / 4 + 3)
     }
     // 标题
     ctx.fillStyle = css('--ink-2', '#333'); ctx.font = '11px system-ui'
@@ -70,7 +83,9 @@ function draw() {
       ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(xs, top); ctx.lineTo(xs, bot); ctx.stroke()
       ctx.setLineDash([])
     }
-    // 曲线
+    // 曲线（裁剪到面板内：任何超出 vmax 的部分都不许画出去）
+    ctx.save()
+    ctx.beginPath(); ctx.rect(padL, top, (w - padL - padR), p.h); ctx.clip()
     for (const s of p.series) {
       if (!s.v || !s.v.length) continue
       ctx.strokeStyle = s.color; ctx.lineWidth = 1.2
@@ -78,14 +93,18 @@ function draw() {
       ctx.beginPath()
       const mid = top + p.h / 2
       const amp = p.h / 2 - 4
-      const step = Math.max(1, Math.floor(s.v.length / (w * 2)))
-      for (let i = 0; i < s.v.length; i += step) {
-        const x = X(t[i]); const y = mid - s.v[i] * amp
+      const end = Math.max(1, s.v.length - (s.trim || 0))   // 去掉 interp 夹平的尾部
+      const step = Math.max(1, Math.floor(end / (w * 2)))
+      for (let i = 0; i < end; i += step) {
+        const v = s.v[i]
+        if (v == null || !Number.isFinite(v)) continue
+        const x = X(t[i]); const y = mid - (v / vmax) * amp
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
       }
       ctx.stroke()
       ctx.setLineDash([])
     }
+    ctx.restore()
     // 图例
     let lx = w - padR - 8
     ctx.font = '10px system-ui'
@@ -104,6 +123,10 @@ function draw() {
       ctx.fillRect(X(a), top, Math.max(1, X(b) - X(a)), p.h)
     }
   }
+  ctx.fillStyle = css('--dim', '#888'); ctx.font = '9px system-ui'
+  const cap = `纵轴 = 相对 fast 峰值（±${vmax.toFixed(2)}）`
+  ctx.fillText(cap, w - padR - ctx.measureText(cap).width, 12)
+
   // x 轴刻度
   ctx.fillStyle = css('--dim', '#888'); ctx.font = '10px system-ui'
   for (let k = 0; k <= 8; k++) {

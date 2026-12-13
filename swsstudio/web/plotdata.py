@@ -62,6 +62,8 @@ def fs_payload(art: dict, maxpts: int = 20000) -> dict | None:
         "scale": num(scale),
         "unitScale": True,   # fast/slow 已除以 scale；乘回去即为原 artifacts 数组
         "sPick": num(art.get("s_pick")),
+        # slow_adv 末尾被 interp 夹平的样点数（画图时裁掉，别当成真实平坦段）
+        "alignTail": int(art.get("align_tail") or 0),
         "tMin": num(tx[0]) if tx else None,
         "tMax": num(tx[-1]) if tx else None,
     }

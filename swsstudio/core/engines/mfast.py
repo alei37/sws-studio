@@ -337,6 +337,7 @@ class MFASTEngine(Engine):
             nw = wf.n[i0:i1] - np.mean(wf.n[i0:i1])
             fast, slow, slow_adv, e_rec, n_rec = _align(ew, nw, phi, dt, wf.fs)
             art.update(dict(e=ew, n=nw, fast=fast, slow=slow, slow_aligned=slow_adv,
+                            align_tail=int(round(abs(float(dt)) * wf.fs)),
                             e_rec=e_rec, n_rec=n_rec))
         return art
 

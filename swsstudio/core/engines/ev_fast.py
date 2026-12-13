@@ -221,6 +221,9 @@ class FastEVEngine(Engine):
                 e_raw=wf.e[i0:i1].copy(), n_raw=wf.n[i0:i1].copy(), z_raw=wf.z[i0:i1].copy(),
                 e=ew.copy(), n=nw.copy(),
                 fast=fast, slow=slow, slow_aligned=slow_adv,
+                # slow_adv 用 np.interp(..., right=slow[-1]) 补边 ⇒ 末尾 dt 秒被
+                # 夹成一条水平直线。标出长度，画图时裁掉（否则看着像真的平坦段）。
+                align_tail=int(round(abs(float(dt)) * wf.fs)),
                 e_rec=e_rec, n_rec=n_rec,
                 phis=core["phis"], lag_s=core["lag_s"], surface=core["surface"],
                 duration=duration, n_samples=int(ew.size),
