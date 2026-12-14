@@ -6,59 +6,82 @@
 > 设计目标：**开放架构**（内核/数据源/视图都可加）、**可复现**（每条测量带窗、频带、内核版本）、
 > **不碰原始数据**（数据目录只读，MFAST 在临时目录做真拷贝）。
 
+⚠ **本文分两段**：§1–§8 是**现行（v1.0+ Web 版）**的设计说明；
+从「## 历史记录」往后的按版本追记（v0.4–v0.18、v1.x）是**当时**的桌面版记录，保留只为追溯。
+
+![架构](images/architecture.png)
+
 ---
 
 ## 1. 分层
 
+v1.0 起是**浏览器 + 本机服务**的结构，原来的 PySide6 桌面端已下线（`swsstudio/app.py`
+只剩一个转发到 CLI 的兼容壳）。四层，**依赖只能从上往下**：
+
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│ UI 层（PySide6 + pyqtgraph）                                      │
-│   main_window.py    主窗：记录表 / 工具栏 / 状态栏 / 快捷键         │
-│   widgets/waveform_panel.py  三分量联动波形 + 拖拽选窗              │
-│   widgets/result_panel.py    质点运动 / 快慢波 / λ² 面 / 测量表      │
-│   workers.py        QThread：测量与扫描（UI 永不阻塞）              │
-│   theme.py          深色主题（QSS + QPalette + 曲线颜色）           │
-├──────────────────────────────────────────────────────────────────┤
-│ 服务层（纯 Python，不依赖 Qt）                                      │
-│   core/engines/*    测量内核 + 插件注册表                          │
-│   core/catalog.py   目录扫描、SAC 头段、历史 MFAST 关联             │
-│   core/review_store.py  SQLite：记录 / 测量 / 人工判定             │
-│   core/preprocess.py  滤波、窗、SNR、直线度                        │
-├──────────────────────────────────────────────────────────────────┤
-│ 数据层                                                             │
-│   core/sacio.py     SAC 原生头段读（632 B）+ obspy 主路径 + 写盘    │
-│   core/models.py    Record / Waveform / Measurement / Review       │
-└──────────────────────────────────────────────────────────────────┘
+┌ ④ 表现层  frontend/  (Vue3 + TS + Pinia + Vite，3372 行)
+│    lib/store.ts          唯一状态机：筛选 / 当前记录 / 窗口归属 / 查询序号 / 任务
+│    views/AppShell.vue    三栏外壳 + 键盘 + 4 模式（审阅/检查/标注/事件图）+ 5 图页
+│    components/*.vue      6 个画布：WaveformPlot(uPlot) FsPlot MotionPlot
+│                          StabilityPlot MfastPanels MapView（后五个全手绘 Canvas）
+│    lib/api.ts            全部 HTTP 接口 + 类型 + WebSocket 重连
+├─────────────── HTTP JSON  /  ws://…/ws/jobs（任务进度）───────────────
+├ ③ 服务层  swsstudio/web/  (FastAPI，3443 行，39 个端点)
+│    services.py       ★ 进程内单例：扫描 / 波形 LRU / 任务队列 / 判定单写者
+│    check_service.py    检查 MFAST 流水线（qc → 判据表 → 稳定性图）
+│    measure_service.py  引擎注册表 + 手动测量 + 结果落库
+│    plotdata.py       ★ 唯一绘图口径（交互图与导出图共用同一份数据）
+│    plotting.py         matplotlib → SVG（出版用导出）
+│    filters.py          筛选 / 去重（与桌面版口径一致）
+│    routes/             10 个路由模块
+├ ② 算法层  swsstudio/core/  (6729 行，**不依赖任何 Web 框架**，可独立 pytest)
+│    catalog / sacio / models      扫描、SAC 读写、三分量一致性校验
+│    history / production          历史 MFAST 回放、生产表 → .res 映射（含频带）
+│    stability / qc / health       逐窗稳定性、λ² 面、体检分级
+│    preprocess / engines/         预处理、测量内核（EV 法 / MFAST 重算）
+│    review_store / annotation     判定库、人工标注
+│    queue / event_map* / mfast_panels
+├ ① 数据层（**只读**）
+│    cut 后 SAC 三分量 · MFAST 输出（.res/.summ/.clustxy/.sf/.ss/.ssc）· 生产表 TSV
+└
 ```
 
-铁律：**`core/` 不允许 `import PySide6`**。这样内核/扫描/存储可以直接被脚本、测试、
-批处理服务复用（`scripts/`、`tests/` 就是这么做的）。
+**铁律**：`core/` 不 import `fastapi`/`pydantic`，`web/` 不写绘图细节（都进 `plotdata.py`），
+前端不自己算科学量（φ/δt/稳定性一律后端给）。这样算法层能被脚本、批处理、测试直接复用。
 
 ## 2. 数据流
 
+**启动（扫描）**
+
 ```
-SAC 目录 ──catalog.scan_workspace()──► list[Record]
-                                         │  (可选) attach_mfast() 关联历史 tsv/summ
-                                         ▼
-                        MainWindow 记录表（筛选/统计）
-                                         │ 选中
-                                         ▼
-                   sacio.load_record() ──► Waveform（三分量 + 几何 + S 拾取）
-                                         │
-             ┌───────────────────────────┼───────────────────────────┐
-             ▼                           ▼                           ▼
-   WaveformPanel（看波形、拖窗）    MeasureRequest(engine, window)   ReviewStore
-             │                           │                           （判定/备注）
-             │   windowChanged           ▼
-             └──────────────────► workers.MeasureThread ──► Engine.measure()
-                                             │
-                                             ▼
-                                    list[Measurement]（含 artifacts）
-                                             │
-                     ┌───────────────────────┼──────────────────────┐
-                     ▼                       ▼                      ▼
-              result_panel 渲染        SQLite measurements      状态栏/表格
+config.json(data_roots / mfast_root / mfast_table_tsv)
+   └─ WorkspaceService.scan()          ← 起服务后异步跑，前端 /api/scan 也能触发
+        ├─ catalog.scan_workspace()    遍历 SAC 三分量 → list[Record]
+        │    └─ 磁盘缓存 catalog_*.json（指纹 = 目录 mtime+size，命中就不用重扫）
+        ├─ 挂历史 MFAST（.summ / tsv）  每个 Record 的 mfast 行
+        ├─ review_store.upsert_records() 写 records 表（判定同时读回）
+        ├─ health 快照恢复（体检结果落盘 ⇒ 重启 1 秒可用）否则后台重跑
+        └─ jobs 通知前端（WebSocket）
 ```
+
+**审阅一条记录**
+
+```
+前端 select(id)
+  GET /api/records/{id}/bundle?pre=&span=&tab=      ← 合并请求（原来 5 个）
+      ├─ 记录详情 + 历史测量
+      ├─ 波形（预处理只影响画图，测量用原始数据）
+      └─ 当前 tab 的绘图数据（按需，不再无脑拉 fs/motion）
+  切图页 GET /api/records/{id}/plotdata/{fs|motion|surface}
+  手动测量 POST /api/measure  → measure_service.run_engine() → Engine.measure()
+  检查     POST /api/check    → 后台 job → run_check()（.clustxy → 稳定性 → 判据表）
+  判定     POST /api/review   → review_store（单写者，同步落库）
+  导出     GET /api/export/*  → CSV / SVG / 队列 TSV
+```
+
+**口径只有一处**：任何图（交互 Canvas 与 matplotlib 导出）都从 `web/plotdata.py` 取数组，
+所以「屏幕上看到的」与「导出到论文里的」不可能不一致 —— 这正是 v1.12 修六联图取错频带（62% 记录）
+之后确立的约束，由 `tests/test_plot_parity.py` 守着。
 
 ## 3. 关键约定
 
@@ -163,12 +186,17 @@ class MyEngine(Engine):
 
 ## 5. 线程模型
 
-- 扫描：`ScanThread(roots, mfast_root)` → `catalog.scan_workspace()`；
-- 测量：`MeasureThread(engine, request)` → `engine.measure()`；
-- UI 只做信号槽更新；**禁止在 worker 线程里首次 import scipy/obspy**
-  （PySide6 的 shiboken import hook + importlib 锁会触发 `Fatal Python error: Aborted`；
-  已在 `preprocess.py` / `sacio.py` 顶层预加载解决）。
-- 关闭窗口时 `_stop_threads()`：`requestInterruption` + `wait(5000)`，再关数据库。
+Web 版没有 QThread，改成**单进程 + 后台线程 + 任务对象**：
+
+- `WorkspaceService` 是进程内单例，扫描/波形 LRU/判定库都在它手里；
+- 长任务（扫描、批量体检、检查 MFAST、MFAST 重算）走 `run_job(kind, fn)`：
+  起一个 `threading.Thread`，进度写进 `Job`，通过 `/ws/jobs` 推给前端；
+- **同名任务不并发**：`active_job(kind)` 命中就返回同一个 job（避免连点两次跑两遍）；
+- 判定库是**单写者**：`_store_lock` 串行化，SQLite 用 WAL；
+- 取消：`job.cancel.is_set()` 逐单元轮询，抛 `JobCancelled` 正常收尾。
+
+> 桌面版时代的坑（「worker 线程里首次 import scipy 会 Aborted」）在 Web 版不复存在，
+> 但 `core/` 顶层仍然预加载 scipy/obspy，冷启动更平稳。
 
 ## 6. 性能
 
@@ -185,15 +213,22 @@ class MyEngine(Engine):
 
 ## 7. 测试
 
-```
-.venv/bin/python -m pytest            # 55 项：core / engines / GUI(offscreen) / queue / v0.7
-.venv/bin/python scripts/selfcheck.py # 离屏截图 + 自动 EV 冒烟
-.venv/bin/python scripts/realcheck.py # 真实数据 GUI 内 MFAST 与历史 tsv 对比
-.venv/bin/python scripts/queue_check.py # 核验队列 TSV 与扫描结果的对齐率
+```bash
+make test        # 全量 pytest（176 条，含真实数据对拍，约 70 s）
+make test-fast   # -m "not slow"
+make lint        # vue-tsc + ruff
 ```
 
-- GUI 测试用 `pytest-qt` + `QT_QPA_PLATFORM=offscreen`，可在无显示器环境/CI 跑。
-- `tests/test_engines.py` 含真实记录 MFAST 慢测（`-m slow` 可筛）。
+三个文件守住「口径」这件事（改任何一条都会红）：
+
+| 文件 | 守什么 |
+|---|---|
+| `tests/test_parity.py` | 生产表 φ/δt/评级/SNR ↔ `best_row()` ↔ `/api/records/query`；fs 数组乘回 `scale` ↔ core artifacts（**MFAST 来源按 `.sf/.ss/.ssc` 对拍**）；检查摘要 ↔ `stability.summarize_windows()` |
+| `tests/test_plot_parity.py` | 绘图的**定标与轴序**：fs 的 `scale` 只由 `\|fast\|` 决定；motion x=slow/y=fast；stability 相对生产解 fold180；λ² 面 NaN 清零 |
+| `tests/test_web_api.py` | 端点契约、筛选/去重/隐藏三者的顺序、判定与撤销、导出 |
+
+> 变异测试（注入 1 行口径错误再跑）是验证「测试真能抓住漂移」的唯一办法：
+> 早期版本对 fs 分母、motion 轴序、stability 其余字段**测不出来**，才补的 `test_plot_parity.py`。
 
 ## 8. 扩展点
 
@@ -201,10 +236,17 @@ class MyEngine(Engine):
 |---|---|
 | 新测量方法 | 写一个 `Engine` 子类，放进 `core/engines/` 或外部插件目录 |
 | 新数据源（SEED/其它目录结构） | `catalog.py` 增加 `_iter_triplets` 变体或前置转换 |
-| 新可视化视图 | `result_panel.py` 加页签；数据从 `Measurement.artifacts` 取 |
-| 新判定字段/标签 | `models.Review` + `review_store.py` 迁移 + 表格列 |
+| 新可视化视图 | `plotdata.py` 加一个 `*_payload()` + `routes/plot_routes.py` 加分支 + `frontend/src/components/` 加画布 + `store.ts` 的 `Tab` 加一项 |
+| 新判定字段/标签 | `models.Review` + `review_store.py` 迁移 + `store.ts` + `AppShell.vue` 右栏 |
 | 外部人眼核验队列 | `core/queue.py`（键格式须与 `Record.id` 一致）|
 | 批量处理/出报告 | 直接 import `core.*`（无 Qt 依赖），或写 `scripts/` |
+
+---
+
+## 历史记录（按版本追记，**描述的是当时的状态**，不是现行口径）
+
+> v0.4 – v1.12 的逐版记录。桌面版（≤v0.18）已被 v1.0 的 Web 版取代，
+> 下面出现的 `main_window.py` / `workers.py` / `QThread` / `pytest-qt` 均已不存在。
 
 ### 3.5 血缘去重（v0.4）
 
