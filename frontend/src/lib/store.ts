@@ -649,8 +649,12 @@ export const useStore = defineStore('sws', {
       this.lastMeasureVariant = best.variant
       this.measurements = [...fresh, ...this.measurements.filter(
         m => !fresh.some(f => f.variant === m.variant && f.engine === m.engine))]
-      await this.loadPlots()
-      this.tab = 'fs'
+      // ⚠ 不要抢 tab：原来这里无条件 `this.tab = 'fs'`，导致「拖窗调参时想盯着
+      //   质点运动/目标函数面」的人一松手就被拽回快慢波，等于每次调整都要多点一下。
+      //   现在只刷新**当前正在看**的那张图（fs/motion 各 1 个请求，surface 也算一次）。
+      const tab = this.tab
+      if (tab === 'fs' || tab === 'motion') await this.ensurePlot(tab, true)
+      else if (tab === 'surface') await this.loadSurface()
       this.status(`测量完成：${best.engine} ${best.variant} ` +
         (best.isOk ? `φ=${best.phi?.toFixed(1)}° δt=${best.dtMs?.toFixed(0)} ms` : best.status))
     },

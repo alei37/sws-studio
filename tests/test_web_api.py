@@ -404,3 +404,23 @@ def test_export_view_keeps_health_filter(app_client):
     assert q["total"] == 1, f"筛选应只命中 1 条，实际 {q['total']}"
     assert len(lines) - 1 == q["total"], f"导出 {len(lines)-1} 行，筛选总数 {q['total']}"
     assert target.split("|")[-1] in r.text
+
+
+def test_measure_does_not_hijack_tab():
+    """前端口径回归（源码级）：afterMeasure 不许无条件 `this.tab = 'fs'`。
+
+    2026-12-14 用户反馈：拖窗调参时停在「质点运动」，一松手就被拽回快慢波。
+    根因就是 afterMeasure 里写死了 `this.tab = 'fs'`。这里用源码断言守住，
+    避免以后「顺手」又加回去（前端没有跑单测的宿主，只能这样守）。
+    """
+    from pathlib import Path
+
+    store = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "store.ts"
+    src = store.read_text(encoding="utf-8")
+    i = src.index("async afterMeasure(")
+    body = src[i:i + 1800]
+    # 去掉注释行再断言（注释里会引用旧的错误写法）
+    code = "\n".join(ln for ln in body.splitlines()
+                     if not ln.lstrip().startswith("//"))
+    assert "this.tab = 'fs'" not in code, "afterMeasure 又在抢 tab 了"
+    assert "ensurePlot(tab, true)" in body, "afterMeasure 应该刷新当前 tab 而不是切走"
