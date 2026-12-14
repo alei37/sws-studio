@@ -13,6 +13,8 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const props = defineProps<{ data: any }>()
 const cv = ref<HTMLCanvasElement | null>(null)
 
+const FONT = css('--font') || 'sans-serif'
+
 function css(n: string, fb = '#888') {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb
 }
@@ -107,7 +109,7 @@ function draw() {
   const ink = css('--ink', '#111'), dim = css('--dim'), grid = css('--grid', '#eee')
   const accent = css('--accent'), slow = css('--slow'), bad = css('--bad'), warn = css('--warn')
 
-  ctx.font = '11px system-ui'
+  ctx.font = `11px ${FONT}`
   ctx.fillStyle = dim
   const meta = d.meta || {}
   ctx.fillText(`${meta.event || ''}  ${meta.station || ''}   fast=${meta.phi ?? '—'}°  dt=${meta.dt ?? '—'}s  grade=${meta.grade || '—'}`,
@@ -171,7 +173,7 @@ function draw() {
   // ---- (3) error λ² 面（按 lag/φ 网格索引重排，画成真正的 2D 面）
   const errH = rowH[0]
   box(x2, rowY[0], colW, errH)
-  ctx.fillStyle = dim; ctx.font = '11px system-ui'
+  ctx.fillStyle = dim; ctx.font = `11px ${FONT}`
   ctx.fillText('λ² 目标函数面（φ–δt）', x2 + 6, rowY[0] + 12)
   const err = d.error
   if (err && err.length) {
@@ -232,17 +234,18 @@ function draw() {
     ctx.imageSmoothingEnabled = true
     ctx.drawImage(tmp, x2, plotTop, colW, plotH)
 
-    // 4) 最优解（白叉 + 强调色描边）
+    // 4) 最优解（面板色描边 + 强调色叉）：描边用面板色才能在热力图上"挖"出一圈，
+    //    写死 #fff 在深色主题下是一团刺眼的白
     if (soln && solLag != null && solPhi != null) {
       const xin = x2 + (solLag / (lagMax || 1)) * colW
       const yin = plotTop + plotH - ((solPhi + 90) / 180) * plotH
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5
+      ctx.strokeStyle = css('--panel', '#fff'); ctx.lineWidth = 3.5
       ctx.beginPath(); ctx.moveTo(xin - 5, yin - 5); ctx.lineTo(xin + 5, yin + 5)
       ctx.moveTo(xin + 5, yin - 5); ctx.lineTo(xin - 5, yin + 5); ctx.stroke()
       ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.6; ctx.stroke()
     }
     // 轴注释
-    ctx.fillStyle = dim; ctx.font = '9px system-ui'
+    ctx.fillStyle = dim; ctx.font = `9px ${FONT}`
     ctx.fillText('δt →', x2 + colW - 26, rowY[0] + errH - 5)
     ctx.save()
     ctx.translate(x2 + 8, rowY[0] + 26)
@@ -269,7 +272,7 @@ function draw() {
   ctx.fillStyle = dim; ctx.fillText('逐窗 φ（°）', x0 + 6, rowY[1] + 12)
 
   // ---- (5) 逐窗 δt
-  ctx.font = '11px system-ui'
+  ctx.font = `11px ${FONT}`
   box(x1, rowY[1], colW, rowH[1])
   if (cxy && cxy.length) {
     let wmin = Infinity, wmax = -Infinity
@@ -305,7 +308,7 @@ function draw() {
     }
     if (soln) { ctx.strokeStyle = accent; ctx.lineWidth = 2; const x = X(solLag), y = Y(solPhi); ctx.beginPath(); ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5); ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5); ctx.stroke() }
   }
-  ctx.fillStyle = dim; ctx.font = '11px system-ui'
+  ctx.fillStyle = dim; ctx.font = `11px ${FONT}`
   ctx.fillText('clusters（红三角 = 聚类中心）', x2 + 6, rowY[1] + 12)
 
   // ---- (7) raw E/N/Z
@@ -327,7 +330,7 @@ function draw() {
       const mid = top + lane * (i + 0.5)
       const amp = lane * 0.44
       line(ctx, t, arr.map(v => v / (m || 1)), X, (v) => mid - v * amp, ink, [], 0.9)
-      ctx.fillStyle = dim; ctx.font = '9px system-ui'
+      ctx.fillStyle = dim; ctx.font = `9px ${FONT}`
       ctx.fillText(c.toUpperCase(), x0 - 15, mid + 3)
     })
     if (gmt.wbeg != null) {
@@ -355,10 +358,10 @@ function draw() {
     const tmin = xs[0], tmax = xs[xs.length - 1]
     const X = (v: number) => x1 + (v - tmin) / (tmax - tmin || 1) * colW
     line(ctx, xs, ys.map(v => v / (m || 1)), X, (v) => mid - v * amp, ink, [], 0.9)
-    ctx.fillStyle = dim; ctx.font = '9px system-ui'
+    ctx.fillStyle = dim; ctx.font = `9px ${FONT}`
     ctx.fillText(lab, x1 - 15, mid + 3)
   })
-  ctx.fillStyle = dim; ctx.font = '11px system-ui'
+  ctx.fillStyle = dim; ctx.font = `11px ${FONT}`
   ctx.fillText("R 径向 · T 横向 · P/T' 校正后", x1 + 6, rowY[2] + 12)
 }
 

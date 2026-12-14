@@ -13,6 +13,9 @@ const props = defineProps<{ data: any; sPick: number | null; window: [number, nu
 const cv = ref<HTMLCanvasElement | null>(null)
 const hasData = computed(() => !!(props.data && props.data.t && props.data.t.length))
 
+/** 画布字体与界面一致（原来用 system-ui，中文回退和界面不同字重） */
+const FONT = css('--font') || 'sans-serif'
+
 function css(n: string, fb = '#888') {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb
 }
@@ -21,8 +24,11 @@ function draw() {
   const el = cv.value
   if (!el) return
   const dpr = window.devicePixelRatio || 1
-  const w = el.parentElement?.clientWidth || 800
-  const h = 300
+  // 高度跟着容器走：原来写死 300，绘图区 484px 时底下空 184px（v1.13 实测）
+  const par = el.parentElement
+  const w = par?.clientWidth || 800
+  const availH = par?.clientHeight || 0
+  const h = Math.max(260, Math.min(900, availH > 200 ? availH : 300))
   el.width = w * dpr; el.height = h * dpr
   el.style.width = w + 'px'; el.style.height = h + 'px'
   const ctx = el.getContext('2d')!
@@ -67,14 +73,14 @@ function draw() {
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke()
     }
     ctx.fillStyle = css('--dim', '#888')
-    ctx.font = '10px system-ui'
+    ctx.font = `10px ${FONT}`
     for (let k = 0; k <= 4; k += 2) {
       const v = vmax * (1 - k / 2)
       ctx.fillText((Math.abs(v) < 1e-9 ? 0 : v).toFixed(vmax >= 1 ? 1 : 2),
                    6, top + (p.h * k) / 4 + 3)
     }
     // 标题
-    ctx.fillStyle = css('--ink-2', '#333'); ctx.font = '11px system-ui'
+    ctx.fillStyle = css('--ink-2', '#333'); ctx.font = `11px ${FONT}`
     ctx.fillText(p.title, padL + 6, top - 4)
     // S 线
     if (props.sPick != null) {
@@ -107,7 +113,7 @@ function draw() {
     ctx.restore()
     // 图例
     let lx = w - padR - 8
-    ctx.font = '10px system-ui'
+    ctx.font = `10px ${FONT}`
     for (const s of [...p.series].reverse()) {
       const tw = ctx.measureText(s.label).width
       lx -= tw
@@ -123,14 +129,14 @@ function draw() {
       ctx.fillRect(X(a), top, Math.max(1, X(b) - X(a)), p.h)
     }
   }
-  ctx.fillStyle = css('--dim', '#888'); ctx.font = '9px system-ui'
+  ctx.fillStyle = css('--dim', '#888'); ctx.font = `9px ${FONT}`
   const cap = d.source === 'mfast'
     ? `数据源：MFAST 原始输出 .sf/.ss/.ssc（各自归一化，纵轴 ±${vmax.toFixed(2)}）`
     : `数据源：本地重算（纵轴 = 相对 fast 峰值 ±${vmax.toFixed(2)}）`
   ctx.fillText(cap, w - padR - ctx.measureText(cap).width, 12)
 
   // x 轴刻度
-  ctx.fillStyle = css('--dim', '#888'); ctx.font = '10px system-ui'
+  ctx.fillStyle = css('--dim', '#888'); ctx.font = `10px ${FONT}`
   for (let k = 0; k <= 8; k++) {
     const v = t0 + (t1 - t0) * k / 8
     ctx.fillText(v.toFixed(1), X(v) - 8, h - 6)
@@ -153,6 +159,6 @@ watch(() => [props.data, props.window, props.sPick], () => nextTick(draw), { dee
 </script>
 
 <style scoped>
-.fs-wrap { position: relative; width: 100%; height: 300px; }
+.fs-wrap { position: relative; width: 100%; height: 100%; min-height: 260px; }
 .fs-canvas { display: block; }
 </style>

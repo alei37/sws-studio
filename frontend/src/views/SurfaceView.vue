@@ -13,6 +13,8 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const props = defineProps<{ data: any }>()
 const cv = ref<HTMLCanvasElement | null>(null)
 
+const FONT = css('--font') || 'sans-serif'
+
 function css(n: string, fb = '#888') {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb
 }
@@ -56,7 +58,7 @@ function draw() {
   // 轴
   ctx.strokeStyle = css('--line-strong', '#bbb'); ctx.lineWidth = 1
   ctx.strokeRect(padL, padT, plotW, plotH)
-  ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+  ctx.fillStyle = css('--dim'); ctx.font = `10px ${FONT}`
   for (let k = 0; k <= 5; k++) {
     const v = lags[0] + (lags[lags.length - 1] - lags[0]) * k / 5
     ctx.fillText(v.toFixed(2), padL + (plotW * k / 5) - 10, h - padB + 14)

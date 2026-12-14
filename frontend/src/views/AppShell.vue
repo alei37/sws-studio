@@ -428,7 +428,7 @@
                     @click="store.decide('fail')">不合格 <span class="kbd">2</span></button>
             <button class="btn warn" :class="{ primary: cur?.review?.decision === 'flag' }"
                     @click="store.decide('flag')">待复核 <span class="kbd">3</span></button>
-            <button class="btn" :class="{ primary: cur?.review?.decision === 'cycle' }"
+            <button class="btn cycle" :class="{ primary: cur?.review?.decision === 'cycle' }"
                     @click="store.decide('cycle')">半周期 <span class="kbd">4</span></button>
           </div>
           <textarea class="comment" v-model="store.commentDraft" placeholder="备注（随判定一起保存）"

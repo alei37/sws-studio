@@ -33,14 +33,26 @@
   --shadow: 0 1px 2px rgba(16, 32, 48, .06), 0 4px 16px rgba(16, 32, 48, .05);
   --radius: 8px;
   --radius-sm: 5px;
+
+  /* 语义补充（v1.13 深色优化）：填充按钮上的字色 / 抬升表面 / 悬停 / 语义文字色 */
+  --on-accent: #ffffff;
+  --panel-3: #eef2f7;
+  --hover: rgba(16, 32, 48, .05);
+  --ok-ink: #146c3a;
+  --warn-ink: #8a5200;
+  --bad-ink: #a5301f;
+  --toast-bg: #16202b;
+  --toast-ink: #ffffff;
+  --focus: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 [data-theme="dark"] {
-  --bg: #0f1620;
-  --panel: #161f2b;
-  --panel-2: #1b2532;
-  --line: #26313f;
-  --line-strong: #35435a;
+  /* 底色压暗一档，让面板从背景里"浮"出来（原来 bg/panel 只差 7 个亮度级） */
+  --bg: #0a1017;
+  --panel: #141d28;
+  --panel-2: #1a2431;
+  --line: #27323f;
+  --line-strong: #38475b;
   --ink: #e6edf5;
   --ink-2: #a9b8c9;
   --dim: #8b9cb0;
@@ -58,8 +70,20 @@
   --cycle-soft: #332a10;
   --fast: #3fd0dc;
   --slow: #ff7aa8;
-  --grid: #202b39;
-  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .35);
+  --grid: #1f2a38;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 8px 24px rgba(0, 0, 0, .4);
+
+  /* ⚠ 深色下 --ok/--bad/--warn/--accent 是**亮**色，白字压在上面只有 2.0–2.8:1
+     （实测），必须换深色字 —— 这是深色模式最刺眼也最容易被忽略的问题。 */
+  --on-accent: #0b1220;
+  --panel-3: #222e3d;
+  --hover: rgba(255, 255, 255, .06);
+  --ok-ink: #6ee0a8;
+  --warn-ink: #f7bf63;
+  --bad-ink: #ff8f84;
+  --toast-bg: #243040;
+  --toast-ink: #e6edf5;
+  --focus: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 /* 主题按钮（跟随主机 / 浅 / 深 三态） */
@@ -133,7 +157,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex; align-items: center; gap: 14px; padding: 0 14px;
   min-width: 0;      /* 内部 .stats 已 overflow:hidden，右侧按钮永不被挤出视口 */
   background: var(--panel); border-bottom: 1px solid var(--line);
-  box-shadow: 0 1px 0 rgba(0,0,0,.02);
   position: relative; z-index: 5;
 }
 .brand { display: flex; align-items: baseline; gap: 8px; font-weight: 650;
@@ -178,13 +201,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .btn:hover { border-color: var(--accent); color: var(--accent); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary:hover { filter: brightness(1.08); color: #fff; }
-.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
-.btn.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
-.btn.warn { background: var(--warn); border-color: var(--warn); color: #fff; }
+/* 填充按钮的字色走 --on-accent（浅色=白，深色=近黑），不要写死 #fff */
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary:hover { filter: brightness(1.08); color: var(--on-accent); }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
+.btn.bad { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
+.btn.warn { background: var(--warn); border-color: var(--warn); color: var(--on-accent); }
+.btn.cycle { background: var(--cycle); border-color: var(--cycle); color: var(--on-accent); }
+.btn.ok:hover, .btn.bad:hover, .btn.warn:hover, .btn.cycle:hover { filter: brightness(1.08); }
 .btn.ghost { background: transparent; border-color: transparent; }
-.btn.ghost:hover { background: var(--panel-2); }
+.btn.ghost:hover { background: var(--hover); }
+/* 键盘可达：所有按钮/输入都有可见焦点环（深色下尤其需要） */
+.btn:focus-visible, .seg button:focus-visible, .tabs button:focus-visible,
+.input:focus-visible, .select:focus-visible, textarea.comment:focus-visible {
+  outline: none; box-shadow: var(--focus);
+}
 .btn.sm { padding: 4px 9px; font-size: 11.5px; min-height: 28px; }
 .btn.icon { padding: 4px 8px; min-height: 28px; }
 
@@ -231,7 +262,7 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px;
   padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); cursor: pointer;
   transition: background .1s;
 }
-.rec:hover { background: var(--panel-2); }
+.rec:hover { background: var(--hover); }
 .rec.on { background: var(--accent-soft); }
 .rec .bar { width: 4px; height: 100%; border-radius: 3px; background: transparent; }
 .rec .bar.pass { background: var(--ok); }
@@ -323,8 +354,9 @@ textarea.comment { width: 100%; min-height: 54px; resize: vertical;
   display: flex; align-items: center; gap: 12px; padding: 0 12px; font-size: 11.5px;
   background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); }
 .toast { position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
-  background: var(--ink); color: var(--panel); padding: 7px 14px; border-radius: 6px;
-  font-size: 12.5px; z-index: 20; box-shadow: var(--shadow); }
+  background: var(--toast-bg); color: var(--toast-ink); padding: 7px 14px; border-radius: 6px;
+  font-size: 12.5px; z-index: 20; box-shadow: var(--shadow);
+  border: 1px solid var(--line-strong); }
 .err { position: fixed; top: 56px; right: 14px; max-width: 440px; background: var(--bad-soft);
   color: var(--bad); border: 1px solid var(--bad); border-radius: 7px; padding: 9px 12px;
   font-size: 12.5px; z-index: 20; box-shadow: var(--shadow); }

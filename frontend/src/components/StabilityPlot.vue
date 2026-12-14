@@ -42,6 +42,8 @@ const statsText = computed(() => {
   return parts.join(' · ')
 })
 
+const FONT = css('--font') || 'sans-serif'
+
 function css(n: string, fb = '#888') {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb
 }
@@ -80,7 +82,7 @@ function draw() {
   for (const p of panels) {
     const Y = (v: number) => p.y + p.h - (v - p.min) / (p.max - p.min) * p.h
     ctx.strokeStyle = css('--grid', '#eee'); ctx.lineWidth = 1
-    ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+    ctx.fillStyle = css('--dim'); ctx.font = `10px ${FONT}`
     const ticks = 4
     for (let k = 0; k <= ticks; k++) {
       const v = p.min + (p.max - p.min) * k / ticks
@@ -97,7 +99,7 @@ function draw() {
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(plotR, y); ctx.stroke()
       ctx.globalAlpha = 1; ctx.setLineDash([])
     }
-    ctx.fillStyle = css('--ink-2'); ctx.font = '11px system-ui'
+    ctx.fillStyle = css('--ink-2'); ctx.font = `11px ${FONT}`
     ctx.fillText(p.title, padL + 6, p.y - 4)
     // 参考线
     if (p.ref != null) {
@@ -160,12 +162,12 @@ function draw() {
       ctx.beginPath(); ctx.moveTo(hx0, y); ctx.lineTo(hx0 + histW, y); ctx.stroke()
       ctx.globalAlpha = 1; ctx.setLineDash([])
     }
-    ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+    ctx.fillStyle = css('--dim'); ctx.font = `10px ${FONT}`
     ctx.fillText('窗数分布', hx0, p.y - 4)
     // max 标注
     ctx.fillText(String(cmax), hx0 + histW - 14, p.y + p.h - 3)
   }
-  ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+  ctx.fillStyle = css('--dim'); ctx.font = `10px ${FONT}`
   for (let k = 0; k <= 6; k++) {
     const v = f.xMin + (f.xMax - f.xMin) * k / 6
     ctx.fillText(v.toFixed(0), X(v) - 5, h - 16)
@@ -173,7 +175,7 @@ function draw() {
   ctx.textAlign = 'right'
   ctx.fillText('窗时间 (s) · 坐标固定，不随记录变化', plotR, h - 3)
   ctx.textAlign = 'left'
-  ctx.fillStyle = css('--ok'); ctx.font = '10px system-ui'
+  ctx.fillStyle = css('--ok'); ctx.font = `10px ${FONT}`
   ctx.fillText('—— ±15°（一致）', padL + 190, 10)
   ctx.fillStyle = css('--warn')
   ctx.fillText('—— ±30°', padL + 300, 10)

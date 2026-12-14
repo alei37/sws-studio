@@ -24,6 +24,8 @@ let view = { x0: 97.5, x1: 99.5, y0: 23.7, y1: 26.0 }
 let panning = false
 let last = { x: 0, y: 0 }
 
+const FONT = css('--font') || 'sans-serif'
+
 function css(n: string, fb = '#888') {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb
 }
@@ -111,7 +113,7 @@ function draw() {
 
   // 网格
   ctx.strokeStyle = css('--grid', '#eee'); ctx.lineWidth = 1
-  ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+  ctx.fillStyle = css('--dim'); ctx.font = `10px ${FONT}`
   const stepX = (view.x1 - view.x0) > 1 ? 0.5 : 0.1
   const stepY = (view.y1 - view.y0) > 1 ? 0.5 : 0.1
   for (let x = Math.ceil(view.x0 / stepX) * stepX; x <= view.x1; x += stepX) {
@@ -140,7 +142,7 @@ function draw() {
     ctx.lineWidth = 1.2
     ctx.beginPath(); ctx.moveTo(x, y - 4); ctx.lineTo(x + 4, y); ctx.lineTo(x, y + 4)
     ctx.lineTo(x - 4, y); ctx.closePath(); ctx.fill(); ctx.stroke()
-    ctx.fillStyle = css('--dim'); ctx.font = '9px system-ui'
+    ctx.fillStyle = css('--dim'); ctx.font = `9px ${FONT}`
     ctx.fillText(st.station, x + 6, y + 3)
   }
   // 事件 + 快波短棒
@@ -183,7 +185,7 @@ function draw() {
   ctx.beginPath()
   ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by); ctx.lineTo(bx + barPx, by); ctx.lineTo(bx + barPx, by - 4)
   ctx.stroke()
-  ctx.fillStyle = css('--dim'); ctx.font = '10px system-ui'
+  ctx.fillStyle = css('--dim'); ctx.font = `10px ${FONT}`
   ctx.fillText(`${km} km`, bx + barPx / 2 - 12, by - 7)
 
   // 指北针（右上）
@@ -192,7 +194,7 @@ function draw() {
   ctx.lineWidth = 1.2
   ctx.beginPath(); ctx.moveTo(nx, ny - 12); ctx.lineTo(nx + 4.5, ny + 4); ctx.lineTo(nx, ny);
   ctx.lineTo(nx - 4.5, ny + 4); ctx.closePath(); ctx.fill()
-  ctx.font = '10px system-ui'
+  ctx.font = `10px ${FONT}`
   ctx.fillText('N', nx - 3.5, ny + 15)
 }
 
