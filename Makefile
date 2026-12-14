@@ -1,5 +1,5 @@
 # SWS Studio —— 常用入口（Web 版）
-.PHONY: help web web-lan build dev test test-fast scan install lint
+.PHONY: help web web-lan build dev test test-fast scan install lint demo venv
 
 help:
 	@echo "make web       启动 Web 服务（仅本机 127.0.0.1:8765，自动开浏览器）"
@@ -9,6 +9,7 @@ help:
 	@echo "make test      全量测试（含真实数据对拍）"
 	@echo "make test-fast 跳过慢测试"
 	@echo "make scan      只扫描工作区并打印统计"
+	@echo "make demo      生成合成 demo 数据（无需真实数据）"
 
 web:
 	.venv/bin/python -m swsstudio web --dataset config
@@ -31,9 +32,17 @@ test-fast:
 scan:
 	.venv/bin/python -m swsstudio scan
 
-install:
+venv:
+	python3 -m venv .venv
+	.venv/bin/pip install -U pip
+
+install: venv
 	.venv/bin/pip install -e ".[dev]"
 	bash scripts/build_web.sh
+
+# 生成 18 条已知真值的合成 demo（不需要任何真实数据）
+demo:
+	.venv/bin/python -m swsstudio.tools.make_demo
 
 lint:
 	cd frontend && pnpm exec vue-tsc -b --noEmit

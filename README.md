@@ -6,18 +6,37 @@
 
 ## 界面尺寸 / 主题 / 可读性
 
-窄屏（≤1180px，含 1920 屏 175% 缩放）右栏收成**可从右侧拉出的抽屉**（顶栏「判定」按钮），
-不再整块隐藏 —— 判定按钮、检查判据表、记录详情都还拿得到。详细审计与验收数字见
+窄屏（≤1180px，含 1920 屏 175% 缩放）右栏收成**可收起的侧栏**（顶栏「判定」按钮开关），
+不再整块隐藏 —— 判定按钮、检查判据表、记录详情都还拿得到。用「推挤」而不是浮层：
+右栏打开时中栏让出 340px，量测工具条的每个控件仍然可点。详细审计与验收数字见
 [frontend audit](docs/FRONTEND_AUDIT.md)。
 
 ## 快速开始
 
 ```bash
-cd /home/ljl/wkflow/sws_gui
+git clone https://github.com/alei37/sws-studio.git && cd sws-studio
+make install        # 建 venv + 装依赖 + 构建前端
 make web            # 或：.venv/bin/python -m swsstudio web --dataset config
 ```
 
 浏览器打开 `http://127.0.0.1:8765`（默认自动打开）。首次启动会在后台扫描工作区（本机约 4 s，之后走缓存 ~0.2 s）。
+
+**需要的数据**：MFAST 跑完的目录树（`<mfast_root>/<血缘>/<台站>/<事件>.<频带>.res|.summ|.clustxy|.sf|.ss|.ssc`）
++ 对应的 cut 后 SAC 三分量 + 生产测量表 TSV（`phi_deg/dt_s/grade/...`）。
+没有真实数据时可以用合成 demo：`make demo` 生成 18 条已知真值的记录。
+
+首次启动会写 `~/.config/swsstudio/config.json`，改这三项就能指向自己的数据：
+
+```json
+{
+  "data_roots": ["/path/to/cut_waveforms"],
+  "mfast_root": "/path/to/mfast_out",
+  "mfast_table_tsv": "/path/to/mfast_ab_measurements.tsv"
+}
+```
+
+（`data_roots` 是 SAC 目录，`mfast_root` 下按 `<血缘>/<台站>/` 分层；`mfast_table_tsv` 留空则取
+`<mfast_root>/mfast_ab_measurements.tsv`。）
 
 局域网访问（XPS-8930 等常开主机）：
 
@@ -37,7 +56,7 @@ make web-lan        # 绑定 0.0.0.0 并自动生成访问令牌，控制台会�
 | **标注** | 顶栏「标注」 | A/B 点标注（写 annotations 表） |
 | **事件图** | 顶栏「事件图」/ `G` | 事件分布 + 快波方向短棒 + 台站 + 断层，可缩放平移 |
 
-三栏布局，一屏放下：左=筛选+记录列表，中=波形与图页，右=记录卡/历史/判定。窄屏自动折叠右栏。
+三栏布局，一屏放下：左=筛选+记录列表，中=波形与图页，右=记录卡/历史/判定。窄屏右栏收成可收起侧栏。
 
 ![检查 MFAST](docs/images/web-check.png)
 
@@ -59,7 +78,7 @@ make web-lan        # 绑定 0.0.0.0 并自动生成访问令牌，控制台会�
 
 | 图 | 口径 | 实现 |
 |---|---|---|
-| 快慢波 | fast / slow 原始与校正后（慢轴符号 = MFAST 口径，`t = wf.t0 + i/fs` 绝对时间） | 前端 Canvas |
+| 快慢波 | fast / slow 原始与校正后。**MFAST 来源的测量直接读它自己的 `.sf/.ss/.ssc`**（与 `plot_fs` 同源，跨度也按 MFAST 的）；EV 手动测量才用本地重算，图右上角标注数据源 | 前端 Canvas |
 | 质点运动 | fast–slow 平面，原始 / 校正后 | 前端 Canvas |
 | 目标函数 λ² 面 | EV 内核 surface，φ 0–180°，δt 0–tlag | 前端 Canvas |
 | 稳定性 | φ 相对生产解偏离 + δt，**坐标固定** 0–30 s / ±90° / 0–1 s | 前端 Canvas |
@@ -117,7 +136,7 @@ make test        # 全量 pytest（含真实数据对拍）
 ⚠ 变异测试（注入 1 行口径错误再跑）是验证「测试真能抓住漂移」的唯一办法：早期版本对
 fs 分母、motion 轴序、stability 其余字段**测不出来**，已由 `test_plot_parity.py` 补上。
 
-## 界面
+## 界面细节
 
 - **深浅主题跟随主机**：默认 `auto`，直接读系统的 `prefers-color-scheme`，系统切深浅色时页面**实时跟着变**
   （不刷新）。右上角主题按钮在三态间轮转：`跟随主机 → 浅色 → 深色`（或按 `T`），选择记在
@@ -188,7 +207,7 @@ plotdata/fs / plotdata/motion），其中 fs、motion 两张图在检查模式�
 
 | 行 | 含义 | 超限标红 |
 |---|---|---|
-| 窗间 φ 离散 | 两两最大差的一半（`phi_spread`），另附「>15° 占多少」 | >15° |
+| 窗间 φ 离散 | 各窗 φ 到**圆中位的残差中位**（`phi_spread`，不是两两最大差），另附「>15° 占多少」 | >15° |
 | φ 最大成对差 | `phi_max_pair` | >90° |
 | δt 偏离生产 / 窗间离散 | `prod_dt_dev` / `dt_spread` | >0.1 s |
 | 正交窗占比 | `frac_phi_ortho`（快慢轴可能选反） | >20% |
