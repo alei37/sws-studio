@@ -12,7 +12,7 @@
         <!-- ------------------------------------------------ SAC 根目录 -->
         <div class="row">
           <div class="lbl">
-            <b>SAC 根目录</b>
+            <b>SAC 根目录 <em class="req">必需</em></b>
             <span>三分量 <code>.e/.n/.z</code> 所在目录，可填多个</span>
           </div>
           <div class="vals">
@@ -33,8 +33,8 @@
         <!-- ------------------------------------------------ MFAST 根目录 -->
         <div class="row">
           <div class="lbl">
-            <b>MFAST 根目录</b>
-            <span>可选。没有它就只能看波形、手动测量</span>
+            <b>MFAST 根目录 <em class="opt">可选</em></b>
+            <span>有它才有历史 MFAST / 六联图 / 检查模式；<b>没有也能用内置内核自动测量</b></span>
           </div>
           <div class="vals">
             <div class="line">
@@ -48,8 +48,8 @@
         <!-- ------------------------------------------------ 生产表 -->
         <div class="row">
           <div class="lbl">
-            <b>生产测量表</b>
-            <span>可选。留空自动找 <code>&lt;MFAST根&gt;/mfast_ab_measurements.tsv</code></span>
+            <b>生产测量表 <em class="opt">可选</em></b>
+            <span>留空自动找 <code>&lt;MFAST根&gt;/mfast_ab_measurements.tsv</code></span>
           </div>
           <div class="vals">
             <div class="line">
@@ -90,6 +90,42 @@
           </div>
           <div v-if="badNames.length" class="detail warn">
             文件名不合规（至少 5 段点分）：{{ badNames.join('、') }}
+          </div>
+        </div>
+
+        <!-- ------------------------------------------------ 自动测量 -->
+        <div class="auto">
+          <div class="auto-h">
+            <b>没有 MFAST 也能出结果：用内置 EV 内核自动测量</b>
+          </div>
+          <div class="auto-b">
+            逐条跑 fast EV（Silver &amp; Chan）：固定窗 S−{{ pre }}s … S+{{ post }}s、
+            带通 1–8 Hz、δt 上限 {{ tlag }} s。结果写进判定库，
+            <b>中断后再点会跳过已测记录</b>（断点续跑）。
+          </div>
+          <div class="auto-a">
+            <button class="btn sm" :disabled="!canAuto || !!store.batchMeasureJob"
+                    title="按当前已扫描的记录逐条跑（约 12 ms/条）"
+                    @click="store.runBatchMeasure()">
+              自动测量 {{ nRecords }} 条
+            </button>
+            <button class="btn sm ghost" :disabled="!canAuto || !!store.batchMeasureJob"
+                    title="先跑 200 条看看速度和结果质量" @click="store.runBatchMeasure({ limit: 200 })">
+              先试 200 条
+            </button>
+            <button v-if="store.batchMeasureJob" class="btn sm ghost"
+                    @click="store.cancelBatchMeasure()">取消</button>
+            <span v-if="store.batchMeasureJob" class="auto-p">
+              {{ Math.round(store.batchMeasurePct * 100) }}% · {{ store.batchMeasureMsg }}
+            </span>
+            <span v-else-if="store.batchMeasureResult" class="auto-r">
+              上次：成功 {{ store.batchMeasureResult.n_done }} / 跳过
+              {{ store.batchMeasureResult.n_skip }} / 无解 {{ store.batchMeasureResult.n_null }}
+              / 失败 {{ store.batchMeasureResult.n_err }}
+            </span>
+            <span v-else class="auto-p">
+              当前库里有 {{ nRecords }} 条记录{{ nRecords ? '' : '（先「保存并扫描」）' }}
+            </span>
           </div>
         </div>
       </div>
@@ -140,6 +176,12 @@ const mfastOk = computed(() => (report.value?.checks || []).find((c: any) => c.k
 const tableOk = computed(() => (report.value?.checks || []).find((c: any) => c.kind === 'table' && c.n_rows))
 const badNames = computed(() => (report.value?.checks || [])
   .flatMap((c: any) => c.bad_names || []).slice(0, 5))
+const nRecords = computed(() => Number(store.workspace?.records || 0))
+const canAuto = computed(() => nRecords.value > 0 && !store.batchMeasureJob)
+const d = computed(() => store.workspace?.defaults || {})
+const pre = computed(() => d.value.windowPre ?? 0.5)
+const post = computed(() => d.value.windowPost ?? 0.9)
+const tlag = computed(() => d.value.tlagMax ?? 0.5)
 const verdictText = computed(() => ({
   ok: '可以导入', warn: '可以导入，但有警告', error: '不能导入',
 }[report.value?.verdict as string] || ''))
@@ -219,6 +261,17 @@ function pickHere() {
 .detail { padding: 8px 11px; font-size: 12px; color: var(--ink-2);
           border-top: 1px solid var(--line); background: var(--panel-2); line-height: 1.7; }
 .detail.warn { color: var(--warn); }
+.req, .opt { font-size: 10.5px; font-weight: 600; font-style: normal; padding: 1px 5px;
+             border-radius: 4px; margin-left: 5px; vertical-align: 1px; }
+.req { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.opt { background: var(--panel-3, rgba(0,0,0,.06)); color: var(--dim); }
+.auto { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+        display: grid; gap: 6px; background: var(--panel-2); }
+.auto-h { font-size: 12.5px; }
+.auto-b { font-size: 11.5px; color: var(--dim); line-height: 1.6; }
+.auto-a { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.auto-p, .auto-r { font-size: 11.5px; color: var(--dim); }
+.auto-r { color: var(--ink-2); }
 .foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px;
         border-top: 1px solid var(--line); background: var(--panel-2); }
 .foot-hint { font-size: 12px; color: var(--dim); }

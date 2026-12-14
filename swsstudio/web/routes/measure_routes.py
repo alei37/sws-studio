@@ -117,3 +117,41 @@ def _merge(svc, rec, rows: list) -> None:
     """把新测量并入该记录的内存列表（保留历史行）。"""
     cur = [m for m in svc.measurements_for(rec.id) if m.mode == "history"]
     svc.remember_measurements(rec.id, list(rows) + cur)
+
+class BatchMeasureReq(BaseModel):
+    """批量自动测量（没有 MFAST 时也能出 φ / δt）。"""
+    engine: str = "ev_fast"
+    band: list[float] = Field(default_factory=lambda: [1.0, 8.0])
+    windowPre: float = 0.5
+    windowPost: float = 0.9
+    tlagMax: float = 0.5
+    limit: int | None = None
+    skipMeasured: bool = True
+
+
+@router.post("/measure/batch")
+def measure_batch(request: Request, body: BatchMeasureReq):
+    """全库批量测量（后台 job，可取消，可断点续跑）。
+
+    ``skipMeasured=True`` 会跳过判定库里已有该内核 ok 结果的记录 ⇒ 中断后再点一次就接着跑。
+    """
+    from ..check_service import JobCancelled
+    from ..measure_service import batch_measure
+
+    svc = svc_of(request)
+    if body.limit is not None and body.limit <= 0:
+        raise HTTPException(status_code=400, detail="limit 必须 > 0")
+
+    def work(job):
+        try:
+            return batch_measure(
+                svc, engine=body.engine, band=(body.band[0], body.band[1]),
+                window_pre=body.windowPre, window_post=body.windowPost,
+                tlag_max=body.tlagMax, limit=body.limit,
+                skip_measured=body.skipMeasured,
+                report=lambda f, m: svc._update_job(job, f, m),
+                is_cancelled=job.cancel.is_set)
+        except JobCancelled:
+            return {"cancelled": True}
+
+    return {"job": svc.run_job("measure_batch", work).to_dict()}

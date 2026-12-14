@@ -225,6 +225,11 @@ export const api = {
   measureJob: (id: string, body: any) =>
     req<{ job: JobJson }>(`/api/records/${encodeURIComponent(id)}/measure/job`, { method: 'POST', body: JSON.stringify(body) }),
   engines: () => req<{ engines: any[] }>('/api/engines'),
+  /** 全库批量测量（没有 MFAST 时也能出 φ/δt）。返回 job，进度走 /api/jobs/{id}。 */
+  batchMeasure: (body: {
+    engine?: string; band?: number[]; windowPre?: number; windowPost?: number
+    tlagMax?: number; limit?: number | null; skipMeasured?: boolean
+  }) => req<{ job: JobJson }>('/api/measure/batch', { method: 'POST', body: JSON.stringify(body) }),
   check: (id: string, wantSurface: boolean, tlagMax: number) =>
     req<any>(`/api/records/${encodeURIComponent(id)}/check`,
       { method: 'POST', body: JSON.stringify({ wantSurface, tlagMax }) }, 120000),

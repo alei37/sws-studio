@@ -359,6 +359,27 @@ class ReviewStore:
         return len(rows)
 
     @_locked
+    def record_ids_with_measurements(self, engine: Optional[str] = None,
+                                     mode: Optional[str] = None,
+                                     status: Optional[str] = "ok") -> set[str]:
+        """一条 SQL 拿到「已有某内核测量」的记录 id 集合（批量测量用来跳过已测）。
+
+        逐条 `latest_measurements()` 会变成 N 次查询；全库 8000+ 条时差别明显。
+        """
+        sql = "SELECT DISTINCT record_id FROM measurements WHERE 1=1"
+        args: list = []
+        if engine:
+            sql += " AND engine=?"
+            args.append(engine)
+        if mode:
+            sql += " AND mode=?"
+            args.append(mode)
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        return {r[0] for r in self.conn.execute(sql, args)}
+
+    @_locked
     def latest_measurements(self, record_id: str, engine: Optional[str] = None, limit: int = 12) -> list[dict]:
         sql = "SELECT * FROM measurements WHERE record_id=?"
         args: list = [record_id]

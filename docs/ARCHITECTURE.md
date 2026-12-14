@@ -87,7 +87,14 @@ GET  /api/config/data            读当前三项路径
 POST /api/config/data/preflight  后台 job：数三分量组 / 缺分量 / .res / 表行列（10–30 s）
 POST /api/config/data            预检通过后写 config.json（**只写配置**），可选触发重扫
 GET  /api/fs/dirs?path=          服务端目录浏览（只列目录，不能读文件）
+POST /api/measure/batch          全库批量测量（后台 job）：没有 MFAST 时用内置 EV 内核兜底
 ```
+
+**只有 SAC 也能出结果**：`measure_service.batch_measure()` 逐条跑 fast EV
+（固定窗 S−0.5…S+0.9 s、1–8 Hz），结果以 `mode="auto"` 落库。
+实测 **12 ms/条**（8341 条约 100 s）；`skipMeasured=True` 在一条 SQL 里取出
+「已有该内核 ok 结果」的记录集 ⇒ 中断后再点一次就是断点续跑。
+⚠ 自动测出来的行 `mode=auto`，与人工点空格测的 `mode=manual` 区分开 —— 出处要能追溯。
 
 预检复用 `core/catalog` 的分组口径（同目录 `e/n/z` 三件齐全才算一条），
 所以「预检说 8341 条」与「扫描结果 8341 条」必然一致 —— 由 `tests/test_import_data.py` 守着。

@@ -28,6 +28,9 @@
       <button class="btn sm drawer-btn" :class="{ primary: store.rightOpen }"
               title="展开/收起右侧详情与判定面板（窄屏用）"
               @click="store.toggleRight()">判定</button>
+      <button v-if="noMfast" class="btn sm accent-soft"
+              title="当前没有 MFAST 数据 —— 用内置 EV 内核自动测量全部记录"
+              @click="store.openImport()">无 MFAST · 自动测量</button>
       <button class="btn sm" title="设置 SAC / MFAST / 生产表目录（导入数据）"
               @click="store.openImport()">导入</button>
       <button class="btn sm" title="重新扫描数据目录（不改配置，只是重扫）"
@@ -486,6 +489,9 @@ import SurfaceView from './SurfaceView.vue'
 
 const store = useStore()
 const help = ref(false)
+/** 有记录但没配 MFAST ⇒ 顶栏给一个「自动测量」入口 */
+const noMfast = computed(() =>
+  !!store.workspace && !store.workspace.mfastRoot && Number(store.workspace.records || 0) > 0)
 const textQ = ref(store.filter.text)
 const listEl = ref<HTMLElement | null>(null)
 const mapData = ref<any>(null)

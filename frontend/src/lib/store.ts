@@ -123,6 +123,11 @@ export const useStore = defineStore('sws', {
     importBusy: '' as string,
     importReport: null as any,
     importDone: false,
+    /** 批量自动测量（无 MFAST 时兜底）：job id + 进度 + 上次结果 */
+    batchMeasureJob: '' as string,
+    batchMeasurePct: 0,
+    batchMeasureMsg: '',
+    batchMeasureResult: null as any,
     commentDraft: '' as string,
     undoStack: [] as string[],
     lastMeasureVariant: '' as string,
@@ -320,6 +325,60 @@ export const useStore = defineStore('sws', {
         this.toast = `保存失败：${e.message}`
       } finally {
         this.importBusy = ''
+      }
+    },
+
+    /** 全库批量测量（EV 内核）。没有 MFAST 时用它先出一版 φ/δt。 */
+    async runBatchMeasure(opts: { limit?: number | null } = {}) {
+      if (this.batchMeasureJob) { this.toast = '已经有一批在跑了'; return }
+      try {
+        const { job } = await api.batchMeasure({
+          engine: 'ev_fast', band: [1, 8], windowPre: 0.5, windowPost: 0.9,
+          tlagMax: this.tlagMax, limit: opts.limit ?? null, skipMeasured: true,
+        })
+        this.batchMeasureJob = job.id
+        this.batchMeasurePct = 0
+        this.batchMeasureMsg = '排队中…'
+        this.batchMeasureResult = null
+        let lastPct = -1
+        for (let i = 0; i < 20000; i++) {
+          await new Promise((r) => setTimeout(r, 700))
+          const st = await api.job(job.id)
+          this.batchMeasurePct = st.job.progress
+          this.batchMeasureMsg = st.job.message || ''
+          if (st.job.state === 'running' || st.job.state === 'queued') {
+            if (Math.floor(st.job.progress * 100) !== lastPct) {
+              lastPct = Math.floor(st.job.progress * 100)
+              this.busy = `自动测量 ${lastPct}%`
+            }
+            continue
+          }
+          this.batchMeasureResult = st.result
+          if (st.job.state === 'failed') throw new Error(st.job.error || '测量失败')
+          const r: any = st.result || {}
+          this.toast = r.cancelled
+            ? '自动测量已取消（已测的已存库，再点会接着跑）'
+            : `自动测量完成：成功 ${r.n_done ?? 0} / 跳过 ${r.n_skip ?? 0} / ` +
+              `无解 ${r.n_null ?? 0} / 失败 ${r.n_err ?? 0}，写库 ${r.n_saved ?? 0} 行`
+          break
+        }
+      } catch (e: any) {
+        this.toast = `自动测量失败：${e.message}`
+      } finally {
+        this.batchMeasureJob = ''
+        this.busy = ''
+        // 结果落在 measurements 表里 ⇒ 重查列表让每行带上新测量
+        await this.reload(true)
+      }
+    },
+
+    async cancelBatchMeasure() {
+      if (!this.batchMeasureJob) return
+      try {
+        await api.cancelJob(this.batchMeasureJob)
+        this.toast = '正在取消…'
+      } catch (e: any) {
+        this.toast = e.message
       }
     },
 
