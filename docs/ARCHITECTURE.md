@@ -99,6 +99,12 @@ POST /api/measure/batch          全库批量测量（后台 job）：没有 MFA
 预检复用 `core/catalog` 的分组口径（同目录 `e/n/z` 三件齐全才算一条），
 所以「预检说 8341 条」与「扫描结果 8341 条」必然一致 —— 由 `tests/test_import_data.py` 守着。
 
+**预览 vs 保存**（2026-12-14 用户定）：拖测量窗 / 改数字框只调
+`/measure` 时带 `save:false` —— 结果照样算、图照样刷新，但**不写判定库**；
+`空格` 与「测量」按钮才 `save:true`。理由：拖窗是调参过程，库里不该留一串中间窗
+（此前全库 `ev_fast/manual` 攒了 1154 行，大量是调参残留）。
+前端把标记透传到右栏（`lastMeasureSaved`），预览的会显示「预览 · 未存」。
+
 **口径只有一处**：任何图（交互 Canvas 与 matplotlib 导出）都从 `web/plotdata.py` 取数组，
 所以「屏幕上看到的」与「导出到论文里的」不可能不一致 —— 这正是 v1.12 修六联图取错频带（62% 记录）
 之后确立的约束，由 `tests/test_plot_parity.py` 守着。

@@ -191,19 +191,19 @@
                 <span class="dim nowrap" style="font-size:11px">测量窗</span>
                 <input class="input mono" style="width:66px" type="number" step="0.01"
                        :value="store.window[0].toFixed(2)"
-                       @change="setWin(0, $event)" />
+                       @change="setWin(0, $event)" @keyup.enter="blurTarget" />
                 <span class="dim">–</span>
                 <input class="input mono" style="width:66px" type="number" step="0.01"
                        :value="store.window[1].toFixed(2)"
-                       @change="setWin(1, $event)" />
+                       @change="setWin(1, $event)" @keyup.enter="blurTarget" />
               </span>
               <span class="field">
                 <span class="dim nowrap" style="font-size:11px">频带</span>
                 <input class="input mono" style="width:52px" type="number" step="0.5"
-                       :value="store.band[0]" @change="setBand(0, $event)" />
+                       :value="store.band[0]" @change="setBand(0, $event)" @keyup.enter="blurTarget" />
                 <span class="dim">–</span>
                 <input class="input mono" style="width:52px" type="number" step="0.5"
-                       :value="store.band[1]" @change="setBand(1, $event)" />
+                       :value="store.band[1]" @change="setBand(1, $event)" @keyup.enter="blurTarget" />
                 <span class="dim nowrap">Hz</span>
               </span>
               <span class="field">
@@ -233,7 +233,8 @@
                 <option v-for="e in store.engines" :key="e.id" :value="e.id"
                         :disabled="e.available === false">{{ e.label || e.id }}</option>
               </select>
-              <button class="btn sm primary" :disabled="store.measuring" title="Space"
+              <button class="btn sm primary" :disabled="store.measuring"
+                      title="Space —— 用当前窗测量并保存（拖窗/改数字框只预览，不写库）"
                       @click="store.runMeasure()">{{ store.measuring ? '测量中…' : '测量' }}</button>
               <select v-if="store.measurements.length" class="select" style="width:auto; max-width:190px"
                       :value="store.activeVariant"
@@ -319,13 +320,17 @@
           <h4>本次测量</h4>
           <div v-if="latest" class="tagline">
             <span class="chip accent">{{ latest.engine }}/{{ latest.variant }}</span>
+            <span v-if="!store.lastMeasureSaved" class="chip warn"
+                  title="拖窗/改数字框只预览，按空格或点「测量」才写进判定库">预览 · 未存</span>
             <span class="tag" v-if="latest.phi != null">φ {{ latest.phi.toFixed(1) }}°</span>
             <span class="tag" v-if="latest.dtMs != null">δt {{ latest.dtMs.toFixed(0) }} ms</span>
             <span class="tag" v-if="latest.quality?.sigma_phi_deg != null">
               σφ {{ Number(latest.quality.sigma_phi_deg).toFixed(1) }}°</span>
             <span class="tag" v-if="latest.runtime != null">{{ latest.runtime.toFixed(2) }} s</span>
           </div>
-          <div v-else class="dim" style="font-size:12px">还没测（空格 / 松手自动测）</div>
+          <div v-else class="dim" style="font-size:12px">
+            还没测（拖窗松手 = 预览；空格 = 测量并保存）
+          </div>
         </div>
 
         <div class="sect" v-if="store.mode === 'annotate'">
@@ -602,7 +607,16 @@ function healthTip(r: RecordRow) {
 let _remeasureTimer = 0
 function scheduleRemeasure() {
   window.clearTimeout(_remeasureTimer)
-  _remeasureTimer = window.setTimeout(() => { if (!store.measuring) store.runMeasure() }, 600)
+  // 改数字框 = 调参 ⇒ 只预览（不落库）；要保存按空格 / 点「测量」
+  _remeasureTimer = window.setTimeout(() => {
+    if (!store.measuring) store.runMeasure(undefined, { save: false })
+  }, 600)
+}
+/** 数字框回车后失焦：焦点留在 INPUT 里时全局快捷键（空格测量、1–4 判定）会被吃掉。 */
+function blurTarget(ev: KeyboardEvent) {
+  const el = ev.target as HTMLElement | null
+  el?.blur()
+  ev.preventDefault()
 }
 function setWin(i: number, ev: Event) {
   const el = ev.target as HTMLInputElement
@@ -627,9 +641,10 @@ function setBand(i: number, ev: Event) {
   scheduleRemeasure()
 }
 function onWindowFinished(w: [number, number]) {
-  // 松手才测量（口径同桌面版 v0.35）
+  // 松手就测，但**只预览不落库**：拖窗是调参过程，判定库里不该留一串中间窗。
+  // 认可这个窗再按空格 / 点「测量」才写库（2026-12-14 用户定）。
   store.window = w
-  store.runMeasure()
+  store.runMeasure(undefined, { save: false })
 }
 const themeLabel = computed(() => (
   store.theme === 'auto' ? (store.resolvedTheme === 'dark' ? '跟随·深' : '跟随·浅')

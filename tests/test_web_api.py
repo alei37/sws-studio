@@ -424,3 +424,29 @@ def test_measure_does_not_hijack_tab():
                      if not ln.lstrip().startswith("//"))
     assert "this.tab = 'fs'" not in code, "afterMeasure 又在抢 tab 了"
     assert "ensurePlot(tab, true)" in body, "afterMeasure 应该刷新当前 tab 而不是切走"
+
+
+def test_drag_previews_but_does_not_save():
+    """源码级回归：拖窗松手 / 改数字框 = 只预览（save:false）；空格与「测量」才落库。
+
+    2026-12-14 用户定：拖窗是调参过程，判定库不该留一串中间窗。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "frontend" / "src"
+    shell = (root / "views" / "AppShell.vue").read_text(encoding="utf-8")
+    store = (root / "lib" / "store.ts").read_text(encoding="utf-8")
+
+    def code_of(src: str, start: str, span: int = 900) -> str:
+        i = src.index(start)
+        body = src[i:i + span]
+        return "\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith("//"))
+
+    # 拖窗松手、数字框延时重测 都是预览
+    assert "save: false" in code_of(shell, "function onWindowFinished")
+    assert "save: false" in code_of(shell, "_remeasureTimer = window.setTimeout")
+    # 空格 / 「测量」按钮不带 save 参数 ⇒ runMeasure 默认保存
+    assert "case ' ': ev.preventDefault(); store.runMeasure(); break" in shell
+    assert '@click="store.runMeasure()"' in shell
+    # runMeasure 必须真的把 save 透传给后端
+    assert "opts.save !== false" in code_of(store, "async runMeasure(")

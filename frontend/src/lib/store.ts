@@ -134,6 +134,8 @@ export const useStore = defineStore('sws', {
     measuring: false as boolean,
     loadingMore: false as boolean,
     lastMeasure: null as any,
+    /** 当前「本次测量」是不是真的写库了（false = 拖窗预览） */
+    lastMeasureSaved: true,
     healthReady: false as boolean,
   }),
   actions: {
@@ -452,6 +454,7 @@ export const useStore = defineStore('sws', {
       this.waveform = null
       this.measurements = []
       this.lastMeasure = null
+      this.lastMeasureSaved = true
       this.activeVariant = ''
       this.plotFs = this.plotMotion = this.plotSurface = null
       this.check = null
@@ -498,6 +501,7 @@ export const useStore = defineStore('sws', {
         this.activeVariant = hist.find((m: MeasurementJson) => m.isOk)?.variant
           || hist[0]?.variant || ''
         this.lastMeasure = null
+        this.lastMeasureSaved = true
 
         // 绘图数据：bundle 里带回来的那张图直接用；其余按需在切 tab 时再取
         this.plotFs = null
@@ -534,6 +538,7 @@ export const useStore = defineStore('sws', {
       this.activeVariant = this.measurements.find((m: MeasurementJson) => m.isOk)?.variant
         || this.measurements[0]?.variant || ''
       this.lastMeasure = null
+      this.lastMeasureSaved = true
     },
 
     /** 读入该记录已有的人眼标注（标注模式用）。 */
@@ -611,7 +616,8 @@ export const useStore = defineStore('sws', {
     },
 
     // ---------------------------------------------------------- 测量
-    async runMeasure(engine?: string) {
+    /** ``save=false`` 只预览不落库（拖窗/改数字框时用）；空格与「测量」按钮才写库。 */
+    async runMeasure(engine?: string, opts: { save?: boolean } = {}) {
       if (!this.currentId) return
       if (this.measuring) return                 // 防重入：连点空格不再并发写库
       // ⚠ 刚按 → 的时候 select() 还没回来：currentId 已是新记录、window 还是上一条的
@@ -626,12 +632,15 @@ export const useStore = defineStore('sws', {
       const id = this.currentId
       const gen = _gen
       try {
+        const save = opts.save !== false
         const body = {
           engine: engineId, window: this.window, band: this.band,
-          tlagMax: this.tlagMax, save: true,
+          tlagMax: this.tlagMax, save,
         }
         const res = await api.measure(id, body)
-        if (gen === _gen && id === this.currentId) await this.afterMeasure(res.measurements || [])
+        if (gen === _gen && id === this.currentId) {
+          await this.afterMeasure(res.measurements || [], save)
+        }
       } catch (e: any) {
         this.error = `测量失败：${e.message}`
       } finally {
@@ -640,11 +649,12 @@ export const useStore = defineStore('sws', {
       }
     },
 
-    async afterMeasure(ms: MeasurementJson[]) {
+    async afterMeasure(ms: MeasurementJson[], saved = true) {
       const fresh = ms.filter(m => m.mode !== 'history')
       if (!fresh.length) return
       const best = fresh.find(m => m.isOk) || fresh[0]
       this.lastMeasure = best
+      this.lastMeasureSaved = saved
       this.activeVariant = best.variant
       this.lastMeasureVariant = best.variant
       this.measurements = [...fresh, ...this.measurements.filter(
@@ -655,7 +665,9 @@ export const useStore = defineStore('sws', {
       const tab = this.tab
       if (tab === 'fs' || tab === 'motion') await this.ensurePlot(tab, true)
       else if (tab === 'surface') await this.loadSurface()
-      this.status(`测量完成：${best.engine} ${best.variant} ` +
+      // 预览不写库 ⇒ 提示里写清楚，免得用户以为已经存了
+      this.status(`${saved ? '已测并保存' : '预览（未写库，空格保存）'}：` +
+        `${best.engine} ${best.variant} ` +
         (best.isOk ? `φ=${best.phi?.toFixed(1)}° δt=${best.dtMs?.toFixed(0)} ms` : best.status))
     },
 
