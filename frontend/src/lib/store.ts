@@ -117,6 +117,12 @@ export const useStore = defineStore('sws', {
     window: [0, 0] as [number, number],
     /** window 属于哪条记录（切记录途中 window 还是上一条的 ⇒ 不许拿去测量） */
     windowFor: '' as string,
+    /** 导入数据面板：是否打开 + 当前填的路径 + 预检进度/报告 */
+    importOpen: false,
+    importPaths: { data_roots: [] as string[], mfastRoot: '', tableTsv: '' },
+    importBusy: '' as string,
+    importReport: null as any,
+    importDone: false,
     commentDraft: '' as string,
     undoStack: [] as string[],
     lastMeasureVariant: '' as string,
@@ -233,6 +239,111 @@ export const useStore = defineStore('sws', {
     setFilter(patch: Partial<FilterSpec>) {
       this.filter = { ...this.filter, ...patch }
       return this.reload()
+    },
+
+    // ---------------------------------------------------------- 导入数据
+    async openImport() {
+      this.importOpen = true
+      this.importReport = null
+      this.importDone = false
+      this.importBusy = ''
+      try {
+        const d = await api.dataConfig()
+        this.importPaths = {
+          data_roots: d.data_roots?.length ? [...d.data_roots] : [''],
+          mfastRoot: d.mfast_root || '',
+          tableTsv: d.mfast_table_tsv || '',
+        }
+      } catch (e: any) {
+        this.toast = `读取配置失败：${e.message}`
+      }
+    },
+
+    closeImport() {
+      this.importOpen = false
+      this.importBusy = ''
+    },
+
+    /** 预检走后台 job（全库遍历 10–30 s），拿到结果前不允许保存。 */
+    async runPreflight() {
+      const roots = this.importPaths.data_roots.map((r) => r.trim()).filter(Boolean)
+      if (!roots.length) { this.toast = '先填 SAC 根目录'; return }
+      this.importBusy = '预检中…'
+      this.importReport = null
+      this.importDone = false
+      try {
+        const { job } = await api.preflight({
+          data_roots: roots,
+          mfast_root: this.importPaths.mfastRoot.trim(),
+          mfast_table_tsv: this.importPaths.tableTsv.trim(),
+        })
+        // 轮询（预检很慢，不能靠 ws：ws 只推进度，结果还得取一次）
+        for (let i = 0; i < 600; i++) {
+          await new Promise((r) => setTimeout(r, 500))
+          const st = await api.job(job.id)
+          if (st.job.state === 'running' || st.job.state === 'queued') {
+            this.importBusy = `预检中… ${(st.job.progress * 100).toFixed(0)}% ${st.job.message || ''}`
+            continue
+          }
+          if (st.job.state === 'failed') throw new Error(st.job.error || '预检失败')
+          if (st.job.state === 'cancelled') throw new Error('预检已取消')
+          this.importReport = st.result
+          this.importDone = true
+          break
+        }
+      } catch (e: any) {
+        this.toast = `预检失败：${e.message}`
+      } finally {
+        this.importBusy = ''
+      }
+    },
+
+    async saveImport() {
+      const roots = this.importPaths.data_roots.map((r) => r.trim()).filter(Boolean)
+      this.importBusy = '保存并扫描…'
+      try {
+        const r = await api.saveDataConfig({
+          data_roots: roots,
+          mfast_root: this.importPaths.mfastRoot.trim(),
+          mfast_table_tsv: this.importPaths.tableTsv.trim(),
+          rescan: true,
+        })
+        this.toast = r.job
+          ? `已保存到 ${r.savedTo}，正在重新扫描…`
+          : `已保存到 ${r.savedTo}`
+        this.importOpen = false
+        this.importReport = null
+        this.importDone = false
+        // 扫描结束后前端自己拉一次工作区状态（比等 ws 简单）
+        if (r.job) setTimeout(() => this.refreshAfterScan(r.job.id), 800)
+      } catch (e: any) {
+        this.toast = `保存失败：${e.message}`
+      } finally {
+        this.importBusy = ''
+      }
+    },
+
+    /** 等扫描 job 跑完再刷新列表与统计。 */
+    async refreshAfterScan(jobId: string) {
+      this.busy = '重新扫描…'
+      try {
+        for (let i = 0; i < 1200; i++) {
+          await new Promise((r) => setTimeout(r, 500))
+          const st = await api.job(jobId)
+          const s2 = st.job.state
+          if (s2 === 'running' || s2 === 'queued') {
+            this.busy = `重新扫描… ${(st.job.progress * 100).toFixed(0)}%`
+            continue
+          }
+          break
+        }
+        await this.boot()
+        this.toast = '数据已导入'
+      } catch (e: any) {
+        this.toast = `扫描后刷新失败：${e.message}`
+      } finally {
+        this.busy = ''
+      }
     },
 
     async scan(force = false) {

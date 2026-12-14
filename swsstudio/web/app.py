@@ -71,12 +71,13 @@ def create_app(cfg: AppConfig | None = None, *, token: str | None = None,
                 return JSONResponse({"detail": "token 无效"}, status_code=401)
         return await call_next(request)
 
-    from .routes import (check_routes, export_routes, map_routes, measure_routes,
-                         plot_routes, record_routes, review_routes, workspace_routes)
+    from .routes import (check_routes, config_routes, export_routes, map_routes,
+                         measure_routes, plot_routes, record_routes, review_routes,
+                         workspace_routes)
 
     for r in (workspace_routes.router, record_routes.router, plot_routes.router,
               measure_routes.router, check_routes.router, review_routes.router,
-              map_routes.router, export_routes.router):
+              map_routes.router, export_routes.router, config_routes.router):
         app.include_router(r, prefix="/api")
 
     @app.get("/api/health")

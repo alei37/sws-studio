@@ -28,7 +28,10 @@
       <button class="btn sm drawer-btn" :class="{ primary: store.rightOpen }"
               title="展开/收起右侧详情与判定面板（窄屏用）"
               @click="store.toggleRight()">判定</button>
-      <button class="btn sm" title="重新扫描数据目录" @click="store.scan(true)">扫描</button>
+      <button class="btn sm" title="设置 SAC / MFAST / 生产表目录（导入数据）"
+              @click="store.openImport()">导入</button>
+      <button class="btn sm" title="重新扫描数据目录（不改配置，只是重扫）"
+              @click="store.scan(true)">扫描</button>
       <button class="btn sm hide-mid hide-sm" title="导出当前视图 CSV" @click="store.exportView()">导出视图</button>
       <button class="btn sm hide-sm" title="导出核验判定表" @click="store.exportReview()">导出核验</button>
       <button class="btn sm icon theme-btn" :title="themeTip" @click="store.cycleTheme()">
@@ -441,6 +444,8 @@
       {{ store.error }}<span class="dim" style="margin-left:8px">（点击关闭）</span>
     </div>
 
+    <ImportDialog />
+
     <div v-if="help" class="help-mask" @click.self="help = false">
       <div class="help card">
         <div class="card-h">快捷键 <span class="spacer"></span>
@@ -476,6 +481,7 @@ import MotionPlot from '../components/MotionPlot.vue'
 import StabilityPlot from '../components/StabilityPlot.vue'
 import MfastPanels from '../components/MfastPanels.vue'
 import MapView from '../components/MapView.vue'
+import ImportDialog from '../components/ImportDialog.vue'
 import SurfaceView from './SurfaceView.vue'
 
 const store = useStore()
@@ -696,7 +702,10 @@ function onKey(ev: KeyboardEvent) {
     case 'm': case 'M': store.setMode('check'); break
     case 'r': case 'R': store.runCheck(false); break
     case '?': help.value = !help.value; break
-    case 'Escape': help.value = false; break
+    case 'Escape':
+      help.value = false
+      if (store.importOpen) store.closeImport()
+      break
   }
 }
 

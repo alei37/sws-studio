@@ -123,6 +123,17 @@ export interface WaveformJson {
   meta: Record<string, number | string | null>
 }
 
+/** 导入面板的三条路径 + 两个隐藏开关。 */
+export interface DataPaths {
+  data_roots: string[]
+  mfast_root: string
+  mfast_table_tsv: string
+  mfast_all_tsv?: string
+  mfast_nograde_tsv?: string
+  hide_snr_below2?: boolean
+  hide_nograde?: boolean
+}
+
 export interface JobJson {
   id: string
   kind: string
@@ -254,6 +265,16 @@ export const api = {
     if (!r.ok) throw new ApiError(r.status, await r.text())
     return r.blob()
   },
+  // ------------------------------------------------ 导入数据（数据目录配置）
+  dataConfig: () => req<any>('/api/config/data'),
+  preflight: (body: DataPaths) =>
+    req<{ job: JobJson }>('/api/config/data/preflight',
+      { method: 'POST', body: JSON.stringify(body) }),
+  saveDataConfig: (body: DataPaths & { rescan: boolean }) =>
+    req<any>('/api/config/data', { method: 'POST', body: JSON.stringify(body) }, 60000),
+  fsDirs: (path: string) =>
+    req<{ path: string; parent: string; dirs: { name: string; path: string }[]; truncated: boolean }>(
+      `/api/fs/dirs?path=${encodeURIComponent(path)}`),
   // token 不再放 URL（有 cookie 兜底，见上方 document.cookie）
   figureSvg: (id: string, which: string) =>
     `/api/export/figure.svg?record_id=${encodeURIComponent(id)}&which=${which}`,

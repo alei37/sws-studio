@@ -33,7 +33,7 @@ v1.0 起是**浏览器 + 本机服务**的结构，原来的 PySide6 桌面端�
 │    plotdata.py       ★ 唯一绘图口径（交互图与导出图共用同一份数据）
 │    plotting.py         matplotlib → SVG（出版用导出）
 │    filters.py          筛选 / 去重（与桌面版口径一致）
-│    routes/             10 个路由模块
+│    routes/             11 个路由模块（含 config_routes：导入数据/预检/目录浏览）
 ├ ② 算法层  swsstudio/core/  (6729 行，**不依赖任何 Web 框架**，可独立 pytest)
 │    catalog / sacio / models      扫描、SAC 读写、三分量一致性校验
 │    history / production          历史 MFAST 回放、生产表 → .res 映射（含频带）
@@ -55,6 +55,7 @@ v1.0 起是**浏览器 + 本机服务**的结构，原来的 PySide6 桌面端�
 
 ```
 config.json(data_roots / mfast_root / mfast_table_tsv)
+   ↑ 初次可由界面「导入」面板写入（见下）
    └─ WorkspaceService.scan()          ← 起服务后异步跑，前端 /api/scan 也能触发
         ├─ catalog.scan_workspace()    遍历 SAC 三分量 → list[Record]
         │    └─ 磁盘缓存 catalog_*.json（指纹 = 目录 mtime+size，命中就不用重扫）
@@ -78,6 +79,18 @@ config.json(data_roots / mfast_root / mfast_table_tsv)
   判定     POST /api/review   → review_store（单写者，同步落库）
   导出     GET /api/export/*  → CSV / SVG / 队列 TSV
 ```
+
+**导入数据（界面「导入」按钮）**
+
+```
+GET  /api/config/data            读当前三项路径
+POST /api/config/data/preflight  后台 job：数三分量组 / 缺分量 / .res / 表行列（10–30 s）
+POST /api/config/data            预检通过后写 config.json（**只写配置**），可选触发重扫
+GET  /api/fs/dirs?path=          服务端目录浏览（只列目录，不能读文件）
+```
+
+预检复用 `core/catalog` 的分组口径（同目录 `e/n/z` 三件齐全才算一条），
+所以「预检说 8341 条」与「扫描结果 8341 条」必然一致 —— 由 `tests/test_import_data.py` 守着。
 
 **口径只有一处**：任何图（交互 Canvas 与 matplotlib 导出）都从 `web/plotdata.py` 取数组，
 所以「屏幕上看到的」与「导出到论文里的」不可能不一致 —— 这正是 v1.12 修六联图取错频带（62% 记录）
